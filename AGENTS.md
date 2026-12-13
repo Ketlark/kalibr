@@ -18,12 +18,28 @@
 - **Explicit state machines in `kalibr-core`.** Model multi-step workflows (review eligibility, finish lifecycle, check findings) as typed enums/structs in `kalibr-core`, never ad-hoc CLI flags or scattered booleans.
 - **Keep tests fast and non-duplicative.** Put exhaustive edge-case matrices in `crates/core` tests; keep `crates/cli/tests/` focused on wiring, exit codes, and JSON contract shape so `cargo test --workspace` stays under 10 seconds.
 
+## Testing rules
+Rationale and evidence: `docs/testing-strategy.md`.
+- **Functional core, real-boundary shell.** Exhaustive matrices and deterministic oracle tests go on pure functions in `crates/core/src/`. `crates/core/tests/` is for real Git, filesystem and shell boundaries: never mock `git` or `Command`. `crates/cli/tests/` covers argument parsing, exit codes, stream routing and the `schema_version = 1` envelope shape, and nothing else.
+- **One test owner per behaviour.** Prove each behaviour at the lowest layer that can. Extend an existing fixture before creating a parallel scenario. A negative fixture violates exactly one condition.
+- **One harness.** Use the shared `TempDir` / `TempRepo` in `crates/{core,cli}/tests/common/mod.rs`. Never run `git init` in a test that does not use Git, and never hand-copy `GIT_*` lists: always call `kalibr_core::git::scrub_git_env`.
+- **Spec-first, fail-first.** Derive at least one test per acceptance criterion of the work item before implementing it. A regression test must fail against the original defect. Assert discriminating outcomes: asymmetric counts, exact error variants, resource bounds. Never a bare `is_err()` when several error paths exist.
+- **No silent weakening.** Never delete a `#[test]`, add `#[ignore]` or loosen an assertion unless the commit message names the test that now owns the behaviour, or explains why the contract changed.
+- **No multi-second sleeps.** Inject short durations through an internal seam and assert the production constant. Keep `cargo test --workspace` under 10 seconds.
+- **Reviewers check tests too.** Every acceptance criterion maps to a test, no test was deleted or weakened without explanation, and for each new test ask: *"Which existing test would also fail for this defect, and what does this one add?"*
+- **JSON contract discipline.** Removing or retyping a schema-v1 key is breaking. Adding a key is compatible for consumers, but update `docs/architecture.md` and `crates/cli/tests/contracts.rs` in the same commit.
+
 ## Verification gate
 Run from repo root before handing back:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+CI also lints the `cfg(windows)` code. Check it locally without linking (one-time setup: `rustup target add x86_64-pc-windows-msvc`):
+```sh
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
 Tests that touch Git must create isolated temporary repositories under `std::env::temp_dir()` and clean them up; never mutate the developer's repository during tests.
