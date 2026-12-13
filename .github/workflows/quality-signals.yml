@@ -1,0 +1,297 @@
+name: Quality Signals
+
+# Advisory quality signals only: none of these jobs ever fail a PR or main push
+# for a mutation score, coverage drop, or test deletion/weakening.
+on:
+  pull_request:
+    paths: &quality-paths
+      - "Cargo.*"
+      - "crates/**"
+      - ".cargo/mutants.toml"
+      - ".github/workflows/quality-signals.yml"
+  push:
+    branches: [main]
+    paths: *quality-paths
+  schedule:
+    - cron: "0 4 * * 1" # Weekly Monday 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: short
+
+jobs:
+  test-deletion-guard:
+    name: test-deletion-guard
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Flag deleted tests, added #[ignore], and deleted asserts
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          git diff "$BASE_SHA...HEAD" -- 'crates/**' | awk -v summary_file="$summary_file" '
+          BEGIN {
+            file = ""
+            old_file = ""
+            new_line = 1
+            removed_tests = 0
+            added_ignores = 0
+            deleted_asserts = 0
+          }
+          /^--- a\// {
+            old_file = substr($0, 7)
+            next
+          }
+          /^--- \/dev\/null/ {
+            old_file = ""
+            next
+          }
+          /^\+\+\+ b\// {
+            file = substr($0, 7)
+            next
+          }
+          /^\+\+\+ \/dev\/null/ {
+            file = old_file
+            next
+          }
+          /^@@ / {
+            if (match($0, /\+[0-9]+/)) {
+              new_line = substr($0, RSTART + 1, RLENGTH - 1) + 0
+              if (new_line < 1) new_line = 1
+            }
+            next
+          }
+          /^ / {
+            new_line++
+            next
+          }
+          /^\+/ {
+            if ($0 ~ /^\+\+\+/) next
+            if ($0 ~ /^\+[[:space:]]*#\[ignore([[:space:]]*=|\(|\]|$)/) {
+              added_ignores++
+              printf "::warning file=%s,line=%d::Added #[ignore] attribute; explain justification in commit/PR.\n", file, new_line
+            }
+            new_line++
+            next
+          }
+          /^-/ {
+            if ($0 ~ /^---/) next
+            anchor = new_line < 1 ? 1 : new_line
+            if ($0 ~ /^-[[:space:]]*#\[test\]/) {
+              removed_tests++
+              printf "::warning file=%s,line=%d::Removed #[test] attribute in PR diff; verify justification or subsuming test.\n", file, anchor
+            }
+            if ($0 !~ /^-[[:space:]]*\/\// && $0 ~ /^-[[:space:]]*(.*[^A-Za-z0-9_])?(debug_)?assert(_eq|_ne)?[[:space:]]*![[:space:]]*[([{]/) {
+              deleted_asserts++
+              printf "::warning file=%s,line=%d::Deleted assertion line in PR diff; verify assertions were not silently weakened.\n", file, anchor
+            }
+            next
+          }
+          END {
+            print "### Test Deletion & Weakening Guard" >> summary_file
+            printf "- Removed `#[test]`: %d\n", removed_tests >> summary_file
+            printf "- Added `#[ignore]`: %d\n", added_ignores >> summary_file
+            printf "- Deleted `assert*!` lines: %d\n", deleted_asserts >> summary_file
+            if (removed_tests > 0 || added_ignores > 0 || deleted_asserts > 0) {
+              printf "::warning::PR diff flags %d removed #[test], %d added #[ignore], and %d deleted assert line(s). Reviewer: verify justification.\n", removed_tests, added_ignores, deleted_asserts
+            }
+          }
+          '
+          # Advisory only: never fail a PR for test edits.
+          exit 0
+
+  coverage:
+    name: coverage
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Measure workspace coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --workspace --locked --no-report
+          {
+            echo "### Workspace Coverage Summary"
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+          python3 - <<'PY'
+          import json
+          import os
+
+          workspace = os.environ.get("GITHUB_WORKSPACE", "")
+          if workspace and not workspace.endswith("/"):
+              workspace += "/"
+
+          with open("coverage-summary.json", encoding="utf-8") as f:
+              report = json.load(f)
+
+          low_files = []
+          for entry in report.get("data", []):
+              for file_info in entry.get("files", []):
+                  filename = file_info.get("filename", "")
+                  if workspace and filename.startswith(workspace):
+                      filename = filename[len(workspace):]
+                  lines = file_info.get("summary", {}).get("lines", {})
+                  count = lines.get("count", 0)
+                  covered = lines.get("covered", 0)
+                  percent = lines.get("percent", 100.0)
+                  if count > 0 and percent < 80.0:
+                      low_files.append((filename, percent, covered, count))
+                      print(
+                          f"::warning file={filename}::Line coverage is {percent:.1f}% "
+                          f"({covered}/{count} lines), below 80% advisory threshold."
+                      )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as out:
+                  if low_files:
+                      out.write("\n#### Files below 80% line coverage (advisory)\n")
+                      for filename, percent, covered, count in sorted(low_files):
+                          out.write(f"- `{filename}`: {percent:.1f}% ({covered}/{count})\n")
+                  else:
+                      out.write("\nAll measured files are >= 80% line coverage.\n")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: ignore
+
+  mutants-diff:
+    name: mutants-diff
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check for crates/**/src changes
+        id: src-diff
+        shell: bash
+        run: |
+          if [ -n "$(git diff --name-only "$BASE_SHA...HEAD" -- ':(glob)crates/**/src/**')" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No changes under \`crates/**/src/**\`; skipping diff mutation run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.src-diff.outputs.changed == 'true'
+      - uses: taiki-e/install-action@v2
+        if: steps.src-diff.outputs.changed == 'true'
+        with:
+          tool: cargo-mutants@27.1.0
+      - uses: Swatinem/rust-cache@v2
+        if: steps.src-diff.outputs.changed == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run cargo-mutants on PR diff
+        if: steps.src-diff.outputs.changed == 'true'
+        shell: bash
+        run: |
+          git diff "$BASE_SHA...HEAD" > pr.diff
+          cargo mutants --in-diff pr.diff \
+            --test-workspace true \
+            --timeout-multiplier 3 \
+            --no-times
+      - name: Summarize diff mutation results
+        if: always() && steps.src-diff.outputs.changed == 'true'
+        shell: bash
+        run: |
+          if [ -d mutants.out ]; then
+            {
+              echo "### Diff Mutation Report"
+              echo "- Missed: $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0)"
+              echo "- Caught: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0)"
+              echo "- Timeout: $(wc -l < mutants.out/timeout.txt 2>/dev/null || echo 0)"
+              echo "- Unviable: $(wc -l < mutants.out/unviable.txt 2>/dev/null || echo 0)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.src-diff.outputs.changed == 'true'
+        with:
+          name: mutants-diff-out
+          path: mutants.out/
+          if-no-files-found: ignore
+
+  mutants-full:
+    name: mutants-full
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run full workspace mutation suite
+        shell: bash
+        run: |
+          cargo mutants --workspace \
+            --test-workspace true \
+            --timeout-multiplier 3 \
+            -j 2 \
+            --no-times
+      - name: Summarize full mutation results
+        if: always()
+        shell: bash
+        run: |
+          if [ -d mutants.out ]; then
+            {
+              echo "### Weekly Mutation Report"
+              echo "- Missed: $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0)"
+              echo "- Caught: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0)"
+              echo "- Timeout: $(wc -l < mutants.out/timeout.txt 2>/dev/null || echo 0)"
+              echo "- Unviable: $(wc -l < mutants.out/unviable.txt 2>/dev/null || echo 0)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-full-out
+          path: mutants.out/
+          if-no-files-found: ignore

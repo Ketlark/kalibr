@@ -404,173 +404,51 @@ Exact, short, enforceable section (8 bullets) ready to paste into `AGENTS.md` un
 
 ### 7.1 Blocking vs. Advisory Matrix & Expected Cost
 
-| Job / Check | Trigger | Blocking? | What It Runs | Expected Runner Time |
-| --- | --- | --- | --- | --- |
-| `gate (ubuntu, macos)` *(existing)* | `push` (main), `pull_request` | **Blocking** | `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace --no-fail-fast` | ~1–2 min (cached) |
-| `test (windows-latest)` *(existing)* | `push` (main), `pull_request` | **Blocking** | `cargo test --workspace --no-fail-fast` | ~2–3 min (cached) |
-| `msrv (1.88)` *(existing)* | `push` (main), `pull_request` | **Blocking** | `cargo check --workspace --all-targets --locked` | ~1 min (cached) |
-| `test-budget` *(new, inside `gate` & `windows`)* | `push`, `pull_request` | **Advisory** (warn at 8 s Ubuntu/macOS, 15 s Windows; investigate repeated `> 10 s` local breaches before any hard limit) | Build with `--no-run` first, then time warm `cargo test --workspace --no-fail-fast` execution only (noting `cargo test` runs test binaries sequentially) and log per-OS baseline to `$GITHUB_STEP_SUMMARY` | +0.2 min (reuses compiled test binaries) |
-| `mutants-diff` *(new)* | `pull_request` (when `crates/**` changed) | **Advisory only** (no global score floor while baseline is small; cross-family reviewer classifies survivors) | `cargo mutants --in-diff pr.diff --test-workspace=true --timeout-multiplier 3` (emits inline GitHub PR annotations automatically) | ~1–3 min (typical PR touches 5–25 mutants) |
-| `coverage` *(new)* | `pull_request`, `push` (main) | **Advisory** (PR summary comment + artifact; warn if `crates/cli/src/main.rs` or any file drops below 80% line coverage) | `cargo llvm-cov --workspace --lcov --output-path lcov.info` + summary table | ~1.5 min (cached) |
-| `test-deletion-guard` *(new)* | `pull_request` | **Advisory** (warning annotation for cross-family reviewer) | Diff check for removed `#[test]` or added `#[ignore]` | ~5 s |
-| `mutants-full` *(new)* | Weekly `schedule` + `workflow_dispatch` | **Advisory** (uploads `mutants.out/` artifact + opens/updates summary) | `cargo mutants --workspace --test-workspace=true --timeout-multiplier 3` | ~8–12 min on 2–4 core Ubuntu runner (4 m 19 s on 10-core macOS) |
+| Job / Check | Trigger | Blocking? | Advisory Mechanism & Outputs | What It Runs | Expected Runner Time |
+| --- | --- | --- | --- | --- | --- |
+| `gate (ubuntu-latest, macos-latest, windows-latest)` | `push` (`main`), `pull_request`, `workflow_dispatch` | **Blocking** (`fmt`, `clippy`, `test`) | — | `cargo fmt --all -- --check` (`ubuntu`), `cargo clippy --workspace --all-targets --locked -- -D warnings` (`ubuntu`, `windows`), `cargo test --workspace --locked --no-run` + `--no-fail-fast` | ~1–3 min (cached) |
+| `test` timing telemetry *(inside `gate`)* | `push` (`main`), `pull_request`, `workflow_dispatch` | **Advisory only** | Writes warm timing to `$GITHUB_STEP_SUMMARY`; emits `::warning::` if `elapsed > 8 s` (`ubuntu-latest`, `macos-latest`) or `elapsed > 15 s` (`windows-latest`) | Compiles test binaries with `--no-run` first, then times warm `cargo test --workspace --locked --no-fail-fast` execution separately (local budget: `10 s`) | +0.2 min (reuses compiled binaries) |
+| `msrv (1.88)` | `push` (`main`), `pull_request`, `workflow_dispatch` | **Blocking** | — | `cargo check --workspace --all-targets --locked` on Rust `1.88` | ~1 min (cached) |
+| `test-deletion-guard` *(in `quality-signals.yml`)* | `pull_request` (`Cargo.*`, `crates/**`, `.cargo/mutants.toml`) | **Advisory only** | Job-level `continue-on-error: true` + explicit `exit 0`; emits inline `::warning` annotations + counts in `$GITHUB_STEP_SUMMARY` | `git diff "$BASE_SHA...HEAD" -- 'crates/**'` scanned via `awk` for removed `#[test]`, added `#[ignore]`, and deleted `assert*!` lines | ~5 s |
+| `coverage` *(in `quality-signals.yml`)* | `pull_request`, `push` (`main`) | **Advisory only** | Job-level `continue-on-error: true`; writes summary table + `< 80%` list to `$GITHUB_STEP_SUMMARY`, emits `::warning` per file `< 80%` lines, uploads `lcov` artifact | `cargo-llvm-cov@0.9.4` (prebuilt via `taiki-e/install-action@v2`): `--no-report` run, `--summary-only`, `--lcov --output-path lcov.info`, `--json --summary-only` | ~1.5 min (cached) |
+| `mutants-diff` *(in `quality-signals.yml`)* | `pull_request` (skips tool install if `crates/**/src/**` untouched) | **Advisory only** | Job-level `continue-on-error: true`; `cargo-mutants` emits inline survivor annotations, writes counts to `$GITHUB_STEP_SUMMARY`, uploads `mutants-diff-out` artifact | `cargo-mutants@27.1.0` (prebuilt via `taiki-e/install-action@v2`): `--in-diff pr.diff --test-workspace true --timeout-multiplier 3 --no-times` (`timeout-minutes: 10`) | ~1–4 min (under 10 min limit) |
+| `mutants-full` *(in `quality-signals.yml`)* | Weekly `schedule` (`0 4 * * 1`, Mon 04:00 UTC) + `workflow_dispatch` | **Advisory only** | Job-level `continue-on-error: true`; writes counts to `$GITHUB_STEP_SUMMARY`, uploads `mutants-full-out` artifact | `cargo-mutants@27.1.0`: `--workspace --test-workspace true --timeout-multiplier 3 -j 2 --no-times` (`timeout-minutes: 30`) | ~8–15 min (under 30 min limit) |
 
-### 7.2 `.cargo/mutants.toml` (Recommended Config)
+### 7.2 `.cargo/mutants.toml`
 
-Add `.cargo/mutants.toml` once migration begins so local runs and CI agree:
+Repository-wide configuration shared by local `cargo mutants` runs and CI (`quality-signals.yml`):
 
 ```toml
+# Configuration for cargo-mutants (local runs and CI quality-signals.yml).
 # Test mutants against all workspace tests so cross-crate contracts are checked,
 # while still encouraging direct unit tests in crates/core.
 test_workspace = true
 timeout_multiplier = 3.0
 
-# Exclude platform-gated Windows shell_command when mutating on Unix hosts,
-# and known mathematically equivalent fast-paths/guards if desired.
+# Exclude platform-branched items by function name (never by file path, so
+# rules survive module splits). On Linux/Unix runners, Windows/non-Unix cfg
+# branches are dead-code false survivors.
 exclude_re = [
-    # On Unix hosts, #[cfg(windows)] functions are dead-code false survivors:
-    "crates/core/src/gate.rs:.*shell_command",
+    # Platform-branched shell launcher (Unix `sh` vs Windows `cmd`).
+    '\bshell_command\b',
+    # Platform-branched private snapshot directory builder (`#[cfg(unix)]` mode 0700
+    # vs `#[cfg(not(unix))]` fallback).
+    '\bprivate_dir_builder\b',
 ]
 ```
 
-*(Note: when running `cargo mutants` on Windows, pass `--no-config` or scope the exclusion to Unix in CI via `--exclude-re`.)*
+*(Exclusions use function-name regexes rather than file paths so they stay valid across `crates/core/src` module splits. When mutating Windows-specific code on a Windows host, pass `--no-config`.)*
 
-### 7.3 GitHub Actions YAML Snippets
+### 7.3 Reading Workflow Outputs & Thresholds
 
-#### A. Add advisory test-time telemetry inside `.github/workflows/ci.yml` (`gate` job; mirror with 15 s warn threshold on `windows`)
+Both `.github/workflows/ci.yml` and `.github/workflows/quality-signals.yml` run with least-privilege `permissions: contents: read`, pinned action major versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`), and pinned prebuilt tool binaries (`cargo-llvm-cov@0.9.4`, `cargo-mutants@27.1.0`).
 
-```yaml
-      - name: test (build then time execution)
-        run: |
-          cargo test --workspace --no-run
-          start=$(date +%s)
-          cargo test --workspace --no-fail-fast
-          elapsed=$(( $(date +%s) - start ))
-          echo "Warm workspace test execution (${{ matrix.os }}): ${elapsed}s" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$elapsed" -gt 8 ]; then
-            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: 8s; local budget: 10s). Investigate repeated breaches."
-          fi
-```
-
-#### B. New workflow `.github/workflows/quality-signals.yml` (PR diff mutation, coverage, test-deletion guard, weekly full mutation)
-
-```yaml
-name: Quality Signals
-
-on:
-  pull_request:
-    paths:
-      - "Cargo.*"
-      - "crates/**"
-      - ".cargo/mutants.toml"
-  schedule:
-    - cron: "0 4 * * 1" # Weekly Monday 04:00 UTC
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  test-deletion-guard:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Flag deleted tests or new #[ignore]
-        run: |
-          diff=$(git diff "origin/${{ github.base_ref }}...HEAD" -- 'crates/**')
-          removed=$(printf '%s\n' "$diff" | grep -cE '^-[[:space:]]*#\[test\]' || true)
-          ignored=$(printf '%s\n' "$diff" | grep -cE '^\+[[:space:]]*#\[ignore' || true)
-          if [ "$removed" -gt 0 ] || [ "$ignored" -gt 0 ]; then
-            echo "::warning::PR removes ${removed} #[test] attribute(s) and adds ${ignored} #[ignore] attribute(s). Reviewer: verify justification."
-          fi
-
-  coverage:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov
-      - uses: Swatinem/rust-cache@v2
-      - name: Measure workspace coverage
-        run: |
-          cargo llvm-cov --workspace --summary-only | tee "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov --workspace --lcov --output-path lcov.info
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lcov
-          path: lcov.info
-
-  mutants-diff:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    continue-on-error: true # Advisory only: reviewers classify survivors via inline annotations
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants
-      - uses: Swatinem/rust-cache@v2
-      - name: Run cargo-mutants on PR diff
-        run: |
-          git diff "origin/${{ github.base_ref }}...HEAD" > pr.diff
-          cargo mutants --in-diff pr.diff \
-            --test-workspace=true \
-            --timeout-multiplier 3 \
-            --exclude-re 'crates/core/src/gate.rs:.*shell_command' \
-            --no-times
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants-diff-out
-          path: mutants.out/
-
-  mutants-full:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants
-      - uses: Swatinem/rust-cache@v2
-      - name: Run full workspace mutation suite
-        continue-on-error: true
-        run: |
-          cargo mutants --workspace \
-            --test-workspace=true \
-            --timeout-multiplier 3 \
-            --exclude-re 'crates/core/src/gate.rs:.*shell_command' \
-            --no-times
-      - name: Summarize results
-        if: always()
-        run: |
-          echo "### Weekly Mutation Report" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Missed: $(wc -l < mutants.out/missed.txt)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Caught: $(wc -l < mutants.out/caught.txt)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Timeout: $(wc -l < mutants.out/timeout.txt)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Unviable: $(wc -l < mutants.out/unviable.txt)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mutants-full-out
-          path: mutants.out/
-```
+- **Test timing (`ci.yml` → `gate`)**: Open the workflow run summary to inspect `Warm workspace test execution (<os>): <N>s`. Thresholds are **8 s** on `ubuntu-latest` / `macos-latest` and **15 s** on `windows-latest` (reflecting Windows process-spawn overhead vs. the `10 s` local budget). Single-run `::warning::` spikes from runner jitter are expected; investigate repeated breaches across commits.
+- **Test-deletion guard (`quality-signals.yml` → `test-deletion-guard`)**: Check PR inline annotations and the `Test Deletion & Weakening Guard` summary counts (`Removed #[test]`, `Added #[ignore]`, `Deleted assert*! lines`). Reviewers verify that every flagged removal/weakening has an explicit justification (e.g., subsumed by a unit/property test) rather than silent weakening.
+- **Coverage (`quality-signals.yml` → `coverage`)**: Check the `Workspace Coverage Summary` table and `Files below 80% line coverage (advisory)` list in `$GITHUB_STEP_SUMMARY`, plus inline `::warning` annotations on files under 80% line coverage. Download the `lcov` artifact (`lcov.info`) for line-by-line inspection in an editor.
+- **Mutation testing (`quality-signals.yml` → `mutants-diff`, `mutants-full`)**:
+  - On PRs touching `crates/**/src/**`, `mutants-diff` emits inline annotations directly on surviving mutant lines and writes `Missed / Caught / Timeout / Unviable` counts to `$GITHUB_STEP_SUMMARY`. Cross-family reviewers classify any missed mutants in new code as either real test gaps to fix or equivalent/uninteresting mutants.
+  - Download `mutants-diff-out` or `mutants-full-out` (`mutants.out/`) and inspect `mutants.out/missed.txt` and `mutants.out/diff/` to reproduce a specific survivor locally with `cargo mutants`.
 
 ---
 

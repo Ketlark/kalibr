@@ -43,12 +43,15 @@ jobs:
           - os: ubuntu-latest
             fmt: true
             clippy: true
+            test_warn_seconds: 8
           - os: macos-latest
             fmt: false
             clippy: false
+            test_warn_seconds: 8
           - os: windows-latest
             fmt: false
             clippy: true
+            test_warn_seconds: 15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -63,8 +66,21 @@ jobs:
       - name: clippy
         if: matrix.clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: test (build)
+        run: cargo test --workspace --locked --no-run
       - name: test
-        run: cargo test --workspace --locked --no-fail-fast
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo test --workspace --locked --no-fail-fast
+          elapsed=$(( $(date +%s) - start ))
+          {
+            echo "### Workspace Test Timing (${{ matrix.os }})"
+            echo "- Warm execution: ${elapsed}s (advisory warn threshold: ${{ matrix.test_warn_seconds }}s)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$elapsed" -gt "${{ matrix.test_warn_seconds }}" ]; then
+            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 10s). Investigate repeated breaches."
+          fi
 
   msrv:
     name: msrv (1.88)

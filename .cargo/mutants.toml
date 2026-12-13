@@ -1,0 +1,16 @@
+# Configuration for cargo-mutants (local runs and CI quality-signals.yml).
+# Test mutants against all workspace tests so cross-crate contracts are checked,
+# while still encouraging direct unit tests in crates/core.
+test_workspace = true
+timeout_multiplier = 3.0
+
+# Exclude platform-branched items by function name (never by file path, so
+# rules survive module splits). On Linux/Unix runners, Windows/non-Unix cfg
+# branches are dead-code false survivors.
+exclude_re = [
+    # Platform-branched shell launcher (Unix `sh` vs Windows `cmd`).
+    '\bshell_command\b',
+    # Platform-branched private snapshot directory builder (`#[cfg(unix)]` mode 0700
+    # vs `#[cfg(not(unix))]` fallback).
+    '\bprivate_dir_builder\b',
+]
