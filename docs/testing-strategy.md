@@ -233,6 +233,25 @@ Every mutant from `mutants.out/missed.txt` and `mutants.out/timeout.txt` is clas
 
 **Summary of 34 missed mutants**: **4** equivalent/platform-gated (#1, #9, #17, #22; plus #34 functionally equivalent = **5** total), **6** cross-crate-only (#8, #23, #26–27, #29–30), **1** untested pub API / redundant call (#25), and **22** unambiguous real test gaps. Fixing those gaps raises full-workspace mutation score from **83.8% → ~97%** (of non-equivalent mutants).
 
+#### Post-`TEST-MUTANT-GAPS-CORE` Core Survivor Classification
+
+On `main` (`77f8c54`, after `CORE-REVIEW-POLICY`, `CORE-DOCTOR-CHECK`, `CORE-ATOMIC-FINISH`, and `TEST-HARNESS-AND-SPEED`), a baseline `cargo mutants --test-workspace true` run on `config.rs`, `gate.rs`, `git.rs`, and `work_item.rs` tested **251** mutants (`179` caught, `41` missed, `3` timeouts, `28` unviable):
+
+| File | Baseline (`--test-workspace true`) | Targeted & Verified Fail-First | Known Remaining Survivors (Classified) |
+| --- | --- | --- | --- |
+| `crates/core/src/config.rs` | 14 caught / 3 missed / 3 unviable (`82.4%`) | All 3 missed (`default_true`, `init_in` `!force`, `default_config_template`) | None |
+| `crates/core/src/gate.rs` | 57 caught / 15 missed / 2 timeouts / 4 unviable (`79.2%`) | 12 missed (`DEFAULT_TAIL_BYTES`, `read_tail_into` x3, `TailBuffer` x8) | 1 platform-gated (`shell_command` `#[cfg(windows)]`), 2 equivalent (`TailBuffer::snapshot` `cap == 0 \|\| buf.is_empty()` and `start < decoded.len()`), 2 infinite-loop timeouts (`skip += 1`, `start += 1`) |
+| `crates/core/src/git.rs` | 67 caught / 19 missed / 1 timeout / 11 unviable (`77.9%`) | 14 missed + 1 timeout (`is_indexed_git_config_var`, `ensure_git_repo`, `PrivateDir::create_in` x2 + `Drop`, `config_flag`, `WorkTreeSnapshot::capture` x3, `normalize_index` + `worktree_has`, `alternate_entry` x2, `GitRun::diagnostic` x2) | 1 platform-gated (`private_dir_builder` `#[cfg(not(unix))]`), 2 equivalent (`config_flag` `i + 1` → `i * 1` before `.trim()`; `normalize_index` `e.len() > 2` → `>= 2` on `git ls-files`), 1 infinite-loop timeout (`PrivateDir::create_in` `AlreadyExists` guard → `true`), 1 residual diagnostic-only (`run_git` `BrokenPipe` `!=` → `==`, both arms return `Err(Error::Git)`). Counts do not reconcile exactly: the baseline's single timeout appears in both columns. Exact figures await the next full mutation run |
+| `crates/core/src/work_item.rs` | 41 caught / 4 missed / 10 unviable (`91.1%`) | 2 missed (`Display` for `Priority` & `WorkItemState`, plus `as_str` & `find_cycles` 512-graph oracle & `ENOTDIR` ancestor test) | 2 individually equivalent redundant-guard pair on Unix, equivalent for the tested `ENOTDIR` scenario only, since broader equivalence across other filesystem errors and symlink resolution is unproven (`check_existing_ancestors` `source.kind() == NotFound` → `true` and `scan_work_items_dir` `source.kind() == NotFound` → `true`: mutating either guard alone still returns `Err(Error::ReadFile)` via the other; `check_existing_ancestors` also rejects non-dir ancestors on Windows) |
+
+Additional pure-function survivors observed on `check.rs` (partial run before cancellation) and verified by hand on `check.rs` and `review.rs`:
+- **Killed (verified fail-first)**: `Severity::Display` / `Severity::as_str`, `CheckReport::from_findings` asymmetric counts, `find_malformed_gate_placeholders` `end + 2` (`-`/`*`), `has_acceptance_heading` / `parse_opening_fence` / `is_closing_fence` 3-vs-4 space indentation, tab separator, `< 3` fence run, and backtick info-string rules; `ReviewStatus::as_str` / `is_satisfied`, `validate_work_item_file_name` (all 4 clauses), and `glob::segment_match` backtracking (`star_pi`/`star_ti` `-`/`*` on `star`).
+- **Classified equivalent**:
+  - `crates/core/src/check.rs` `find_malformed_gate_placeholders` (`end < open` → `end <= open`): `end` matches `"}}"` and `open` matches `"{{"`, which can never start at the same byte offset, so `end != open` always.
+  - `crates/core/src/review.rs` `glob::segment_match` (`pi = star_pi + 1` → `star_pi * 1` and `ti = star_ti + 1` → `star_ti * 1`): re-entering `p[star_pi] == '*'` or replaying the already-failing prefix from `star_ti` converges to the exact same state on the next loop/backtrack step.
+
+*(Note: the final full-workspace `cargo-mutants` re-run was not executed after adding these tests; every new/extended test was verified fail-first by hand against its targeted mutant or defect.)*
+
 ### 3.4 Flakiness, Portability, Invariant, and Hygiene Risks
 
 1. **Timing flake & 2 s drag in `crates/core/tests/gate.rs:379-449`**: `late_background_output_marks_truncated_and_omits_late_bytes` pits `sleep 4` against hardcoded `DRAIN_GRACE = 2s`. Under CI CPU contention, a slow shell launch or scheduler stall can flip `stdout_truncated` or let `late` leak before snapshot; if the test panics before `echo $! > bg.pid`, `sleep 30` leaks.

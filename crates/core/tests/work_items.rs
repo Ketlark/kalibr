@@ -6,7 +6,7 @@ use std::path::Path;
 use common::{TempDir, TempRepo, git_command};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
-use kalibr_core::git::{delivered_ids, ensure_worktree_root, head_exists};
+use kalibr_core::git::{delivered_ids, ensure_git_repo, ensure_worktree_root, head_exists};
 use kalibr_core::work_item::{Board, WorkItem, WorkItemState};
 
 fn write_work_item(repo: &TempRepo, id: &str, priority: &str, rank: u32, deps: &[&str]) {
@@ -43,6 +43,7 @@ fn ids(items: &[WorkItem]) -> Vec<&str> {
 fn unborn_head_has_no_delivered_ids() {
     let repo = TempRepo::new();
     // Phase 1: unborn HEAD with absent `work_items_dir` yields an empty board.
+    assert!(ensure_git_repo(repo.root()).is_ok());
     assert!(!repo.root().join("docs/work-items").exists());
     let empty = board(&repo);
     assert!(empty.items.is_empty());
@@ -85,6 +86,50 @@ fn delivered_via_trailer_unblocks_dependents() {
     assert_eq!(b.items[0].state, WorkItemState::Ready);
     assert!(b.items[0].unmet_dependencies.is_empty());
     assert_eq!(ids(&b.ready()), vec!["B"]);
+}
+
+#[test]
+fn delivery_on_unmerged_branch_does_not_unblock_dependency() {
+    let repo = TempRepo::new();
+    write_work_item(&repo, "A", "p0", 1, &[]);
+    write_work_item(&repo, "B", "p0", 2, &["A"]);
+    repo.commit_all("chore: seed A and B");
+
+    // Deliver A only on an unmerged side branch.
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    remove_item(&repo, "A");
+    repo.commit_all("feat(core): deliver A\n\nWork-Item: A");
+
+    // Back on main: the trailer on `side` is unreachable from HEAD, so B stays blocked.
+    repo.git(&["checkout", "-q", "main"]);
+    assert!(matches!(
+        delivered_ids(repo.root(), "Work-Item"),
+        Ok(set) if set.is_empty()
+    ));
+    let before_merge = board(&repo);
+    assert!(before_merge.delivered.is_empty());
+    assert_eq!(ids(&before_merge.ready()), vec!["A"]);
+    let Ok(b_before) = before_merge.get("B") else {
+        panic!("expected B on board before merge");
+    };
+    assert_eq!(b_before.state, WorkItemState::Blocked);
+    assert_eq!(b_before.unmet_dependencies, vec!["A".to_string()]);
+
+    // Merging `side` makes the trailer reachable from HEAD and unblocks B.
+    repo.git(&["merge", "-q", "--no-ff", "side", "-m", "merge side"]);
+    let after_merge = board(&repo);
+    assert_eq!(after_merge.delivered, vec!["A".to_string()]);
+    assert_eq!(ids(&after_merge.items), vec!["B"]);
+    assert_eq!(after_merge.items[0].state, WorkItemState::Ready);
+    assert!(after_merge.items[0].unmet_dependencies.is_empty());
+    assert_eq!(ids(&after_merge.ready()), vec!["B"]);
+}
+
+#[test]
+fn non_directory_ancestor_of_work_items_dir_is_a_read_error() {
+    let repo = TempRepo::new();
+    repo.write("docs", "not a directory\n");
+    assert!(matches!(load(&repo), Err(Error::ReadFile { .. })));
 }
 
 #[test]
@@ -216,6 +261,10 @@ fn empty_non_repository_directory_is_a_git_error() {
         return;
     }
     // Even an absent backlog directory reports the missing repository first.
+    assert!(matches!(
+        ensure_git_repo(dir.path()),
+        Err(Error::Git { .. })
+    ));
     assert!(matches!(
         Board::load(dir.path(), &ProjectConfig::default()),
         Err(Error::Git { .. })

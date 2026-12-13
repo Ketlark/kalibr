@@ -245,6 +245,12 @@ impl Board {
                 Err(source) => return Err(Error::ReadFile { path, source }),
             };
             if !meta.file_type().is_symlink() {
+                if !meta.is_dir() {
+                    return Err(Error::ReadFile {
+                        path,
+                        source: std::io::Error::from(std::io::ErrorKind::NotADirectory),
+                    });
+                }
                 continue;
             }
             let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {
@@ -697,6 +703,97 @@ mod tests {
                 panic!("expected {id} on board");
             };
             assert_eq!(item.state, WorkItemState::Blocked, "{id}");
+        }
+    }
+
+    #[test]
+    fn priority_and_work_item_state_as_str_and_display_cover_all_variants() {
+        for (priority, expected) in [
+            (Priority::P0, "p0"),
+            (Priority::P1, "p1"),
+            (Priority::P2, "p2"),
+            (Priority::Later, "later"),
+            (Priority::Waiting, "waiting"),
+        ] {
+            assert_eq!(priority.as_str(), expected);
+            assert_eq!(priority.to_string(), expected);
+        }
+
+        for (state, expected) in [
+            (WorkItemState::Ready, "ready"),
+            (WorkItemState::Blocked, "blocked"),
+            (WorkItemState::Delivered, "delivered"),
+        ] {
+            assert_eq!(state.as_str(), expected);
+            assert_eq!(state.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn find_cycles_matches_reachability_oracle_for_all_512_three_vertex_graphs() {
+        const NODES: [&str; 3] = ["A", "B", "C"];
+
+        for mask in 0..512u16 {
+            let mut adj = [[false; 3]; 3];
+            for (u, row) in adj.iter_mut().enumerate() {
+                for (v, cell) in row.iter_mut().enumerate() {
+                    let bit = u * 3 + v;
+                    *cell = (mask & (1u16 << bit)) != 0;
+                }
+            }
+
+            // Independent Floyd-Warshall transitive closure for >=1-step reachability.
+            let mut reach = adj;
+            for k in 0..3 {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        if reach[i][k] && reach[k][j] {
+                            reach[i][j] = true;
+                        }
+                    }
+                }
+            }
+
+            let mut expected: BTreeSet<Vec<String>> = BTreeSet::new();
+            for (u, reach_u) in reach.iter().enumerate() {
+                if !reach_u[u] {
+                    continue;
+                }
+                let mut component = Vec::new();
+                for (v, reach_v) in reach.iter().enumerate() {
+                    if reach_u[v] && reach_v[u] {
+                        component.push(NODES[v].to_string());
+                    }
+                }
+                expected.insert(component);
+            }
+            let expected: Vec<Vec<String>> = expected.into_iter().collect();
+
+            let items: Vec<WorkItem> = (0..3)
+                .map(|u| {
+                    let deps: Vec<String> = (0..3)
+                        .filter(|&v| adj[u][v])
+                        .map(|v| NODES[v].to_string())
+                        .collect();
+                    WorkItem {
+                        meta: WorkItemMeta {
+                            id: NODES[u].to_string(),
+                            title: NODES[u].to_string(),
+                            priority: Priority::P0,
+                            rank: 0,
+                            lane: "core".to_string(),
+                            depends_on: deps,
+                            source: Vec::new(),
+                        },
+                        body: String::new(),
+                        path: PathBuf::from(format!("{}.md", NODES[u])),
+                        state: WorkItemState::Blocked,
+                        unmet_dependencies: Vec::new(),
+                    }
+                })
+                .collect();
+
+            assert_eq!(find_cycles(&items), expected, "graph mask={mask:#011b}");
         }
     }
 

@@ -467,6 +467,46 @@ fn assume_unchanged_and_populated_skip_worktree_edits_are_seen() {
     fx.write("crates/core/b.rs", "fn b1() {}\n");
     fx.write("crates/core/c.rs", "fn c2() {}\n");
     fx.assert_status(&config, ReviewStatus::Stale, "skip-worktree edit");
+
+    // An unpopulated skip-worktree entry (absent from the working tree) must keep its bit so
+    // the snapshot does not treat it as deleted.
+    fx.write("crates/core/c.rs", "fn c1() {}\n");
+    fx.git(&["update-index", "--skip-worktree", "crates/core/a.rs"]);
+    fx.remove("crates/core/a.rs");
+    let with_unpopulated = fx.status(&config);
+    assert_eq!(with_unpopulated.status, ReviewStatus::Approved);
+    assert_eq!(
+        with_unpopulated.changed_paths,
+        vec!["crates/core/b.rs", "crates/core/c.rs"]
+    );
+}
+
+#[test]
+fn worktree_snapshot_handles_missing_index_and_rejects_unreadable_index() {
+    use kalibr_core::git::{GitPaths, WorkTreeSnapshot, git_paths};
+
+    let repo = TempRepo::new();
+    repo.write("hello.txt", "hi\n");
+    let Ok(paths) = git_paths(repo.root()) else {
+        panic!("git_paths failed on fresh repo");
+    };
+    assert!(
+        !paths.index.exists(),
+        "fresh repo without staging must not have .git/index yet"
+    );
+
+    if let Err(err) = WorkTreeSnapshot::capture(repo.root(), &paths) {
+        panic!("WorkTreeSnapshot::capture should tolerate missing index: {err}");
+    }
+
+    let bad_paths = GitPaths {
+        index: repo.root().join(".git"),
+        ..paths
+    };
+    assert!(matches!(
+        WorkTreeSnapshot::capture(repo.root(), &bad_paths),
+        Err(Error::ReadFile { .. })
+    ));
 }
 
 #[test]

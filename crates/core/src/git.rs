@@ -29,6 +29,12 @@ pub const GIT_REPO_SELECTION_ENV: [&str; 10] = [
 pub const GIT_CONFIG_OVERRIDE_ENV: [&str; 3] =
     ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
 
+/// `true` iff `name` is a `GIT_CONFIG_KEY_<n>` or `GIT_CONFIG_VALUE_<n>` env var.
+fn is_indexed_git_config_var(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.starts_with("GIT_CONFIG_KEY_") || n.starts_with("GIT_CONFIG_VALUE_"))
+}
+
 /// Remove repository-selection variables and command-scoped config overrides from `cmd`.
 /// User global and system configuration (`~/.gitconfig`, `/etc/gitconfig`) stays honoured.
 pub fn scrub_git_env(cmd: &mut Command) {
@@ -39,10 +45,7 @@ pub fn scrub_git_env(cmd: &mut Command) {
         cmd.env_remove(var);
     }
     for (name, _) in std::env::vars_os() {
-        let is_indexed_override = name.to_str().is_some_and(|n| {
-            n.starts_with("GIT_CONFIG_KEY_") || n.starts_with("GIT_CONFIG_VALUE_")
-        });
-        if is_indexed_override {
+        if is_indexed_git_config_var(&name) {
             cmd.env_remove(name);
         }
     }
@@ -338,10 +341,13 @@ fn private_dir_builder() -> fs::DirBuilder {
 
 impl PrivateDir {
     fn create() -> Result<Self> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(base: &Path) -> Result<Self> {
         loop {
             let seq = NEXT_SNAPSHOT_DIR.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("kalibr-review-snap-{}-{seq}", std::process::id()));
+            let path = base.join(format!("kalibr-review-snap-{}-{seq}", std::process::id()));
             match private_dir_builder().create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -748,5 +754,186 @@ impl ScratchDir {
 
     pub fn path(&self) -> &Path {
         &self.0.path
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn is_indexed_git_config_var_matches_key_and_value_prefixes_only() {
+        for matched in [
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_KEY_42",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_VALUE_42",
+        ] {
+            assert!(
+                is_indexed_git_config_var(OsStr::new(matched)),
+                "{matched:?} must match"
+            );
+        }
+        for ignored in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_KEY",
+            "GIT_CONFIG_VALUE",
+            "GIT_DIR",
+            "PATH",
+            "",
+        ] {
+            assert!(
+                !is_indexed_git_config_var(OsStr::new(ignored)),
+                "{ignored:?} must not match"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_git_env_marks_repo_selection_and_config_override_vars_for_removal() {
+        let mut cmd = Command::new("git");
+        scrub_git_env(&mut cmd);
+        let removed: BTreeMap<&OsStr, Option<&OsStr>> = cmd.get_envs().collect();
+        for var in GIT_REPO_SELECTION_ENV
+            .iter()
+            .chain(&GIT_CONFIG_OVERRIDE_ENV)
+        {
+            assert_eq!(
+                removed.get(OsStr::new(var)),
+                Some(&None),
+                "{var} must be explicitly removed"
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_dir_retries_already_exists_errors_on_missing_parent_and_cleans_up_on_drop() {
+        let outer = match ScratchDir::create() {
+            Ok(dir) => dir,
+            Err(err) => panic!("ScratchDir::create failed: {err}"),
+        };
+        let outer_path = outer.path().to_path_buf();
+        assert!(outer_path.is_dir());
+
+        // Pre-occupy the exact next candidate path to force AlreadyExists retry.
+        let next_seq = NEXT_SNAPSHOT_DIR.load(Ordering::Relaxed);
+        let colliding = outer_path.join(format!(
+            "kalibr-review-snap-{}-{next_seq}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir(&colliding).is_ok());
+
+        let inner = match PrivateDir::create_in(&outer_path) {
+            Ok(dir) => dir,
+            Err(err) => panic!("PrivateDir::create_in should retry past collision: {err}"),
+        };
+        assert_ne!(inner.path, colliding);
+        assert!(inner.path.is_dir());
+
+        // A missing parent directory is not AlreadyExists and must return Error::WriteFile.
+        let missing_parent = outer_path.join("does-not-exist");
+        assert!(matches!(
+            PrivateDir::create_in(&missing_parent),
+            Err(Error::WriteFile { .. })
+        ));
+
+        let inner_path = inner.path.clone();
+        drop(inner);
+        assert!(!inner_path.exists());
+
+        drop(outer);
+        assert!(!outer_path.exists());
+    }
+
+    #[test]
+    fn config_flag_parses_booleans_integers_bare_keys_and_last_value_wins() {
+        assert!(!config_flag(b"", "core.splitindex"));
+        assert!(config_flag(b"core.splitindex\0", "core.splitindex"));
+        for truthy in ["true", "YES", " on ", "1", "-2"] {
+            let list = format!("core.splitindex\n{truthy}\0");
+            assert!(
+                config_flag(list.as_bytes(), "core.splitindex"),
+                "{truthy:?} must be true"
+            );
+        }
+        for falsy in ["false", "No", " off ", "", "0", "not-a-bool"] {
+            let list = format!("core.splitindex\n{falsy}\0");
+            assert!(
+                !config_flag(list.as_bytes(), "core.splitindex"),
+                "{falsy:?} must be false"
+            );
+        }
+        assert!(!config_flag(
+            b"core.splitindex\ntrue\0core.splitindex\nfalse\0",
+            "core.splitindex"
+        ));
+        assert!(config_flag(
+            b"core.splitindex\n0\0core.splitindex\n1\0",
+            "core.splitindex"
+        ));
+    }
+
+    #[test]
+    fn alternate_entry_quotes_separator_quotes_and_newlines() {
+        assert_eq!(
+            alternate_entry(Path::new("/tmp/repo/objects")),
+            "/tmp/repo/objects"
+        );
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let with_sep = format!("/tmp/a{sep}b/objects");
+        assert_eq!(
+            alternate_entry(Path::new(&with_sep)),
+            format!("\"{with_sep}\"")
+        );
+        assert_eq!(
+            alternate_entry(Path::new("/tmp/a\"b/objects")),
+            "\"/tmp/a\\\"b/objects\""
+        );
+        assert_eq!(
+            alternate_entry(Path::new("/tmp/a\nb/objects")),
+            "\"/tmp/a\\nb/objects\""
+        );
+    }
+
+    #[test]
+    fn git_run_success_and_diagnostic_cover_stderr_stdout_exit_and_signal() {
+        let ok = GitRun {
+            code: Some(0),
+            stdout: "ok".to_string(),
+            stderr: String::new(),
+        };
+        assert!(ok.success());
+
+        let from_stderr = GitRun {
+            code: Some(1),
+            stdout: "stdout msg".to_string(),
+            stderr: "  fatal: oops \n".to_string(),
+        };
+        assert!(!from_stderr.success());
+        assert_eq!(from_stderr.diagnostic(), "fatal: oops");
+
+        let from_stdout = GitRun {
+            code: Some(1),
+            stdout: "  stdout fallback \n".to_string(),
+            stderr: "   \n".to_string(),
+        };
+        assert_eq!(from_stdout.diagnostic(), "stdout fallback");
+
+        let from_code = GitRun {
+            code: Some(128),
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(from_code.diagnostic(), "exited with code 128");
+
+        let from_signal = GitRun {
+            code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(from_signal.diagnostic(), "terminated by a signal");
     }
 }

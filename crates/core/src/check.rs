@@ -693,6 +693,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn severity_as_str_and_display_cover_all_variants() {
+        for (severity, expected) in [(Severity::Error, "error"), (Severity::Warn, "warn")] {
+            assert_eq!(severity.as_str(), expected);
+            assert_eq!(severity.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn check_report_from_findings_sorts_deterministically_and_counts_asymmetrically() {
+        let report = CheckReport::from_findings(vec![
+            CheckFinding {
+                code: "b".to_string(),
+                severity: Severity::Warn,
+                subject: "s2".to_string(),
+                message: "m".to_string(),
+                fix_hint: None,
+            },
+            CheckFinding {
+                code: "a".to_string(),
+                severity: Severity::Warn,
+                subject: "s1".to_string(),
+                message: "m".to_string(),
+                fix_hint: None,
+            },
+            CheckFinding {
+                code: "z".to_string(),
+                severity: Severity::Error,
+                subject: "s3".to_string(),
+                message: "m".to_string(),
+                fix_hint: None,
+            },
+        ]);
+        assert!(!report.ok);
+        assert_eq!(report.errors, 1);
+        assert_eq!(report.warnings, 2);
+        let codes: Vec<&str> = report.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, vec!["z", "a", "b"]);
+
+        let warn_only = CheckReport::from_findings(vec![CheckFinding {
+            code: "w".to_string(),
+            severity: Severity::Warn,
+            subject: "s".to_string(),
+            message: "m".to_string(),
+            fix_hint: None,
+        }]);
+        assert!(warn_only.ok);
+        assert_eq!(warn_only.errors, 0);
+        assert_eq!(warn_only.warnings, 1);
+    }
+
+    #[test]
     fn shell_quote_leaves_safe_names_unchanged_and_quotes_metacharacters() {
         assert_eq!(shell_quote("feat/delivered"), "feat/delivered");
         assert_eq!(
@@ -736,6 +787,16 @@ mod tests {
             find_malformed_gate_placeholders("echo {{"),
             vec!["{{".to_string()]
         );
+        // Empty and multi-char tokens followed immediately by another token exercise `end + 2`
+        // for both `end == 0` (underflow on `-`) and `end > 2` (overshoot on `*`).
+        assert_eq!(
+            find_malformed_gate_placeholders("echo {{}} {{foo}}"),
+            vec!["{{foo}}".to_string(), "{{}}".to_string()]
+        );
+        assert_eq!(
+            find_malformed_gate_placeholders("echo {{abcd}}{{foo}}"),
+            vec!["{{abcd}}".to_string(), "{{foo}}".to_string()]
+        );
     }
 
     #[test]
@@ -769,6 +830,29 @@ mod tests {
         ));
         assert!(has_acceptance_heading(
             "~~~~\n~~~\ncode\n~~~~~\n## Acceptance criteria\n"
+        ));
+        // Tab separator after hashes is valid ATX heading syntax.
+        assert!(has_acceptance_heading("##\tAcceptance criteria\n"));
+        // 4 leading spaces is an indented code block, never an ATX heading or fence delimiter.
+        assert!(!has_acceptance_heading("    ## Acceptance criteria\n"));
+        assert!(has_acceptance_heading("    ```\n## Acceptance criteria\n"));
+        assert!(!has_acceptance_heading(
+            "   ```\n## Acceptance criteria\n   ```\n"
+        ));
+        assert!(has_acceptance_heading(
+            "   ```\ncode\n   ```\n## Acceptance criteria\n"
+        ));
+        assert!(!has_acceptance_heading(
+            "```\n    ```\n## Acceptance criteria\n```\n"
+        ));
+        // Fewer than 3 fence chars or a backtick inside a backtick fence info string is not a fence;
+        // a backtick inside a tilde fence info string still opens a tilde fence.
+        assert!(has_acceptance_heading("``\n## Acceptance criteria\n"));
+        assert!(has_acceptance_heading(
+            "```foo`bar\n## Acceptance criteria\n"
+        ));
+        assert!(!has_acceptance_heading(
+            "~~~foo`bar\n## Acceptance criteria\n~~~\n"
         ));
     }
 

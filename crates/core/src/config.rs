@@ -249,6 +249,68 @@ mod tests {
     }
 
     #[test]
+    fn review_section_without_cross_family_defaults_to_true() {
+        let raw = "[review]\nrequired_on = [\"crates/core/**\"]\n";
+        let cfg: ProjectConfig = match toml::from_str(raw) {
+            Ok(cfg) => cfg,
+            Err(err) => panic!("expected valid config: {err}"),
+        };
+        assert!(cfg.review.cross_family);
+        assert_eq!(cfg.review.required_on, vec!["crates/core/**".to_string()]);
+    }
+
+    #[test]
+    fn init_in_refuses_to_overwrite_existing_config_unless_forced() {
+        let root = TempDir::new("init-overwrite");
+        assert!(ProjectConfig::init_in(root.path(), false).is_ok());
+
+        let config_path = root.path().join(CONFIG_FILE_NAME);
+        assert!(fs::write(&config_path, "base_branch = \"develop\"\n").is_ok());
+
+        let second = ProjectConfig::init_in(root.path(), false);
+        assert!(matches!(
+            second,
+            Err(Error::InvalidConfig { ref path, ref message })
+                if path == &config_path && message.contains("--force")
+        ));
+        assert_eq!(
+            fs::read_to_string(&config_path).ok().as_deref(),
+            Some("base_branch = \"develop\"\n")
+        );
+
+        assert!(ProjectConfig::init_in(root.path(), true).is_ok());
+        assert_eq!(
+            ProjectConfig::load(root.path()).ok(),
+            Some(ProjectConfig::default())
+        );
+    }
+
+    #[test]
+    fn default_config_template_contains_documented_keys() {
+        let template = default_config_template();
+        for expected in [
+            "work_items_dir = \"docs/work-items\"",
+            "trailer = \"Work-Item\"",
+            "base_branch = \"main\"",
+            "finish_mode = \"merge\"",
+            "metrics_file = \".kalibr/deliveries.jsonl\"",
+            "[review]",
+            "cross_family = true",
+            "required_on = []",
+        ] {
+            assert!(
+                template.contains(expected),
+                "default_config_template missing {expected:?}"
+            );
+        }
+        // Also verify `init_in` actually writes the template, not an empty file.
+        let root = TempDir::new("init-template");
+        assert!(ProjectConfig::init_in(root.path(), false).is_ok());
+        let written = fs::read_to_string(root.path().join(CONFIG_FILE_NAME)).unwrap_or_default();
+        assert_eq!(written, template);
+    }
+
+    #[test]
     fn config_validation_rejects_bad_trailers_and_work_items_dirs() {
         let root = TempDir::new("validation");
         let path = root.path().join(CONFIG_FILE_NAME);

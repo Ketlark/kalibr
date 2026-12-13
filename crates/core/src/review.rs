@@ -925,6 +925,56 @@ mod tests {
         assert!(!glob::is_match("docs", "docs/a.md"));
     }
 
+    #[test]
+    fn glob_backtracking_and_trailing_stars_stay_exact_and_linear() {
+        assert!(glob::is_match("a*ab", "aaaab"));
+        assert!(glob::is_match("a*ab", "aab"));
+        assert!(!glob::is_match("a*ab", "aaac"));
+        assert!(glob::is_match("*ab", "abab"));
+        assert!(glob::is_match("a**", "a"));
+        assert!(!glob::is_match(
+            "a*a*a*a*a*b",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+        assert!(!glob::is_match("**/**/**/**/**/z", "a/b/c/d/e/f/g/y"));
+    }
+
+    #[test]
+    fn review_status_as_str_and_is_satisfied_cover_all_variants() {
+        for (status, expected_str, satisfied) in [
+            (ReviewStatus::NotRequired, "not_required", true),
+            (ReviewStatus::Required, "required", false),
+            (ReviewStatus::Stale, "stale", false),
+            (
+                ReviewStatus::SameFamilyViolation,
+                "same_family_violation",
+                false,
+            ),
+            (ReviewStatus::UnknownFamily, "unknown_family", false),
+            (ReviewStatus::Blocked, "blocked", false),
+            (ReviewStatus::Approved, "approved", true),
+        ] {
+            assert_eq!(status.as_str(), expected_str);
+            assert_eq!(status.is_satisfied(), satisfied, "{expected_str}");
+        }
+    }
+
+    #[test]
+    fn validate_work_item_file_name_rejects_empty_dots_and_separators() {
+        for ok in ["CORE-1", "a.b", "item_2"] {
+            assert!(validate_work_item_file_name(ok).is_ok(), "{ok:?}");
+        }
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(
+                matches!(
+                    validate_work_item_file_name(bad),
+                    Err(Error::InvalidReviewInput { .. })
+                ),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
     fn receipt(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewReceipt {
         ReviewReceipt {
             work_item: "X".to_string(),
