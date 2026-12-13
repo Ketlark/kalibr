@@ -85,9 +85,27 @@ fn default_lane() -> String {
 pub struct WorkItem {
     pub meta: WorkItemMeta,
     pub body: String,
+    /// Repository-relative path. Serialized with `/` separators on every platform so the
+    /// JSON contract does not depend on the host OS.
+    #[serde(serialize_with = "serialize_portable_path")]
     pub path: PathBuf,
     pub state: WorkItemState,
     pub unmet_dependencies: Vec<String>,
+}
+
+/// Render a relative path with `/` separators regardless of the host platform.
+pub fn portable_path(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn serialize_portable_path<S: serde::Serializer>(
+    path: &Path,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&portable_path(path))
 }
 
 /// Why `dir` is unusable as `work_items_dir`, or `None` when it is a non-empty relative path
@@ -472,6 +490,13 @@ fn find_cycles(items: &[WorkItem]) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_path_uses_forward_slashes() {
+        let path: PathBuf = ["docs", "work-items", "A.md"].iter().collect();
+        assert_eq!(portable_path(&path), "docs/work-items/A.md");
+        assert_eq!(portable_path(Path::new("A.md")), "A.md");
+    }
 
     const VALID: &str = "+++\nid = \"A-1\"\ntitle = \"First\"\npriority = \"p1\"\nrank = 7\ndepends_on = [\"B\"]\n+++\n\nBody text\nmore\n";
 

@@ -36,7 +36,7 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   windows:
     name: test (windows-latest)
@@ -46,7 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   msrv:
     name: msrv (1.88)
