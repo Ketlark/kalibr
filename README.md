@@ -7,6 +7,7 @@
 Work items in Markdown. Delivery proved by Git trailers. Quality enforced by your own gate.<br>
 One small synchronous Rust binary, with a stable JSON contract that any agent, IDE or CI can drive.
 
+[![CI](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 [![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-lightgrey.svg)](#status)
