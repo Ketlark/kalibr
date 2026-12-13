@@ -1,59 +1,80 @@
 name: CI
 
+# Markdown-only changes (README, docs, AGENTS.md) skip CI, except work items:
+# the architecture invariants load this repository's own backlog.
 on:
   push:
     branches: [main]
+    paths: &ci-paths
+      - "**"
+      - "!**.md"
+      - "!LICENSE"
+      - "docs/work-items/**"
   pull_request:
+    paths: *ci-paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Cancel superseded runs on pull requests; let every push to main finish.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  # Line tables keep backtraces useful while shrinking build time and cache size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: short
 
 jobs:
   gate:
     name: gate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          # fmt is platform-independent; clippy runs once per cfg family
+          # (unix on Linux, windows on Windows). macOS only runs the tests.
+          - os: ubuntu-latest
+            fmt: true
+            clippy: true
+          - os: macos-latest
+            fmt: false
+            clippy: false
+          - os: windows-latest
+            fmt: false
+            clippy: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: fmt
+        if: matrix.fmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        if: matrix.clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --no-fail-fast
-
-  windows:
-    name: test (windows-latest)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --locked --no-fail-fast
 
   msrv:
     name: msrv (1.88)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: check
         run: cargo check --workspace --all-targets --locked
