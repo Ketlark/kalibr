@@ -15,6 +15,8 @@
 - **Small dependency budget.** Avoid heavy transitive crates. Every new dependency in `Cargo.toml` must be justified.
 - **Strict compiler gate.** Workspace lints deny `unsafe_code`, `clippy::all`, `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::print_stdout`. Use `output.rs` in the CLI and explicit `Result` propagation everywhere.
 - **No single-implementation traits** unless required to inject a test seam cleanly.
+- **Explicit state machines in `kalibr-core`.** Model multi-step workflows (review eligibility, finish lifecycle, check findings) as typed enums/structs in `kalibr-core`, never ad-hoc CLI flags or scattered booleans.
+- **Keep tests fast and non-duplicative.** Put exhaustive edge-case matrices in `crates/core` tests; keep `crates/cli/tests/` focused on wiring, exit codes, and JSON contract shape so `cargo test --workspace` stays under 10 seconds.
 
 ## Verification gate
 Run from repo root before handing back:
