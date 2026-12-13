@@ -14,9 +14,8 @@ use kalibr_core::finish::{
     MergeMethod, PrIntegration, StepStatus, finish,
 };
 use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput};
-use kalibr_core::git::delivered_ids;
 use kalibr_core::review::{ReviewInput, ReviewStatus, ReviewVerdict, record_review};
-use kalibr_core::work_item::Board;
+use kalibr_core::work_item::{Board, delivered_ids};
 
 mod common;
 

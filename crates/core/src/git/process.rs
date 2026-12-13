@@ -1,0 +1,333 @@
+use std::ffi::OsStr;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use crate::error::{Error, Result};
+
+/// Environment variables that select a repository or object store. They are removed from every
+/// spawned `git` so that `-C <repo_root>` is authoritative even when the caller runs inside a
+/// hook or a wrapper that exported them. User and global Git configuration stays intact.
+pub const GIT_REPO_SELECTION_ENV: [&str; 10] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+];
+
+/// Command-scoped configuration overrides that Git reads from the environment.
+/// `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` are matched by prefix.
+pub const GIT_CONFIG_OVERRIDE_ENV: [&str; 3] =
+    ["GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
+
+/// `true` iff `name` is a `GIT_CONFIG_KEY_<n>` or `GIT_CONFIG_VALUE_<n>` env var.
+fn is_indexed_git_config_var(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.starts_with("GIT_CONFIG_KEY_") || n.starts_with("GIT_CONFIG_VALUE_"))
+}
+
+/// Remove repository-selection variables and command-scoped config overrides from `cmd`.
+/// User global and system configuration (`~/.gitconfig`, `/etc/gitconfig`) stays honoured.
+pub fn scrub_git_env(cmd: &mut Command) {
+    for var in GIT_REPO_SELECTION_ENV
+        .iter()
+        .chain(&GIT_CONFIG_OVERRIDE_ENV)
+    {
+        cmd.env_remove(var);
+    }
+    for (name, _) in std::env::vars_os() {
+        if is_indexed_git_config_var(&name) {
+            cmd.env_remove(name);
+        }
+    }
+}
+
+/// The `-c` arguments the review snapshot uses so that no configured program runs while Git
+/// reads the index: `core.hooksPath=<hooks_dir>` (point it at an empty directory),
+/// `core.fsmonitor=false` and `core.untrackedCache=false`. Shared so every kalibr component that
+/// inspects a repository is inert in exactly the same way.
+pub fn inert_git_config(hooks_dir: &Path) -> Vec<String> {
+    vec![
+        "-c".to_string(),
+        format!("core.hooksPath={}", hooks_dir.display()),
+        "-c".to_string(),
+        "core.fsmonitor=false".to_string(),
+        "-c".to_string(),
+        "core.untrackedCache=false".to_string(),
+    ]
+}
+
+/// How [`spawn_git`] handles child stdin and I/O errors so each public wrapper preserves its
+/// exact semantics.
+enum GitStdin<'a> {
+    /// `Command::output()` (null stdin; any I/O error reports `"failed to spawn git"`).
+    Output,
+    /// `Command::spawn()` with `Stdio::null()` and separate spawn/wait error messages.
+    Null,
+    /// `Command::spawn()` with `Stdio::piped()`; non-`BrokenPipe` write errors kill the child
+    /// and fail with `"failed to write to git stdin"`.
+    CheckedPipe(&'a [u8]),
+    /// `Command::spawn()` with `Stdio::piped()`; all write errors are ignored so the child's
+    /// exit status is returned (an empty slice provides an empty closed pipe).
+    BestEffortPipe(&'a [u8]),
+}
+
+/// Single private spawn core for every `git` subprocess in `kalibr-core`.
+fn spawn_git<V: AsRef<OsStr>>(
+    repo_root: &Path,
+    config: &[String],
+    args: &[&str],
+    env: &[(&str, V)],
+    stdin: GitStdin<'_>,
+) -> Result<Output> {
+    let command = format!("git {}", args.join(" "));
+    let mut cmd = Command::new("git");
+    scrub_git_env(&mut cmd);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.arg("-C").arg(repo_root).args(config).args(args);
+
+    let (stdio, pipe_mode) = match stdin {
+        GitStdin::Output => {
+            return cmd.output().map_err(|source| Error::Git {
+                command,
+                message: format!("failed to spawn git: {source}"),
+            });
+        }
+        GitStdin::Null => (Stdio::null(), None),
+        GitStdin::CheckedPipe(bytes) => (Stdio::piped(), Some((bytes, true))),
+        GitStdin::BestEffortPipe(bytes) => (Stdio::piped(), Some((bytes, false))),
+    };
+
+    cmd.stdin(stdio)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|source| Error::Git {
+        command: command.clone(),
+        message: format!("failed to spawn git: {source}"),
+    })?;
+
+    if let (Some((bytes, check_errors)), Some(mut pipe)) = (pipe_mode, child.stdin.take()) {
+        if check_errors {
+            // Git only answers after reading all input, so writing first cannot deadlock. A broken
+            // pipe means git exited early; its exit status below carries the real failure.
+            if let Err(source) = pipe.write_all(bytes)
+                && source.kind() != ErrorKind::BrokenPipe
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Git {
+                    command,
+                    message: format!("failed to write to git stdin: {source}"),
+                });
+            }
+        } else {
+            // A process that exits early closes the pipe: its exit code is the answer.
+            let _ = pipe.write_all(bytes);
+        }
+    }
+
+    child.wait_with_output().map_err(|source| Error::Git {
+        command,
+        message: format!("failed to wait for git: {source}"),
+    })
+}
+
+fn require_success(args: &[&str], output: Output) -> Result<Vec<u8>> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        return Err(Error::Git {
+            command: format!("git {}", args.join(" ")),
+            message: if message.is_empty() {
+                format!("exited with {}", output.status)
+            } else {
+                message.to_string()
+            },
+        });
+    }
+    Ok(output.stdout)
+}
+
+/// Spawn `git -C <repo_root> <config> <args>` (`config` is a list of `-c key=value` arguments,
+/// kept out of error messages) with `env` applied *after* the environment scrub, optionally
+/// feeding `stdin`, and return raw stdout.
+pub(crate) fn run_git(
+    repo_root: &Path,
+    config: &[String],
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mode = match stdin {
+        Some(bytes) => GitStdin::CheckedPipe(bytes),
+        None => GitStdin::Null,
+    };
+    let output = spawn_git(repo_root, config, args, env, mode)?;
+    require_success(args, output)
+}
+
+/// Run `git -C <repo_root> <args>` and return stdout.
+/// Fails with `Error::Git` on spawn failure or non-zero exit (stderr trimmed in the message).
+pub fn git_output(repo_root: &Path, args: &[&str]) -> Result<String> {
+    let env: [(&str, &str); 0] = [];
+    let output = spawn_git(repo_root, &[], args, &env, GitStdin::Output)?;
+    let stdout = require_success(args, output)?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Outcome of a `git` invocation that is allowed to exit non-zero (see [`git_run`]).
+#[derive(Debug, Clone)]
+pub struct GitRun {
+    /// Exit code, `None` when the process was terminated by a signal.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GitRun {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// Trimmed stderr, falling back to stdout, for human-readable failure messages.
+    pub fn diagnostic(&self) -> String {
+        let stderr = self.stderr.trim();
+        let text = if stderr.is_empty() {
+            self.stdout.trim()
+        } else {
+            stderr
+        };
+        if text.is_empty() {
+            match self.code {
+                Some(code) => format!("exited with code {code}"),
+                None => "terminated by a signal".to_string(),
+            }
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// Run `git -C <repo_root> <args>` with `env` applied after the environment scrub and an empty
+/// stdin pipe. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor`
+/// or `update-ref` branch on it; only a spawn failure is an `Error::Git`.
+pub fn git_run(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<GitRun> {
+    git_run_stdin(repo_root, args, env, &[])
+}
+
+/// Like [`git_run`] but feeds `stdin` to the process (`update-ref --stdin`). The input is
+/// small and written before the output is read, so there is no pipe deadlock.
+pub fn git_run_stdin(
+    repo_root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> Result<GitRun> {
+    let output = spawn_git(repo_root, &[], args, env, GitStdin::BestEffortPipe(stdin))?;
+    Ok(GitRun {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn is_indexed_git_config_var_matches_key_and_value_prefixes_only() {
+        for matched in [
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_KEY_42",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_VALUE_42",
+        ] {
+            assert!(
+                is_indexed_git_config_var(OsStr::new(matched)),
+                "{matched:?} must match"
+            );
+        }
+        for ignored in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_KEY",
+            "GIT_CONFIG_VALUE",
+            "GIT_DIR",
+            "PATH",
+            "",
+        ] {
+            assert!(
+                !is_indexed_git_config_var(OsStr::new(ignored)),
+                "{ignored:?} must not match"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_git_env_marks_repo_selection_and_config_override_vars_for_removal() {
+        let mut cmd = Command::new("git");
+        scrub_git_env(&mut cmd);
+        let removed: BTreeMap<&OsStr, Option<&OsStr>> = cmd.get_envs().collect();
+        for var in GIT_REPO_SELECTION_ENV
+            .iter()
+            .chain(&GIT_CONFIG_OVERRIDE_ENV)
+        {
+            assert_eq!(
+                removed.get(OsStr::new(var)),
+                Some(&None),
+                "{var} must be explicitly removed"
+            );
+        }
+    }
+
+    #[test]
+    fn git_run_success_and_diagnostic_cover_stderr_stdout_exit_and_signal() {
+        let ok = GitRun {
+            code: Some(0),
+            stdout: "ok".to_string(),
+            stderr: String::new(),
+        };
+        assert!(ok.success());
+
+        let from_stderr = GitRun {
+            code: Some(1),
+            stdout: "stdout msg".to_string(),
+            stderr: "  fatal: oops \n".to_string(),
+        };
+        assert!(!from_stderr.success());
+        assert_eq!(from_stderr.diagnostic(), "fatal: oops");
+
+        let from_stdout = GitRun {
+            code: Some(1),
+            stdout: "  stdout fallback \n".to_string(),
+            stderr: "   \n".to_string(),
+        };
+        assert_eq!(from_stdout.diagnostic(), "stdout fallback");
+
+        let from_code = GitRun {
+            code: Some(128),
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(from_code.diagnostic(), "exited with code 128");
+
+        let from_signal = GitRun {
+            code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(from_signal.diagnostic(), "terminated by a signal");
+    }
+}

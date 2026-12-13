@@ -32,18 +32,8 @@ pub enum Error {
     #[error("configuration error in {path}: {message}")]
     InvalidConfig { path: PathBuf, message: String },
 
-    #[error("invalid work item {path}: {message}")]
-    InvalidWorkItem { path: PathBuf, message: String },
-
-    #[error("duplicate work item id `{id}` in {first} and {second}")]
-    DuplicateWorkItem {
-        id: String,
-        first: PathBuf,
-        second: PathBuf,
-    },
-
-    #[error("work item `{id}` not found")]
-    WorkItemNotFound { id: String },
+    #[error(transparent)]
+    WorkItem(#[from] crate::work_item::WorkItemError),
 
     #[error("git command `{command}` failed: {message}")]
     Git { command: String, message: String },
@@ -51,37 +41,11 @@ pub enum Error {
     #[error("command `{command}` is planned for work item {work_item} and not yet implemented")]
     NotImplemented { command: String, work_item: String },
 
-    #[error("no [gate] configured in {path}; add `[gate]` with `command = \"...\"`")]
-    GateNotConfigured { path: PathBuf },
+    #[error(transparent)]
+    Gate(#[from] crate::gate::GateError),
 
-    #[error(
-        "invalid gate base ref `{base}`: must be non-empty, not start with `-` or `~`, and contain only `[A-Za-z0-9._/@~-]`"
-    )]
-    InvalidGateBase { base: String },
-
-    #[error("failed to execute gate command `{command}`: {source}")]
-    GateSpawn {
-        command: String,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("gate I/O error: {message}")]
-    GateIo { message: String },
-
-    #[error(
-        "invalid review base ref `{base}`: must be non-empty, not start with `-` or `~`, and contain only `[A-Za-z0-9._/@~-]`"
-    )]
-    InvalidReviewBase { base: String },
-
-    #[error("invalid review input: {message}")]
-    InvalidReviewInput { message: String },
-
-    #[error("invalid review receipt {path}: {message}")]
-    InvalidReviewReceipt { path: PathBuf, message: String },
-
-    #[error("unresolved merge conflicts in the index ({}); resolve them first", .paths.join(", "))]
-    UnmergedIndex { paths: Vec<String> },
+    #[error(transparent)]
+    Review(#[from] crate::review::ReviewError),
 
     #[error("repository state not supported by review: {reason}")]
     UnsupportedRepoState { reason: String },

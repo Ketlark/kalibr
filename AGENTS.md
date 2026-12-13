@@ -18,6 +18,14 @@
 - **Explicit state machines in `kalibr-core`.** Model multi-step workflows (review eligibility, finish lifecycle, check findings) as typed enums/structs in `kalibr-core`, never ad-hoc CLI flags or scattered booleans.
 - **Keep tests fast and non-duplicative.** Put exhaustive edge-case matrices in `crates/core` tests; keep `crates/cli/tests/` focused on wiring, exit codes, and JSON contract shape so `cargo test --workspace` stays under 10 seconds.
 
+### Module layout & scope discipline
+- **Kernel vs. feature slices.** Keep `crates/core/src/` split between the minimal shared kernel (`git/`, `config.rs`, `error.rs`) and cohesive feature slice directories (`work_item/`, `gate/`, `review/`, `check/`, `finish/`, `metrics/`).
+- **One directory per slice, soft size cue.** Treat ~500–600 LOC of production code per file as a soft split cue (not a hard limit); move large inline unit-test suites into a sibling `tests.rs` submodule rather than dropping tests or micro-splitting cohesive code.
+- **Scoped errors behind stable envelopes.** Define slice-specific error enums (`WorkItemError`, `GateError`, `ReviewError`) inside their slices and wrap them on `error::Error` with `#[error(transparent)]` + `#[from]` so `Display` strings and JSON envelopes stay stable.
+- **No sibling utility grabs.** Never call another feature slice's `pub(crate)` helper; promote genuinely shared helpers to the `git/` kernel instead.
+- **Fail fast on out-of-scope states.** Prefer an explicit `Err(UnsupportedRepoState)` or validation error over elaborate workarounds for exotic Git or input states not asked for by the work item.
+- **Reviewers check simplicity as well as correctness.** Cross-family reviewers also flag speculative abstractions or unrequested edge-case plumbing while keeping core invariants and acceptance criteria intact.
+
 ## Testing rules
 Rationale and evidence: `docs/testing-strategy.md`.
 - **Functional core, real-boundary shell.** Exhaustive matrices and deterministic oracle tests go on pure functions in `crates/core/src/`. `crates/core/tests/` is for real Git, filesystem and shell boundaries: never mock `git` or `Command`. `crates/cli/tests/` covers argument parsing, exit codes, stream routing and the `schema_version = 1` envelope shape, and nothing else.

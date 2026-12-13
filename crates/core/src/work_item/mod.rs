@@ -1,0 +1,148 @@
+mod board;
+mod parse;
+mod store;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub use board::Board;
+pub use parse::{parse_work_item, portable_path, work_items_dir_problem};
+pub use store::delivered_ids;
+
+#[derive(Debug, Error)]
+pub enum WorkItemError {
+    #[error("invalid work item {path}: {message}")]
+    Invalid { path: PathBuf, message: String },
+
+    #[error("duplicate work item id `{id}` in {first} and {second}")]
+    Duplicate {
+        id: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+
+    #[error("work item `{id}` not found")]
+    NotFound { id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    P0,
+    P1,
+    P2,
+    Later,
+    Waiting,
+}
+
+impl Priority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::P0 => "p0",
+            Self::P1 => "p1",
+            Self::P2 => "p2",
+            Self::Later => "later",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkItemState {
+    Ready,
+    Blocked,
+    Delivered,
+}
+
+impl WorkItemState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Blocked => "blocked",
+            Self::Delivered => "delivered",
+        }
+    }
+}
+
+impl fmt::Display for WorkItemState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Frontmatter metadata parsed from a `+++ ... +++` block inside a work item Markdown file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkItemMeta {
+    pub id: String,
+    pub title: String,
+    pub priority: Priority,
+    #[serde(default)]
+    pub rank: u32,
+    #[serde(default = "default_lane")]
+    pub lane: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub source: Vec<String>,
+}
+
+fn default_lane() -> String {
+    "feature".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkItem {
+    pub meta: WorkItemMeta,
+    pub body: String,
+    /// Repository-relative path. Serialized with `/` separators on every platform so the
+    /// JSON contract does not depend on the host OS.
+    #[serde(serialize_with = "serialize_portable_path")]
+    pub path: PathBuf,
+    pub state: WorkItemState,
+    pub unmet_dependencies: Vec<String>,
+}
+
+fn serialize_portable_path<S: serde::Serializer>(
+    path: &Path,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&portable_path(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_and_work_item_state_as_str_and_display_cover_all_variants() {
+        for (priority, expected) in [
+            (Priority::P0, "p0"),
+            (Priority::P1, "p1"),
+            (Priority::P2, "p2"),
+            (Priority::Later, "later"),
+            (Priority::Waiting, "waiting"),
+        ] {
+            assert_eq!(priority.as_str(), expected);
+            assert_eq!(priority.to_string(), expected);
+        }
+
+        for (state, expected) in [
+            (WorkItemState::Ready, "ready"),
+            (WorkItemState::Blocked, "blocked"),
+            (WorkItemState::Delivered, "delivered"),
+        ] {
+            assert_eq!(state.as_str(), expected);
+            assert_eq!(state.to_string(), expected);
+        }
+    }
+}

@@ -14,7 +14,7 @@ use kalibr_core::config::{CONFIG_FILE_NAME, ProjectConfig};
 use kalibr_core::error::Error;
 #[cfg(unix)]
 use kalibr_core::gate::run_gate_with_grace;
-use kalibr_core::gate::{GateOutput, run_gate};
+use kalibr_core::gate::{GateError, GateOutput, run_gate};
 
 fn gate_dir(prefix: &str, delivery_toml: &str) -> TempDir {
     let dir = TempDir::new(prefix);
@@ -169,7 +169,7 @@ base_branch = "main"
     );
     let expected_path = dir.path().join(CONFIG_FILE_NAME);
     assert!(
-        matches!(err, Err(Error::GateNotConfigured { ref path }) if path == &expected_path),
+        matches!(err, Err(Error::Gate(GateError::NotConfigured { ref path })) if path == &expected_path),
         "expected GateNotConfigured, got: {err:?}"
     );
 }
@@ -196,7 +196,7 @@ command = "echo ran > sentinel && echo {{base}}"
         GateOutput::Capture { tail_bytes: 1024 },
     );
     assert!(
-        matches!(err, Err(Error::InvalidGateBase { ref base }) if base == bad),
+        matches!(err, Err(Error::Gate(GateError::InvalidBase { ref base })) if base == bad),
         "expected InvalidGateBase for {bad:?}, got: {err:?}"
     );
     assert!(

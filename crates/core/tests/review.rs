@@ -10,9 +10,10 @@ use common::TempRepo;
 use kalibr_core::config::{ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
 use kalibr_core::review::{
-    ModelFamily, ReviewInput, ReviewReport, ReviewStatus, ReviewVerdict, check_review_policy,
-    record_review,
+    ModelFamily, ReviewError, ReviewInput, ReviewReport, ReviewStatus, ReviewVerdict,
+    WorkTreeSnapshot, check_review_policy, record_review,
 };
+use kalibr_core::work_item::WorkItemError;
 
 const ID: &str = "FEAT-1";
 const CORE: &[&str] = &["crates/core/**"];
@@ -327,7 +328,7 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert!(fs::write(fx.receipt_file(), "{not json").is_ok());
     assert!(matches!(
         check_review_policy(fx.root(), &strict, ID, None),
-        Err(Error::InvalidReviewReceipt { .. })
+        Err(Error::Review(ReviewError::InvalidReceipt { .. }))
     ));
 }
 
@@ -483,7 +484,7 @@ fn assume_unchanged_and_populated_skip_worktree_edits_are_seen() {
 
 #[test]
 fn worktree_snapshot_handles_missing_index_and_rejects_unreadable_index() {
-    use kalibr_core::git::{GitPaths, WorkTreeSnapshot, git_paths};
+    use kalibr_core::git::{GitPaths, git_paths};
 
     let repo = TempRepo::new();
     repo.write("hello.txt", "hi\n");
@@ -577,7 +578,7 @@ fn unresolved_conflicts_refuse_to_fingerprint() {
     assert!(!fx.git_ok(&["merge", "-q", "main"]), "merge must conflict");
     assert!(matches!(
         check_review_policy(fx.root(), &config, ID, None),
-        Err(Error::UnmergedIndex { paths }) if paths == vec!["crates/core/a.rs".to_string()]
+        Err(Error::Review(ReviewError::UnmergedIndex { paths })) if paths == vec!["crates/core/a.rs".to_string()]
     ));
 }
 
@@ -830,7 +831,7 @@ fn non_utf8_changed_paths_are_rejected_with_a_clear_error() {
     let config = ReviewFixture::config(true, CORE);
     assert!(matches!(
         check_review_policy(fx.root(), &config, ID, None),
-        Err(Error::InvalidReviewInput { message }) if message.contains("not valid UTF-8")
+        Err(Error::Review(ReviewError::InvalidInput { message })) if message.contains("not valid UTF-8")
     ));
 }
 
@@ -879,13 +880,13 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
     let config = ReviewFixture::config(true, CORE);
     assert!(matches!(
         check_review_policy(fx.root(), &config, "NOPE", None),
-        Err(Error::WorkItemNotFound { id }) if id == "NOPE"
+        Err(Error::WorkItem(WorkItemError::NotFound { id })) if id == "NOPE"
     ));
     for base in ["", "-x", "--output=/tmp/x", "~/x", "a b", "a;b"] {
         assert!(
             matches!(
                 check_review_policy(fx.root(), &config, ID, Some(base)),
-                Err(Error::InvalidReviewBase { .. })
+                Err(Error::Review(ReviewError::InvalidBase { .. }))
             ),
             "{base:?}"
         );
@@ -904,7 +905,7 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
     ] {
         assert!(matches!(
             record_review(fx.root(), &config, ID, bad, None),
-            Err(Error::InvalidReviewInput { .. })
+            Err(Error::Review(ReviewError::InvalidInput { .. }))
         ));
     }
     assert!(!fx.root().join(".git/kalibr").exists());

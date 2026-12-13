@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use common::TempDir;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
-use kalibr_core::work_item::{Board, Priority, WorkItem, WorkItemMeta, WorkItemState};
+use kalibr_core::work_item::{
+    Board, Priority, WorkItem, WorkItemError, WorkItemMeta, WorkItemState,
+};
 use serde::Deserialize;
 
 // ---------------------------------------------------------------------------------------------
@@ -247,8 +249,8 @@ fn check_manifest_dep_table(
 // blanked so text inside them can neither satisfy nor confuse a rule.
 //
 //   (a) Allowlist keyed by module (`SPAWN_ALLOWLIST`). `Command::new(` may appear only in:
-//       - `git.rs`: any function (subject to rule b);
-//       - `gate.rs`: only the named private shell builders (`shell_command`, both cfgs),
+//       - `git/process.rs`: any function (subject to rule b);
+//       - `gate/shell.rs`: only the named private shell builders (`shell_command`, both cfgs),
 //         and only with the literal program `"sh"` / `"cmd"` (never `"git"`).
 //       `Command` is never imported under an alias (`Command as X`), anywhere. Any function
 //       returning `Command` must be an allowlisted builder, in every module.
@@ -282,11 +284,11 @@ struct ModulePolicy {
 
 const SPAWN_ALLOWLIST: &[ModulePolicy] = &[
     ModulePolicy {
-        path: "crates/core/src/git.rs",
+        path: "crates/core/src/git/process.rs",
         scope: SpawnScope::AnyFunction,
     },
     ModulePolicy {
-        path: "crates/core/src/gate.rs",
+        path: "crates/core/src/gate/shell.rs",
         scope: SpawnScope::Builders {
             functions: &["shell_command"],
             programs: &["sh", "cmd"],
@@ -295,7 +297,7 @@ const SPAWN_ALLOWLIST: &[ModulePolicy] = &[
 ];
 const SCRUB_FN: &str = "scrub_git_env";
 const EXEC_METHODS: &[&str] = &["output", "status", "spawn", "exec"];
-const CONFINEMENT_RULE: &str = "docs/architecture.md §3: every git call runs as `git -C <repo>` through crates/core/src/git.rs with repository-selection variables removed; \
+const CONFINEMENT_RULE: &str = "docs/architecture.md §1: every git call runs as `git -C <repo>` through crates/core/src/git/process.rs with repository-selection variables removed; \
      AGENTS.md invariant 1: \"Single source of truth = Git + files\"";
 
 fn mask_range(out: &mut Vec<u8>, bytes: &[u8], start: usize, end: usize) {
@@ -1188,8 +1190,8 @@ fn guard_2_process_confinement_enforced() {
     }
 }
 
-const GIT_RS: &str = "crates/core/src/git.rs";
-const GATE_RS: &str = "crates/core/src/gate.rs";
+const GIT_RS: &str = "crates/core/src/git/process.rs";
+const GATE_RS: &str = "crates/core/src/gate/shell.rs";
 const OTHER_RS: &str = "crates/core/src/work_item.rs";
 const GIT_ONLY: &[ModulePolicy] = &[ModulePolicy {
     path: GIT_RS,
@@ -1703,10 +1705,11 @@ fn guard_4_negative_fixtures_catch_cycles_and_parse_errors() {
         "expected cycle to be caught, got {res:?}"
     );
 
-    let parse_err: kalibr_core::error::Result<Board> = Err(Error::InvalidWorkItem {
-        path: PathBuf::from("docs/work-items/BAD.md"),
-        message: "missing frontmatter".to_string(),
-    });
+    let parse_err: kalibr_core::error::Result<Board> =
+        Err(Error::WorkItem(WorkItemError::Invalid {
+            path: PathBuf::from("docs/work-items/BAD.md"),
+            message: "missing frontmatter".to_string(),
+        }));
     let res = check_board_hygiene(parse_err);
     assert!(
         matches!(&res, Err(msg) if msg.contains("BAD.md") && msg.contains("AGENTS.md")),

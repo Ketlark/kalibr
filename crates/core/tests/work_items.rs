@@ -6,8 +6,8 @@ use std::path::Path;
 use common::{TempDir, TempRepo, git_command};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
-use kalibr_core::git::{delivered_ids, ensure_git_repo, ensure_worktree_root, head_exists};
-use kalibr_core::work_item::{Board, WorkItem, WorkItemState};
+use kalibr_core::git::{ensure_git_repo, ensure_worktree_root, head_exists};
+use kalibr_core::work_item::{Board, WorkItem, WorkItemError, WorkItemState, delivered_ids};
 
 fn write_work_item(repo: &TempRepo, id: &str, priority: &str, rank: u32, deps: &[&str]) {
     let deps_list = deps
@@ -192,7 +192,7 @@ fn duplicate_ids_are_rejected_with_both_paths() {
         "+++\nid = \"A\"\ntitle = \"x\"\npriority = \"p0\"\n+++\n",
     );
     match load(&repo) {
-        Err(Error::DuplicateWorkItem { id, first, second }) => {
+        Err(Error::WorkItem(WorkItemError::Duplicate { id, first, second })) => {
             assert_eq!(id, "A");
             assert_eq!(first, Path::new("docs/work-items/A.md"));
             assert_eq!(second, Path::new("docs/work-items/COPY.md"));
@@ -208,7 +208,10 @@ fn stem_mismatch_is_rejected() {
         "docs/work-items/WRONG.md",
         "+++\nid = \"RIGHT\"\ntitle = \"x\"\npriority = \"p0\"\n+++\n",
     );
-    assert!(matches!(load(&repo), Err(Error::InvalidWorkItem { .. })));
+    assert!(matches!(
+        load(&repo),
+        Err(Error::WorkItem(WorkItemError::Invalid { .. }))
+    ));
 }
 
 #[test]
@@ -580,7 +583,7 @@ mod symlinks {
             .is_ok()
         );
         match load(&repo) {
-            Err(Error::InvalidWorkItem { path, .. }) => {
+            Err(Error::WorkItem(WorkItemError::Invalid { path, .. })) => {
                 assert_eq!(path, Path::new("docs/work-items/A.md"));
             }
             other => panic!("expected InvalidWorkItem, got {other:?}"),

@@ -1,253 +1,16 @@
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
-
-use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::gate::GateError;
 
 pub const DEFAULT_TAIL_BYTES: usize = 16 * 1024;
-pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GateOutput {
-    /// Human mode: child inherits stdin/stdout/stderr (live streaming); tails stay empty.
-    Inherit,
-    /// JSON mode: null stdin; capture stdout/stderr, keeping only the last `tail_bytes` bytes of each.
-    Capture { tail_bytes: usize },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GateReport {
-    pub command: String,
-    pub base: String,
-    pub passed: bool,
-    pub exit_code: Option<i32>,
-    pub duration_ms: u64,
-    pub stdout_tail: String,
-    pub stderr_tail: String,
-    pub stdout_truncated: bool,
-    pub stderr_truncated: bool,
-}
-
-/// Replace every `{{base}}` occurrence.
-pub fn expand_command(template: &str, base: &str) -> String {
-    template.replace("{{base}}", base)
-}
-
-/// Run `[gate].command` from `repo_root` with `{{base}}` = `base_override` or `config.base_branch`.
-/// A failing gate is `Ok(report)` with `passed = false`, NOT an `Err`.
-pub fn run_gate(
-    repo_root: &Path,
-    config: &ProjectConfig,
-    base_override: Option<&str>,
-    output: GateOutput,
-) -> Result<GateReport> {
-    run_gate_with_grace(repo_root, config, base_override, output, DRAIN_GRACE)
-}
-
-/// Internal test seam for injecting a shorter pipe-drain grace period in integration tests.
-/// Not part of the stable public API; production callers must use [`run_gate`].
-#[doc(hidden)]
-pub fn run_gate_with_grace(
-    repo_root: &Path,
-    config: &ProjectConfig,
-    base_override: Option<&str>,
-    output: GateOutput,
-    drain_grace: Duration,
-) -> Result<GateReport> {
-    let Some(gate) = &config.gate else {
-        return Err(Error::GateNotConfigured {
-            path: repo_root.join(CONFIG_FILE_NAME),
-        });
-    };
-
-    let base = base_override.unwrap_or(&config.base_branch);
-    validate_base(base)?;
-
-    let command = expand_command(&gate.command, base);
-    let mut cmd = shell_command(&command);
-    crate::git::scrub_git_env(&mut cmd);
-    cmd.current_dir(repo_root);
-
-    match output {
-        GateOutput::Inherit => {
-            cmd.stdin(Stdio::inherit());
-            cmd.stdout(Stdio::inherit());
-            cmd.stderr(Stdio::inherit());
-        }
-        GateOutput::Capture { .. } => {
-            cmd.stdin(Stdio::null());
-            cmd.stdout(Stdio::piped());
-            cmd.stderr(Stdio::piped());
-        }
-    }
-
-    let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|source| Error::GateSpawn {
-        command: command.clone(),
-        source,
-    })?;
-
-    let (status, stdout_tail, stdout_truncated, stderr_tail, stderr_truncated) = match output {
-        GateOutput::Inherit => {
-            let status = child.wait().map_err(|err| Error::GateIo {
-                message: format!("failed waiting for gate process: {err}"),
-            })?;
-            (status, String::new(), false, String::new(), false)
-        }
-        GateOutput::Capture { tail_bytes } => {
-            let stdout = child.stdout.take().ok_or_else(|| Error::GateIo {
-                message: "missing captured stdout pipe".to_string(),
-            })?;
-            let stderr = child.stderr.take().ok_or_else(|| Error::GateIo {
-                message: "missing captured stderr pipe".to_string(),
-            })?;
-
-            let stdout_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
-            let stderr_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
-            let (tx, rx) = mpsc::channel();
-
-            let stdout_buf_reader = Arc::clone(&stdout_buf);
-            let tx_out = tx.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("kalibr-gate-stdout".to_string())
-                .spawn(move || {
-                    let res = read_tail_into(stdout, &stdout_buf_reader);
-                    let _ = tx_out.send((StreamKind::Stdout, res));
-                })
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::GateIo {
-                    message: format!("failed spawning stdout reader thread: {err}"),
-                });
-            }
-
-            let stderr_buf_reader = Arc::clone(&stderr_buf);
-            if let Err(err) = std::thread::Builder::new()
-                .name("kalibr-gate-stderr".to_string())
-                .spawn(move || {
-                    let res = read_tail_into(stderr, &stderr_buf_reader);
-                    let _ = tx.send((StreamKind::Stderr, res));
-                })
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::GateIo {
-                    message: format!("failed spawning stderr reader thread: {err}"),
-                });
-            }
-
-            // Wait for the direct child process first so a background grandchild that
-            // inherited stdout/stderr does not hang Capture mode indefinitely.
-            let status = child.wait().map_err(|err| Error::GateIo {
-                message: format!("failed waiting for gate process: {err}"),
-            })?;
-
-            let deadline = Instant::now() + drain_grace;
-            let mut stdout_done = false;
-            let mut stderr_done = false;
-            while !(stdout_done && stderr_done) {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                match rx.recv_timeout(remaining) {
-                    Ok((StreamKind::Stdout, res)) => {
-                        stdout_done = true;
-                        if let Err(err) = res {
-                            return Err(Error::GateIo {
-                                message: format!("failed reading gate stdout: {err}"),
-                            });
-                        }
-                    }
-                    Ok((StreamKind::Stderr, res)) => {
-                        stderr_done = true;
-                        if let Err(err) = res {
-                            return Err(Error::GateIo {
-                                message: format!("failed reading gate stderr: {err}"),
-                            });
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-
-            let (stdout_tail, stdout_buf_truncated) = snapshot_tail(&stdout_buf, "stdout")?;
-            let (stderr_tail, stderr_buf_truncated) = snapshot_tail(&stderr_buf, "stderr")?;
-            let stdout_truncated = stdout_buf_truncated || !stdout_done;
-            let stderr_truncated = stderr_buf_truncated || !stderr_done;
-
-            (
-                status,
-                stdout_tail,
-                stdout_truncated,
-                stderr_tail,
-                stderr_truncated,
-            )
-        }
-    };
-
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-    Ok(GateReport {
-        command,
-        base: base.to_string(),
-        passed: status.success(),
-        exit_code: status.code(),
-        duration_ms,
-        stdout_tail,
-        stderr_tail,
-        stdout_truncated,
-        stderr_truncated,
-    })
-}
-
-enum StreamKind {
-    Stdout,
-    Stderr,
-}
-
-pub(crate) fn validate_base(base: &str) -> Result<()> {
-    // A leading `~` would undergo shell tilde expansion (`~/x` -> `$HOME/x`); embedded
-    // tildes such as `HEAD~1` stay literal and are allowed.
-    let valid = !base.is_empty()
-        && !base.starts_with('-')
-        && !base.starts_with('~')
-        && base.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'@' | b'-' | b'~')
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(Error::InvalidGateBase {
-            base: base.to_string(),
-        })
-    }
-}
-
-#[cfg(not(windows))]
-fn shell_command(command: &str) -> Command {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c").arg(command);
-    cmd
-}
-
-#[cfg(windows)]
-fn shell_command(command: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/S").arg("/C").raw_arg(format!("\"{command}\""));
-    cmd
-}
-
-fn read_tail_into<R: Read>(mut reader: R, tail: &Arc<Mutex<TailBuffer>>) -> std::io::Result<()> {
+pub(super) fn read_tail_into<R: Read>(
+    mut reader: R,
+    tail: &Arc<Mutex<TailBuffer>>,
+) -> std::io::Result<()> {
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
@@ -264,22 +27,22 @@ fn read_tail_into<R: Read>(mut reader: R, tail: &Arc<Mutex<TailBuffer>>) -> std:
     }
 }
 
-fn snapshot_tail(buf: &Arc<Mutex<TailBuffer>>, stream: &str) -> Result<(String, bool)> {
-    let guard = buf.lock().map_err(|_| Error::GateIo {
+pub(super) fn snapshot_tail(buf: &Arc<Mutex<TailBuffer>>, stream: &str) -> Result<(String, bool)> {
+    let guard = buf.lock().map_err(|_| GateError::Io {
         message: format!("{stream} tail buffer mutex poisoned"),
     })?;
     Ok(guard.snapshot())
 }
 
 #[derive(Debug)]
-struct TailBuffer {
+pub(super) struct TailBuffer {
     cap: usize,
     buf: VecDeque<u8>,
     truncated: bool,
 }
 
 impl TailBuffer {
-    fn new(cap: usize) -> Self {
+    pub(super) fn new(cap: usize) -> Self {
         Self {
             cap,
             buf: VecDeque::with_capacity(cap.min(16 * 1024)),
@@ -287,7 +50,7 @@ impl TailBuffer {
         }
     }
 
-    fn push(&mut self, bytes: &[u8]) {
+    pub(super) fn push(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
@@ -311,7 +74,7 @@ impl TailBuffer {
         self.buf.extend(bytes);
     }
 
-    fn snapshot(&self) -> (String, bool) {
+    pub(super) fn snapshot(&self) -> (String, bool) {
         if self.cap == 0 || self.buf.is_empty() {
             return (String::new(), self.truncated);
         }
@@ -343,11 +106,6 @@ impl TailBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn drain_grace_constant_is_two_seconds() {
-        assert_eq!(DRAIN_GRACE, Duration::from_secs(2));
-    }
 
     #[test]
     fn default_tail_bytes_constant_is_16_kib() {
@@ -523,15 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn expand_command_replaces_all_occurrences() {
-        assert_eq!(
-            expand_command("git diff {{base}}..HEAD && echo {{base}}", "origin/main"),
-            "git diff origin/main..HEAD && echo origin/main"
-        );
-        assert_eq!(expand_command("cargo test", "main"), "cargo test");
-    }
-
-    #[test]
     fn tail_buffer_keeps_untruncated_input() {
         let mut tb = TailBuffer::new(16);
         tb.push(b"hello ");
@@ -572,36 +321,5 @@ mod tests {
         assert!(truncated);
         assert!(out.len() <= 2);
         assert_eq!(out, "z");
-    }
-
-    #[test]
-    fn validate_base_accepts_and_rejects_expected_refs() {
-        assert!(validate_base("main").is_ok());
-        assert!(validate_base("HEAD~1").is_ok());
-        assert!(matches!(
-            validate_base("~/example"),
-            Err(Error::InvalidGateBase { .. })
-        ));
-        assert!(matches!(
-            validate_base("~"),
-            Err(Error::InvalidGateBase { .. })
-        ));
-        assert!(validate_base("origin/feat_1.2-rc@head").is_ok());
-        assert!(matches!(
-            validate_base(""),
-            Err(Error::InvalidGateBase { .. })
-        ));
-        assert!(matches!(
-            validate_base("-main"),
-            Err(Error::InvalidGateBase { .. })
-        ));
-        assert!(matches!(
-            validate_base("main; rm -rf /"),
-            Err(Error::InvalidGateBase { .. })
-        ));
-        assert!(matches!(
-            validate_base("main$(id)"),
-            Err(Error::InvalidGateBase { .. })
-        ));
     }
 }
