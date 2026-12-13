@@ -1,0 +1,284 @@
+//! Wiring tests for `kalibr finish`: argument parsing, exit codes, stream routing and the
+//! `schema_version = 1` envelope. The behaviour of the state machine itself is owned by
+//! `crates/core/tests/finish.rs` and the unit tests of `crates/core/src/finish.rs`.
+
+use std::process::Output;
+
+use serde_json::Value;
+
+mod common;
+
+use common::{TempDir, TempRepo, git_command, kalibr};
+
+const MESSAGE: &str = "feat(core): deliver the feature";
+
+/// `main` plus a `feature` branch one commit ahead, open item `FEAT-1`, the given gate.
+fn feature_repo(mode: &str, gate: &str) -> TempRepo {
+    let repo = TempRepo::new();
+    repo.write_config(&format!(
+        "base_branch = \"main\"\nfinish_mode = \"{mode}\"\n\n[gate]\ncommand = \"{gate}\"\n"
+    ));
+    repo.write_item("FEAT-1", "", "Body\n");
+    repo.commit_all("chore: base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("docs/f.md", "feature\n");
+    repo.commit_all("feat(core): work on the feature");
+    repo
+}
+
+fn envelope(out: &Output) -> Value {
+    match serde_json::from_slice(&out.stdout) {
+        Ok(value) => value,
+        Err(err) => panic!(
+            "stdout is not one JSON document ({err}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        ),
+    }
+}
+
+fn keys(value: &Value) -> Vec<&str> {
+    let Some(map) = value.as_object() else {
+        panic!("not an object: {value}");
+    };
+    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+const DATA_KEYS: [&str; 13] = [
+    "commit",
+    "dry_run",
+    "failed_step",
+    "gate",
+    "integration",
+    "message",
+    "mode",
+    "reason",
+    "recovery_hint",
+    "review_status",
+    "steps",
+    "success",
+    "work_item",
+];
+
+#[test]
+fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
+    let repo = feature_repo("merge", "exit 0");
+
+    // Repeated `-m` flags are paragraphs: the first is the header, the rest the body.
+    let out = kalibr(
+        &repo,
+        &[
+            "--json",
+            "finish",
+            "FEAT-1",
+            "-m",
+            MESSAGE,
+            "-m",
+            "Why this matters.",
+        ],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), MESSAGE);
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%b"]).lines().next(),
+        Some("Why this matters.")
+    );
+    let value = envelope(&out);
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["ok"], true);
+    let data = &value["data"];
+    assert_eq!(keys(data), DATA_KEYS);
+    assert_eq!(data["success"], true);
+    assert_eq!(data["work_item"], "FEAT-1");
+    assert_eq!(data["mode"], "merge");
+    assert_eq!(data["dry_run"], false);
+    for null_key in ["failed_step", "reason", "recovery_hint"] {
+        assert!(data[null_key].is_null(), "{null_key}");
+    }
+    assert_eq!(data["review_status"], "not_required");
+    assert_eq!(data["commit"], repo.git(&["rev-parse", "HEAD"]));
+
+    let steps = data["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|s| s["step"].as_str().unwrap_or(""))
+            .collect::<Vec<_>>(),
+        ["pre_flight", "gate", "review_check", "commit", "integrate"]
+    );
+    assert_eq!(
+        steps
+            .iter()
+            .map(|s| s["status"].as_str().unwrap_or(""))
+            .collect::<Vec<_>>(),
+        ["done", "done", "done", "done", "done"]
+    );
+    assert_eq!(keys(&steps[0]), ["detail", "status", "step"]);
+
+    assert_eq!(
+        keys(&data["gate"]),
+        [
+            "base",
+            "command",
+            "duration_ms",
+            "exit_code",
+            "passed",
+            "stderr_tail",
+            "stderr_truncated",
+            "stdout_tail",
+            "stdout_truncated",
+        ]
+    );
+    assert_eq!(
+        keys(&data["integration"]),
+        ["base", "branch", "commit", "method", "previous_base"]
+    );
+    assert_eq!(data["integration"]["method"], "update_ref");
+}
+
+#[test]
+fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode() {
+    let repo = feature_repo("merge", "exit 1");
+
+    let json = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+
+    assert_eq!(json.status.code(), Some(1));
+    let value = envelope(&json);
+    assert_eq!(
+        value["ok"], true,
+        "a failed step is data, not an error envelope"
+    );
+    let data = &value["data"];
+    assert_eq!(keys(data), DATA_KEYS);
+    assert_eq!(data["success"], false);
+    assert_eq!(data["failed_step"], "gate");
+    assert_eq!(data["reason"], "gate_failed");
+    assert_eq!(data["gate"]["passed"], false);
+    assert_eq!(data["gate"]["exit_code"], 1);
+    assert!(
+        data["recovery_hint"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty())
+    );
+    assert!(data["commit"].is_null() && data["integration"].is_null());
+
+    // Human mode: the step table is the result (stdout), the failure and hint are diagnostics.
+    let human = kalibr(&repo, &["finish", "FEAT-1", "-m", MESSAGE]);
+    assert_eq!(human.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        stdout.contains("failed") && stdout.contains("gate"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not_run") && stdout.contains("integrate"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("error: gate failed (exit 1)"), "{stderr}");
+    assert!(stderr.contains("hint: "), "{stderr}");
+    assert!(
+        !stdout.contains("hint: ") && !stdout.contains("error: "),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
+    // The gate would fail: a dry run must not execute it.
+    let repo = feature_repo("merge", "exit 1");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+
+    let out = kalibr(
+        &repo,
+        &["--json", "finish", "FEAT-1", "-m", MESSAGE, "--dry-run"],
+    );
+
+    assert_eq!(out.status.code(), Some(0));
+    let data = &envelope(&out)["data"];
+    assert_eq!(data["success"], true);
+    assert_eq!(data["dry_run"], true);
+    let steps = data["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|s| s["status"].as_str().unwrap_or(""))
+            .collect::<Vec<_>>(),
+        ["done", "planned", "done", "planned", "planned"]
+    );
+    assert!(data["gate"].is_null() && data["commit"].is_null());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn pr_mode_json_carries_the_push_payload() {
+    let remote = TempDir::new("kalibr-cli-finish-remote");
+    let init = git_command()
+        .args(["init", "-q", "--bare", "-b", "main", "--template="])
+        .arg(remote.path())
+        .output();
+    assert!(init.is_ok_and(|o| o.status.success()));
+    let repo = feature_repo("pr", "exit 0");
+    repo.git(&["remote", "add", "origin", &remote.path().to_string_lossy()]);
+
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data = &envelope(&out)["data"];
+    assert_eq!(data["mode"], "pr");
+    assert_eq!(
+        keys(&data["integration"]),
+        ["base", "branch", "commit", "remote"]
+    );
+    assert_eq!(data["integration"]["remote"], "origin");
+    assert_eq!(data["integration"]["branch"], "feature");
+    assert_eq!(data["integration"]["base"], "main");
+    assert_eq!(data["integration"]["commit"], data["commit"]);
+}
+
+#[test]
+fn errors_before_the_state_machine_are_error_envelopes() {
+    // No `.delivery.toml`: configuration error, `ok: false`, exit 1.
+    let repo = TempRepo::new();
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["ok"], false);
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("configuration file not found")),
+        "{value}"
+    );
+    assert!(value.get("data").is_none());
+}
+
+#[test]
+fn a_missing_message_is_a_usage_error() {
+    let repo = TempRepo::new();
+
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1"]);
+
+    assert_eq!(out.status.code(), Some(2));
+    let value = envelope(&out);
+    assert_eq!(value["ok"], false);
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("--message")),
+        "{value}"
+    );
+}

@@ -12,7 +12,8 @@
 //!   `.git/config`: `user.name = "Kalibr Test"`, `user.email = "test@example.invalid"`,
 //!   `commit.gpgsign = false`, `core.hooksPath = "<base>/hooks"`, `core.excludesFile` and
 //!   `core.attributesFile` pointing at the empty sibling `<base>/gitconfig`, `core.autocrlf = false`,
-//!   `core.safecrlf = false`, and on Unix `core.fileMode = true` and `core.symlinks = true`.
+//!   `core.safecrlf = false`, `maintenance.auto = false` and `gc.auto = 0` (no detached
+//!   `git maintenance run --auto` after commits and merges), and on Unix `core.fileMode = true` and `core.symlinks = true`.
 //! - **Global/system config neutralization**: [`git_command`] and [`kalibr_command`] always run
 //!   [`kalibr_core::git::scrub_git_env`], remove `GIT_TEMPLATE_DIR` and `GIT_DEFAULT_REF_FORMAT`,
 //!   and set `GIT_CONFIG_NOSYSTEM=1`. [`kalibr`] and [`kalibr_command`] accept any [`Fixture`]:
@@ -263,7 +264,8 @@ impl TempRepo {
              [commit]\n\tgpgsign = false\n\
              [core]\n\thooksPath = \"{hooks_escaped}\"\n\
              \texcludesFile = \"{empty_escaped}\"\n\tattributesFile = \"{empty_escaped}\"\n\
-             \tautocrlf = false\n\tsafecrlf = false\n"
+             \tautocrlf = false\n\tsafecrlf = false\n\
+             [maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
         );
         if cfg!(unix) {
             local_cfg.push_str("\tfileMode = true\n\tsymlinks = true\n");

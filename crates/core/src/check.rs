@@ -528,7 +528,7 @@ fn is_closing_fence(line: &str, fence_char: u8, open_len: usize) -> bool {
     after_spaces[run_len..].trim().is_empty()
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     let is_safe = !value.is_empty()
         && !value.starts_with('=')
         && value.bytes().all(|b| {

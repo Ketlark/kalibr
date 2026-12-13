@@ -1,4 +1,5 @@
 mod check_cmd;
+mod finish_cmd;
 mod gate_cmd;
 mod output;
 mod review_cmd;
@@ -64,8 +65,12 @@ enum Command {
     /// Rebase, run the gate, close the work item with a Git trailer, and record delivery metrics.
     Finish {
         id: String,
-        #[arg(short = 'm', long = "message")]
-        message: String,
+        /// Conventional Commit message (`<type>(<scope>): <subject>`); repeat `-m` for body paragraphs.
+        #[arg(short = 'm', long = "message", required = true)]
+        message: Vec<String>,
+        /// Run the read-only checks (pre-flight, review, behind count) and report the plan.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show empirical delivery metrics (throughput, per-model success/speed, review verdicts, diff ratio).
     Stats {
@@ -157,7 +162,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
         Command::Gate { base } => gate_cmd::gate(&cli.repo, cli.json, base.as_deref()),
         Command::Review { action } => review_cmd::review(&cli.repo, cli.json, action),
-        Command::Finish { .. } => Err(not_implemented("finish", "CORE-ATOMIC-FINISH")),
+        Command::Finish {
+            id,
+            message,
+            dry_run,
+        } => finish_cmd::finish(&cli.repo, cli.json, id, message, *dry_run),
         Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),
         Command::Mcp => Err(not_implemented("mcp", "CLI-MCP-SERVER")),
     }

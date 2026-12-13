@@ -228,6 +228,10 @@ pub struct ReviewReport {
     pub matched_paths: Vec<String>,
     pub status: ReviewStatus,
     pub receipt: Option<ReviewReceipt>,
+    /// Tree of the effective working tree that was fingerprinted. Not part of the JSON
+    /// contract: `finish` uses it to prove that the reviewed tree is the commit candidate.
+    #[serde(skip)]
+    pub snapshot_tree: String,
 }
 
 /// On-disk receipt: the receipt plus a schema version.
@@ -246,8 +250,27 @@ pub fn check_review_policy(
     work_item_id: &str,
     base: Option<&str>,
 ) -> Result<ReviewReport> {
-    let ctx = Context::prepare(repo_root, config, work_item_id, base)?;
+    let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     // Load (and validate) the receipt before the comparatively expensive snapshot.
+    let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
+    let snapshot = ctx.snapshot(config)?;
+    Ok(ctx.report(snapshot, &config.review, receipt))
+}
+
+/// [`check_review_policy`] for a caller that already holds the validated repository context:
+/// the worktree top level and the loaded [`Board`] are reused instead of being read again
+/// (`finish` loads them once in `pre_flight`). `base_oid` is the object id the caller pinned
+/// for `base`; the merge base is computed from it instead of from a re-resolved name.
+pub fn check_review_policy_in(
+    top: &Path,
+    board: &Board,
+    config: &ProjectConfig,
+    work_item_id: &str,
+    base: Option<&str>,
+    base_oid: Option<&str>,
+) -> Result<ReviewReport> {
+    let mut ctx = Context::prepare(top, config, work_item_id, base, Some((top, board)))?;
+    ctx.base_oid = base_oid.map(str::to_string);
     let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
     let snapshot = ctx.snapshot(config)?;
     Ok(ctx.report(snapshot, &config.review, receipt))
@@ -265,7 +288,7 @@ pub fn record_review(
 ) -> Result<ReviewReport> {
     check_receipt_fields(&input.impl_model, &input.reviewer_model, input.rounds)
         .map_err(|message| Error::InvalidReviewInput { message })?;
-    let ctx = Context::prepare(repo_root, config, work_item_id, base)?;
+    let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     let snapshot = ctx.snapshot(config)?;
     let receipt = ReviewReceipt {
         work_item: work_item_id.to_string(),
@@ -349,11 +372,18 @@ struct Context {
     paths: GitPaths,
     work_item: String,
     base: String,
+    /// The object id the caller pinned for `base`: the merge base is computed from it, so a
+    /// ref that moves (or is re-resolved) during the check cannot select another diff.
+    base_oid: Option<String>,
+    /// Exact names of the local branches (`refs/heads/...`), used to give `main` and
+    /// `refs/heads/main` the same identity.
+    heads: Vec<String>,
 }
 
 /// Everything derived from the repository state.
 struct Snapshot {
     merge_base: String,
+    tree: String,
     fingerprint: String,
     changed_paths: Vec<String>,
     matched_paths: Vec<String>,
@@ -365,6 +395,7 @@ impl Context {
         config: &ProjectConfig,
         work_item_id: &str,
         base: Option<&str>,
+        known: Option<(&Path, &Board)>,
     ) -> Result<Self> {
         let base = base.unwrap_or(&config.base_branch);
         crate::gate::validate_base(base).map_err(|_| Error::InvalidReviewBase {
@@ -374,16 +405,46 @@ impl Context {
         // Before any Git process runs: a temp dir inside the worktree is not supported.
         ensure_temp_dir_outside_worktree(repo_root)?;
 
-        let top = ensure_worktree_root(repo_root)?;
-        let board = Board::load_with_top_level(repo_root, &top, config)?;
+        let (top, loaded);
+        let board = if let Some((known_top, known_board)) = known {
+            top = known_top.to_path_buf();
+            known_board
+        } else {
+            top = ensure_worktree_root(repo_root)?;
+            loaded = Board::load_with_top_level(repo_root, &top, config)?;
+            &loaded
+        };
         board.get(work_item_id)?;
 
+        let heads: Vec<String> = git_output(
+            &top,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        )?
+        .lines()
+        .map(str::to_string)
+        .collect();
+        // The base is canonicalized *here*, before the merge base, the receipt and the report
+        // use it: a tag or remote branch that shadows the short name of a local branch can
+        // never select a different diff than `refs/heads/<name>`.
+        let base = canonical_base_in(&heads, base)?;
         Ok(Self {
             paths: git_paths(&top)?,
             top,
             work_item: work_item_id.to_string(),
-            base: base.to_string(),
+            base,
+            base_oid: None,
+            heads,
         })
+    }
+
+    /// The identity of a base recorded in an existing receipt: `refs/heads/<name>` when
+    /// `<name>` is exactly an existing local branch (case-sensitive), the string as given
+    /// otherwise. A receipt written before the base was canonicalized (`main`) therefore still
+    /// matches a check against `refs/heads/main`.
+    fn canonical_base(&self, base: &str) -> String {
+        // A stored receipt that cannot be canonicalized keeps its spelling: it then differs
+        // from the (canonical) current base and reads as stale.
+        canonical_base_in(&self.heads, base).unwrap_or_else(|_| base.to_string())
     }
 
     /// Fingerprint of the effective working tree against the merge base.
@@ -396,9 +457,16 @@ impl Context {
     /// content, mode, symlink-target or gitlink change and is identical whether a change is
     /// untracked, staged or committed.
     fn snapshot(&self, config: &ProjectConfig) -> Result<Snapshot> {
-        let merge_base = git_output(&self.top, &["merge-base", &self.base, "HEAD"])?
-            .trim()
-            .to_string();
+        let merge_base = git_output(
+            &self.top,
+            &[
+                "merge-base",
+                self.base_oid.as_deref().unwrap_or(&self.base),
+                "HEAD",
+            ],
+        )?
+        .trim()
+        .to_string();
         let snapshot = WorkTreeSnapshot::capture(&self.top, &self.paths)?;
         let raw = snapshot.diff_tree_raw(&merge_base)?;
         let changed_paths = raw_diff_paths(&raw)?;
@@ -418,6 +486,7 @@ impl Context {
             .collect();
         Ok(Snapshot {
             merge_base,
+            tree: snapshot.tree_id().to_string(),
             fingerprint,
             changed_paths,
             matched_paths,
@@ -438,10 +507,16 @@ impl Context {
         review: &ReviewConfig,
         receipt: Option<ReviewReceipt>,
     ) -> ReviewReport {
+        // Both sides are compared by identity, so receipts recorded before this normalization
+        // (`main`) keep matching checks against `refs/heads/main`.
+        let comparable = receipt.clone().map(|mut r| {
+            r.base = self.canonical_base(&r.base);
+            r
+        });
         let status = status_of(
             review,
             &snapshot.matched_paths,
-            receipt.as_ref(),
+            comparable.as_ref(),
             &self.base,
             &snapshot.fingerprint,
         );
@@ -454,8 +529,36 @@ impl Context {
             matched_paths: snapshot.matched_paths,
             status,
             receipt,
+            snapshot_tree: snapshot.tree,
         }
     }
+}
+
+/// The identity of `base`: `refs/heads/<base>` when that is exactly one of `heads`, else
+/// `base` unchanged. Idempotent: a name that already is an exact local branch ref
+/// (`refs/heads/main`) is used as is and never prefixed again, even when a branch literally
+/// named `refs/heads/main` (the ref `refs/heads/refs/heads/main`) exists. A `refs/heads/...`
+/// spelling that is *only* the short name of such a branch is ambiguous and refused.
+fn canonical_base_in(heads: &[String], base: &str) -> Result<String> {
+    let full = format!("refs/heads/{base}");
+    if base.starts_with("refs/heads/") {
+        if heads.iter().any(|h| h == base) {
+            return Ok(base.to_string());
+        }
+        if heads.contains(&full) {
+            return Err(Error::InvalidReviewInput {
+                message: format!(
+                    "base `{base}` is ambiguous: only the branch `{full}` exists, not `{base}`; spell it `{full}`"
+                ),
+            });
+        }
+        return Ok(base.to_string());
+    }
+    Ok(if heads.contains(&full) {
+        full
+    } else {
+        base.to_string()
+    })
 }
 
 /// Paths of a `git diff-tree -r -z --raw --no-renames` listing (`:<meta>\0<path>\0` entries),
@@ -851,6 +954,46 @@ mod tests {
 
     fn status(cross_family: bool, receipt: Option<&ReviewReceipt>) -> ReviewStatus {
         status_of(&config(cross_family), &matched(), receipt, "main", "fp")
+    }
+
+    #[test]
+    fn a_base_is_identified_by_the_exact_local_branch_it_names() {
+        let heads = vec!["refs/heads/main".to_string(), "refs/heads/Dev".to_string()];
+        let canon = |base: &str| canonical_base_in(&heads, base).unwrap_or_default();
+        assert_eq!(canon("main"), "refs/heads/main");
+        assert_eq!(canon("refs/heads/main"), "refs/heads/main");
+        // Case-sensitive, never a prefix or a revision expression.
+        assert_eq!(canon("dev"), "dev");
+        assert_eq!(canon("Dev"), "refs/heads/Dev");
+        assert_eq!(canon("main~1"), "main~1");
+        assert_eq!(canon("origin/main"), "origin/main");
+    }
+
+    #[test]
+    fn canonicalization_is_idempotent_and_never_selects_a_branch_named_like_a_full_ref() {
+        // `git branch refs/heads/main` is legal: the ref `refs/heads/refs/heads/main`.
+        let both = vec![
+            "refs/heads/main".to_string(),
+            "refs/heads/refs/heads/main".to_string(),
+        ];
+        let canon = |heads: &[String], base: &str| canonical_base_in(heads, base);
+        assert_eq!(
+            canon(&both, "refs/heads/main").ok().as_deref(),
+            Some("refs/heads/main")
+        );
+        assert_eq!(
+            canon(&both, "main").ok().as_deref(),
+            Some("refs/heads/main")
+        );
+        // Only the oddly named branch exists: `refs/heads/main` is its short name, ambiguous.
+        let odd = vec!["refs/heads/refs/heads/main".to_string()];
+        assert!(matches!(
+            canon(&odd, "refs/heads/main"),
+            Err(Error::InvalidReviewInput { .. })
+        ));
+        // Running the result through again changes nothing.
+        let once = canon(&both, "main").unwrap_or_default();
+        assert_eq!(canon(&both, &once).ok(), Some(once));
     }
 
     #[test]

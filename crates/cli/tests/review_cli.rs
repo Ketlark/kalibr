@@ -46,7 +46,7 @@ fn status_json_reports_required_with_the_documented_shape() {
     assert_eq!(value["ok"], true);
     let data = &value["data"];
     assert_eq!(data["work_item"], "A");
-    assert_eq!(data["base"], "main");
+    assert_eq!(data["base"], "refs/heads/main");
     assert_eq!(data["status"], "required");
     assert_eq!(
         data["changed_paths"],
@@ -80,7 +80,7 @@ fn record_json_returns_the_receipt_and_status_agrees() {
     assert_eq!(receipt["verdict"], "accept");
     assert_eq!(receipt["rounds"], 2);
     assert_eq!(receipt["summary"], "all good");
-    assert_eq!(receipt["base"], "main");
+    assert_eq!(receipt["base"], "refs/heads/main");
     assert!(receipt["recorded_at_unix"].is_u64());
     assert_eq!(receipt["fingerprint"], data["fingerprint"]);
 
@@ -95,7 +95,7 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.starts_with("review A: approved (base main, merge-base "),
+        text.starts_with("review A: approved (base refs/heads/main, merge-base "),
         "{text}"
     );
     assert!(text.contains("crates/core/a.rs"), "{text}");

@@ -1,6 +1,7 @@
 pub mod check;
 pub mod config;
 pub mod error;
+pub mod finish;
 pub mod gate;
 pub mod git;
 pub mod metrics;

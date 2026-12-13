@@ -52,7 +52,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr show <ID>` | One work item with metadata and body | ✅ available |
 | `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
 | `kalibr review record\|status` | Deterministic cross-family review state machine | ✅ available |
-| `kalibr finish <ID> -m <msg>` | Atomic close: rebase, gate, remove item, trailer commit, merge or PR | 🚧 `CORE-ATOMIC-FINISH` |
+| `kalibr finish <ID> -m <msg>` | Atomic close: gate, review check, remove item, trailer commit, then fast-forward the base (`merge`) or push the branch (`pr`) | ✅ available |
 | `kalibr check` | Read-only repository and backlog linter | ✅ available |
 | `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
 | `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
@@ -63,7 +63,7 @@ kalibr owns exactly that layer, and nothing else:
 
 ## Install
 
-Requires Rust **1.88+** and Git on `PATH`.
+Requires Rust **1.88+** and Git **2.39+** on `PATH` (`kalibr finish` refuses older versions).
 
 ```sh
 # From GitHub
@@ -111,11 +111,12 @@ git add -A && git commit -m "chore: add delivery contract and backlog"
 
 kalibr ready                     # what can be picked up right now
 kalibr show API-PAGINATION       # full spec for the implementer
+git switch -c api-pagination     # implement on a branch, never on the base
+# ... implement and commit ...
 kalibr gate                      # run the repo gate (human mode streams output)
 
-# Deliver: remove the item and commit with the trailer (until `kalibr finish` ships)
-git rm docs/work-items/API-PAGINATION.md
-git commit -am "feat(api): cursor pagination on orders" -m "Work-Item: API-PAGINATION"
+# Deliver: gate, review check, remove the item, trailer commit, fast-forward main
+kalibr finish API-PAGINATION -m "feat(api): cursor pagination on orders"
 kalibr board                     # API-PAGINATION now appears under DELIVERED
 ```
 
@@ -187,7 +188,8 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
                           Record a review receipt bound to the current diff
   review status <ID> [--base <REF>]
                           Evaluate the review policy for the current diff
-  finish <ID> -m <MSG>    (planned) Atomic close with Git trailer
+  finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
+                          Atomic close: gate, review check, trailer commit, merge or push
   stats [--days <N>]      (planned) Delivery metrics
   mcp                     (planned) stdio MCP server
 ```
@@ -234,6 +236,7 @@ Example, `kalibr --json gate`:
 | `config` | the parsed `.delivery.toml` |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
+| `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 
@@ -242,7 +245,7 @@ Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (gate passed) |
-| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope); also a failed stdout write (stderr diagnostic, stdout empty or truncated). For `check`, `1` also means error findings were reported (`ok: true`, `data.ok: false`) |
+| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope); also a failed stdout write (stderr diagnostic, stdout empty or truncated). For `check`, `1` also means error findings were reported (`ok: true`, `data.ok: false`); for `finish`, that a step failed (`ok: true`, `data.success: false`, see `data.reason`) |
 | `1–255` | `gate` only: the gate command's own exit code (`ok: true`, `passed: false`); `1` when it has none |
 | `2` | Command-line usage error from the argument parser: with `--json`, an `ok: false` envelope on stdout; without it, a diagnostic on stderr. For `gate`, `2` can also be the gate command's own exit code (`ok: true`, `passed: false`), so the exit code alone is ambiguous |
 
@@ -265,7 +268,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
    - `blocked` after `block`: stop and escalate to a human;
    - `stale`: the diff changed after the review; review again;
    - `same_family_violation` or `unknown_family`: get the review from a recognised, different model family.
-7. Close with a commit that deletes `<work_items_dir>/<ID>.md` and carries the trailer `<data.trailer>: <ID>` (soon: `kalibr finish <ID> -m "<type>(<scope>): <subject>"`).
+7. Commit your work on the branch, then close with `kalibr finish <ID> -m "<type>(<scope>): <subject>" --json` (`--dry-run` first to see the plan). It re-runs the gate and the review check, removes the item, adds the trailer and fast-forwards the base (`merge`) or pushes the branch (`pr`). If `data.success` is `false`, read `data.reason`, `data.message` and `data.recovery_hint`: fix and re-run, or stop and escalate on `rollback_failed`, `push_outcome_unknown` or `unsupported_repository`. Never close by hand.
 
 **Parse rules.**
 
@@ -309,9 +312,8 @@ Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/ar
 
 The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
 
-1. **Closure**: atomic `finish` as an explicit state machine, in `merge` and `pr` modes, enforcing the review policy (`CORE-ATOMIC-FINISH`).
-2. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
-3. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
+1. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
+2. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
 
 ## Contributing
 

@@ -305,6 +305,189 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+const FINISH_DATA_KEYS: [&str; 13] = [
+    "commit",
+    "dry_run",
+    "failed_step",
+    "gate",
+    "integration",
+    "message",
+    "mode",
+    "reason",
+    "recovery_hint",
+    "review_status",
+    "steps",
+    "success",
+    "work_item",
+];
+
+#[cfg(unix)]
+fn check_finish_contract(envelope: &Value, success: bool) -> Result<(), String> {
+    let data = check_ok_envelope("finish", envelope)?;
+    let obj = check_exact_keys("finish.data", data, &FINISH_DATA_KEYS)?;
+    require_str("finish.data", obj, "work_item")?;
+    require_str("finish.data", obj, "mode")?;
+    require_str("finish.data", obj, "message")?;
+    require_bool("finish.data", obj, "dry_run")?;
+    if require_bool("finish.data", obj, "success")? != success {
+        return Err(format!(
+            "contract break: expected `finish.data.success == {success}`"
+        ));
+    }
+    let Some(steps) = obj.get("steps").and_then(Value::as_array) else {
+        return Err("contract break: `finish.data.steps` must be an array".to_string());
+    };
+    let names: Vec<&str> = steps
+        .iter()
+        .filter_map(|step| step.get("step").and_then(Value::as_str))
+        .collect();
+    if names != ["pre_flight", "gate", "review_check", "commit", "integrate"] {
+        return Err(format!(
+            "contract break: `finish.data.steps` must hold the five steps in order, got {names:?}"
+        ));
+    }
+    for (idx, step) in steps.iter().enumerate() {
+        let ctx = format!("finish.data.steps[{idx}]");
+        let step = check_exact_keys(&ctx, step, &["detail", "status", "step"])?;
+        require_str(&ctx, step, "status")?;
+        match step.get("detail") {
+            Some(v) if v.is_string() || v.is_null() => {}
+            _ => {
+                return Err(format!(
+                    "contract break: `{ctx}.detail` must be a string or null"
+                ));
+            }
+        }
+    }
+    // The failure object: `failed_step`, `reason` and `recovery_hint` are all null on success
+    // and all strings on a failure.
+    for key in ["failed_step", "reason", "recovery_hint"] {
+        let value = obj.get(key).unwrap_or(&Value::Null);
+        if success != value.is_null() || (!success && !value.is_string()) {
+            return Err(format!(
+                "contract break: `finish.data.{key}` must be {} when success is {success}",
+                if success { "null" } else { "a string" }
+            ));
+        }
+    }
+    match obj.get("review_status") {
+        Some(v) if v.is_string() || v.is_null() => {}
+        _ => {
+            return Err(
+                "contract break: `finish.data.review_status` must be a string or null".to_string(),
+            );
+        }
+    }
+    match obj.get("commit") {
+        Some(v) if v.is_string() || v.is_null() => {}
+        _ => {
+            return Err(
+                "contract break: `finish.data.commit` must be a string or null".to_string(),
+            );
+        }
+    }
+    if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
+        check_gate_report("finish.data.gate", gate)?;
+    }
+    match obj.get("integration") {
+        Some(Value::Null) if !success => {}
+        Some(integration) if success => {
+            let keys: &[&str] = if obj.get("mode").and_then(Value::as_str) == Some("pr") {
+                &["base", "branch", "commit", "remote"]
+            } else {
+                &["base", "branch", "commit", "method", "previous_base"]
+            };
+            check_exact_keys("finish.data.integration", integration, keys)?;
+        }
+        _ => {
+            return Err(
+                "contract break: `finish.data.integration` is an object only on success"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
+    let obj = check_exact_keys(
+        context,
+        gate,
+        &[
+            "base",
+            "command",
+            "duration_ms",
+            "exit_code",
+            "passed",
+            "stderr_tail",
+            "stderr_truncated",
+            "stdout_tail",
+            "stdout_truncated",
+        ],
+    )?;
+    require_str(context, obj, "command")?;
+    require_bool(context, obj, "passed")?;
+    require_u64(context, obj, "duration_ms")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn guard_3_finish_wire_contract_schema_v1_matches_cli_outputs() {
+    for (gate, success, code) in [("exit 0", true, 0), ("exit 1", false, 1)] {
+        let repo = TempRepo::new();
+        repo.write_config(&format!(
+            "base_branch = \"main\"\nfinish_mode = \"merge\"\n\n[gate]\ncommand = \"{gate}\"\n"
+        ));
+        repo.write_item("A", "rank = 1\n", "Body A\n");
+        repo.commit_all("chore: base");
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.write("docs/f.md", "feature\n");
+        repo.commit_all("feat(core): work");
+
+        let args = ["--json", "finish", "A", "-m", "feat(core): deliver A"];
+        let out = kalibr(&repo, &args);
+
+        assert_eq!(out.status.code(), Some(code), "{gate}");
+        let value = parse_json(&out, &args);
+        if let Err(msg) = check_finish_contract(&value, success) {
+            panic!("{msg}");
+        }
+    }
+
+    // Negative fixtures: an added key, a removed key and a wrongly typed failure object.
+    let data = json!({
+        "commit": null, "dry_run": false, "failed_step": null, "gate": null,
+        "integration": null, "message": "m", "mode": "merge", "reason": null,
+        "recovery_hint": null, "review_status": null, "success": true, "work_item": "A",
+        "steps": []
+    });
+    let envelope = |data: Value| json!({ "schema_version": 1, "ok": true, "data": data });
+    let mut added = data.clone();
+    added["extra"] = json!(1);
+    let res = check_finish_contract(&envelope(added), true);
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("added") && msg.contains("extra") && msg.contains("finish.data")),
+        "{res:?}"
+    );
+    let mut removed = data.clone();
+    if let Some(map) = removed.as_object_mut() {
+        map.remove("recovery_hint");
+    }
+    let res = check_finish_contract(&envelope(removed), true);
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("removed") && msg.contains("recovery_hint")),
+        "{res:?}"
+    );
+    let res = check_finish_contract(&envelope(data), false);
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("success == false")),
+        "{res:?}"
+    );
+}
+
 #[test]
 fn guard_3_wire_contract_schema_v1_matches_cli_outputs() {
     let repo = TempRepo::new();

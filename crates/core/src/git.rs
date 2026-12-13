@@ -143,26 +143,29 @@ pub fn ensure_worktree_root(repo_root: &Path) -> Result<PathBuf> {
 /// Every other failure (not a repository, detached `HEAD` or branch tip pointing at a missing
 /// object, ...) is an `Error::Git`.
 pub fn head_exists(repo_root: &Path) -> Result<bool> {
-    ensure_git_repo(repo_root)?;
-    // `symbolic-ref -q` exits 1 (silently) when HEAD is detached.
-    match git_output(repo_root, &["symbolic-ref", "-q", "HEAD"]) {
-        Ok(out) => {
-            let head_ref = out.trim();
-            // Unlike `show-ref`, this still succeeds for a ref whose object is missing, so a
-            // corrupt branch tip falls through to the commit check below instead of "unborn".
-            if git_output(repo_root, &["rev-parse", "--verify", "--quiet", head_ref]).is_err() {
-                return Ok(false);
-            }
-        }
-        Err(Error::Git { .. }) => {}
+    // `symbolic-ref -q` exits 1 (silently) when HEAD is detached; outside a repository it fails
+    // too, and the commit check below reports that. Two processes on the common path.
+    let head_ref = match git_output(repo_root, &["symbolic-ref", "-q", "HEAD"]) {
+        Ok(out) => Some(out.trim().to_string()),
+        Err(Error::Git { .. }) => None,
         Err(other) => return Err(other),
-    }
+    };
     // HEAD resolves to a ref (or is detached): the commit it names must be readable.
-    git_output(
+    let commit = git_output(
         repo_root,
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )
-    .map_err(|err| match err {
+    );
+    let Err(err) = commit else {
+        return Ok(true);
+    };
+    // Unlike `show-ref`, this still succeeds for a ref whose object is missing, so a corrupt
+    // branch tip is an error below and only a ref that does not exist is "unborn".
+    if let Some(head_ref) = head_ref
+        && git_output(repo_root, &["rev-parse", "--verify", "--quiet", &head_ref]).is_err()
+    {
+        return Ok(false);
+    }
+    Err(match err {
         Error::Git { command, message } => Error::Git {
             command,
             message: if message.starts_with("exited with") {
@@ -172,8 +175,7 @@ pub fn head_exists(repo_root: &Path) -> Result<bool> {
             },
         },
         other => other,
-    })?;
-    Ok(true)
+    })
 }
 
 /// IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD`.
@@ -646,5 +648,105 @@ fn alternate_entry(objects: &Path) -> String {
         format!("\"{escaped}\"")
     } else {
         raw
+    }
+}
+
+/// Outcome of a `git` invocation that is allowed to exit non-zero (see [`git_run`]).
+#[derive(Debug, Clone)]
+pub struct GitRun {
+    /// Exit code, `None` when the process was terminated by a signal.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GitRun {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// Trimmed stderr, falling back to stdout, for human-readable failure messages.
+    pub fn diagnostic(&self) -> String {
+        let stderr = self.stderr.trim();
+        let text = if stderr.is_empty() {
+            self.stdout.trim()
+        } else {
+            stderr
+        };
+        if text.is_empty() {
+            match self.code {
+                Some(code) => format!("exited with code {code}"),
+                None => "terminated by a signal".to_string(),
+            }
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// Run `git -C <repo_root> <args>` with `env` applied after the environment scrub and a null
+/// stdin. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor`
+/// or `update-ref` branch on it; only a spawn failure is an `Error::Git`.
+pub fn git_run(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<GitRun> {
+    git_run_stdin(repo_root, args, env, &[])
+}
+
+/// Like [`git_run`] but feeds `stdin` to the process (`update-ref --stdin`). The input is
+/// small and written before the output is read, so there is no pipe deadlock.
+pub fn git_run_stdin(
+    repo_root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> Result<GitRun> {
+    use std::io::Write;
+    let failed = |what: &str, source: std::io::Error| Error::Git {
+        command: format!("git {}", args.join(" ")),
+        message: format!("{what}: {source}"),
+    };
+    let mut cmd = Command::new("git");
+    scrub_git_env(&mut cmd);
+    let mut child = cmd
+        .envs(env.iter().copied())
+        .arg("-C")
+        .arg(repo_root)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|source| failed("failed to spawn git", source))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        // A process that exits early closes the pipe: its exit code is the answer.
+        let _ = pipe.write_all(stdin);
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|source| failed("failed to wait for git", source))?;
+    Ok(GitRun {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// The `-c` arguments the review snapshot uses so that no configured program runs while Git
+/// reads the index: `core.hooksPath=<hooks_dir>` (point it at an empty directory),
+/// `core.fsmonitor=false` and `core.untrackedCache=false`. Shared so every kalibr component that
+/// inspects a repository is inert in exactly the same way.
+pub fn inert_git_config(hooks_dir: &Path) -> Vec<String> {
+    inert_config(hooks_dir)
+}
+
+/// A private scratch directory under the OS temp dir (mode `0700` on Unix), removed on drop.
+pub struct ScratchDir(PrivateDir);
+
+impl ScratchDir {
+    pub fn create() -> Result<Self> {
+        PrivateDir::create().map(Self)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0.path
     }
 }

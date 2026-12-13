@@ -161,7 +161,7 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
     let unchanged = fx.status(&strict);
     assert_eq!(unchanged.status, ReviewStatus::NotRequired);
     assert!(unchanged.changed_paths.is_empty());
-    assert_eq!(unchanged.base, "main");
+    assert_eq!(unchanged.base, "refs/heads/main");
     assert!(!unchanged.merge_base.is_empty());
     assert!(unchanged.receipt.is_none());
 
@@ -216,6 +216,29 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
 }
 
 #[test]
+fn a_tag_that_shadows_the_base_branch_cannot_select_another_diff() {
+    let fx = ReviewFixture::new();
+    let strict = ReviewFixture::config(true, CORE);
+    fx.write("crates/core/a.rs", "fn changed() {}\n");
+    fx.commit("feat(core): change the contract");
+    // `main` the tag points at the feature tip: resolved as given, the diff would be empty.
+    fx.git(&["tag", "main", "HEAD"]);
+
+    let report = fx.status(&strict);
+
+    assert_eq!(report.base, "refs/heads/main");
+    assert_eq!(report.changed_paths, vec!["crates/core/a.rs"]);
+    assert_eq!(report.status, ReviewStatus::Required);
+    // A receipt recorded with the default base carries the canonical identity too.
+    let recorded = fx.record(&strict, "claude-opus", "gpt-5", ReviewVerdict::Accept);
+    assert_eq!(recorded.status, ReviewStatus::Approved);
+    assert_eq!(
+        recorded.receipt.map(|r| r.base),
+        Some("refs/heads/main".to_string())
+    );
+}
+
+#[test]
 fn receipt_lifecycle_policy_storage_and_corruption() {
     let fx = ReviewFixture::new();
     let strict = ReviewFixture::config(true, CORE);
@@ -245,9 +268,9 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(receipt.work_item, ID);
     assert_eq!(receipt.impl_family, ModelFamily::Anthropic);
     assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
-    assert_eq!(receipt.base, "main");
+    assert_eq!(receipt.base, "refs/heads/main");
     assert_eq!(receipt.fingerprint, recorded.fingerprint);
-    let (same_status, other) = std::thread::scope(|s| {
+    let (same_status, same_canonical) = std::thread::scope(|s| {
         let a = s.spawn(|| fx.status(&strict));
         let b = s.spawn(|| fx.status_at(fx.root(), &strict, Some("refs/heads/main")));
         let Ok(a) = a.join() else {
@@ -291,9 +314,14 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(value["impl_family"], "anthropic");
     assert_eq!(value["reviewer_family"], "openai");
 
-    // A different base string is a different review.
+    // Both spellings of the same local branch are the same review (the receipt above was
+    // recorded against `main`); another branch is a different review.
+    assert_eq!(same_canonical.status, ReviewStatus::Approved);
+    assert_eq!(same_canonical.base, "refs/heads/main");
+    fx.git(&["branch", "other", "main"]);
+    let other = fx.status_at(fx.root(), &strict, Some("other"));
     assert_eq!(other.status, ReviewStatus::Stale);
-    assert_eq!(other.base, "refs/heads/main");
+    assert_eq!(other.base, "refs/heads/other");
 
     // Malformed receipt permutations are unit-tested; one end-to-end corruption case here.
     assert!(fs::write(fx.receipt_file(), "{not json").is_ok());
