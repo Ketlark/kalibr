@@ -55,6 +55,29 @@ pub fn is_valid_trailer_token(trailer: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+#[cfg(test)]
+mod trailer_tests {
+    use super::is_valid_trailer_token;
+
+    #[test]
+    fn is_valid_trailer_token_accepts_and_rejects_expected_tokens() {
+        for ok in ["Work-Item", "Closes-Item2", "A", "x-1-y"] {
+            assert!(is_valid_trailer_token(ok), "{ok:?} should be valid");
+        }
+        for bad in [
+            "Work-Item)%nGHOST%n",
+            "",
+            "-Work",
+            "Work_Item",
+            "Work Item",
+            "Work-Item:",
+            "Wörk",
+        ] {
+            assert!(!is_valid_trailer_token(bad), "{bad:?} should be rejected");
+        }
+    }
+}
+
 /// Run `git -C <repo_root> <args>` and return stdout.
 /// Fails with `Error::Git` on spawn failure or non-zero exit (stderr trimmed in the message).
 pub fn git_output(repo_root: &Path, args: &[&str]) -> Result<String> {

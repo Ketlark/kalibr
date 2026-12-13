@@ -1,159 +1,83 @@
 //! Git-transition and storage tests for the review policy. Pure matrices (classifier,
 //! precedence, glob matcher, receipt field rules) live in the unit tests of `review.rs`.
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+mod common;
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::TempRepo;
 use kalibr_core::config::{ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
-use kalibr_core::git::scrub_git_env;
 use kalibr_core::review::{
     ModelFamily, ReviewInput, ReviewReport, ReviewStatus, ReviewVerdict, check_review_policy,
     record_review,
 };
 
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-
 const ID: &str = "FEAT-1";
 const CORE: &[&str] = &["crates/core/**"];
 
-/// `<base>/repo` plus `<base>/gitconfig`, removed on drop.
-struct Fixture {
-    base: PathBuf,
-    root: PathBuf,
+/// Domain wrapper over [`TempRepo`] seeded for review-policy tests.
+struct ReviewFixture {
+    repo: TempRepo,
 }
 
-impl Fixture {
-    fn allocate(label: &str) -> Self {
-        loop {
-            let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let base = std::env::temp_dir().join(format!(
-                "kalibr-core-review-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            match fs::create_dir(&base) {
-                Ok(()) => {
-                    let fixture = Self {
-                        root: base.join("repo"),
-                        base,
-                    };
-                    assert!(fs::create_dir(&fixture.root).is_ok());
-                    assert!(fs::write(fixture.base.join("gitconfig"), "").is_ok());
-                    assert!(fs::write(fixture.base.join("empty"), "").is_ok());
-                    return fixture;
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("cannot create {}: {err}", base.display()),
-            }
-        }
-    }
-
-    /// Repository on `main` with one open work item, `crates/core/{a,b}.rs`, `docs/x.md` and an
+impl ReviewFixture {
+    /// Repository on `main` with one open work item, `crates/core/{a,b,c}.rs`, `docs/x.md` and an
     /// ignored directory, then switched to branch `feature` (no changes yet). Only three git
     /// processes run: `init`, `add` and `commit`; everything else is plain file writes.
-    fn new(label: &str) -> Self {
-        let fx = Self::allocate(label);
-        fx.git(&["init", "-q", "--template="]);
-        // The library under test spawns git with the developer's real global configuration
-        // (the process environment cannot be changed without `unsafe`), so neutralize, in the
-        // repository-local config, the keys that influence what gets staged or hashed.
-        // Residual risk: any other global setting (includes, hooks, filters, ...) still leaks.
-        let empty = fx.base.join("empty");
-        let Some(empty) = empty.to_str() else {
-            panic!("non-UTF-8 temp path");
-        };
-        let empty = empty.replace('\\', "\\\\");
-        let mut config = format!(
-            "[user]\n\tname = Kalibr Test\n\temail = test@example.invalid\n\
-             [commit]\n\tgpgsign = false\n\
-             [core]\n\texcludesFile = \"{empty}\"\n\tattributesFile = \"{empty}\"\n\
-             \tautocrlf = false\n\tsafecrlf = false\n"
-        );
-        if cfg!(unix) {
-            config.push_str("\tfileMode = true\n\tsymlinks = true\n");
-        }
-        let config_path = fx.root.join(".git/config");
-        let existing = fs::read_to_string(&config_path).unwrap_or_default();
-        assert!(fs::write(&config_path, format!("{existing}{config}")).is_ok());
-        fx.set_head("main");
-        fx.write(
-            &format!("docs/work-items/{ID}.md"),
-            &format!(
-                "+++\nid = \"{ID}\"\ntitle = \"T\"\npriority = \"p0\"\nrank = 1\n+++\n\nBody\n"
-            ),
-        );
-        fx.write("crates/core/a.rs", "fn a() {}\n");
-        fx.write("crates/core/b.rs", "fn b() {}\n");
-        fx.write("crates/core/c.rs", "fn c() {}\n");
-        fx.write("docs/x.md", "doc\n");
-        fx.write(".gitignore", "ignored/\n");
-        fx.commit("chore: base");
+    fn new() -> Self {
+        let repo = TempRepo::new();
+        repo.write_item(ID, "title = \"T\"\nrank = 1\n", "Body\n");
+        repo.write("crates/core/a.rs", "fn a() {}\n");
+        repo.write("crates/core/b.rs", "fn b() {}\n");
+        repo.write("crates/core/c.rs", "fn c() {}\n");
+        repo.write("docs/x.md", "doc\n");
+        repo.write(".gitignore", "ignored/\n");
+        let tip = repo.commit_all("chore: base");
         // Branch `feature` at the same commit, as a loose ref, then switch to it.
-        let tip = fs::read_to_string(fx.root.join(".git/refs/heads/main")).unwrap_or_default();
-        assert!(fs::write(fx.root.join(".git/refs/heads/feature"), tip).is_ok());
-        fx.set_head("feature");
-        fx
+        assert!(
+            fs::write(
+                repo.root().join(".git/refs/heads/feature"),
+                format!("{tip}\n")
+            )
+            .is_ok()
+        );
+        assert!(fs::write(repo.root().join(".git/HEAD"), "ref: refs/heads/feature\n").is_ok());
+        Self { repo }
     }
 
-    fn set_head(&self, branch: &str) {
-        let head = self.root.join(".git/HEAD");
-        assert!(fs::write(head, format!("ref: refs/heads/{branch}\n")).is_ok());
+    fn root(&self) -> &Path {
+        self.repo.root()
+    }
+
+    fn base(&self) -> &Path {
+        self.repo.base()
     }
 
     /// `true` when `git <args>` exits successfully.
     fn git_ok(&self, args: &[&str]) -> bool {
-        self.git_command(&self.root)
-            .args(args)
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }
-
-    fn git_command(&self, dir: &Path) -> Command {
-        let mut cmd = Command::new("git");
-        scrub_git_env(&mut cmd);
-        cmd.env_remove("GIT_TEMPLATE_DIR");
-        cmd.env_remove("GIT_DEFAULT_REF_FORMAT");
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.base.join("gitconfig"))
-            .arg("-C")
-            .arg(dir);
-        cmd
+        self.repo.try_git(args).status.success()
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> String {
-        let Ok(out) = self.git_command(dir).args(args).output() else {
-            panic!("failed to spawn git {args:?}");
-        };
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        self.repo.git_in(dir, args)
     }
 
     fn git(&self, args: &[&str]) -> String {
-        self.git_in(&self.root, args)
+        self.repo.git(args)
     }
 
     fn write(&self, rel: &str, content: &str) {
-        let path = self.root.join(rel);
-        if let Some(parent) = path.parent() {
-            assert!(fs::create_dir_all(parent).is_ok());
-        }
-        assert!(fs::write(&path, content).is_ok());
+        self.repo.write(rel, content);
     }
 
     fn remove(&self, rel: &str) {
-        assert!(fs::remove_file(self.root.join(rel)).is_ok());
+        assert!(fs::remove_file(self.root().join(rel)).is_ok());
     }
 
     fn commit(&self, message: &str) {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", message]);
+        self.repo.commit_all(message);
     }
 
     fn config(cross_family: bool, required_on: &[&str]) -> ProjectConfig {
@@ -167,7 +91,7 @@ impl Fixture {
     }
 
     fn status(&self, config: &ProjectConfig) -> ReviewReport {
-        self.status_at(&self.root, config, None)
+        self.status_at(self.root(), config, None)
     }
 
     fn status_at(&self, dir: &Path, config: &ProjectConfig, base: Option<&str>) -> ReviewReport {
@@ -184,7 +108,7 @@ impl Fixture {
         reviewer: &str,
         verdict: ReviewVerdict,
     ) -> ReviewReport {
-        self.record_at(&self.root, config, impl_model, reviewer, verdict)
+        self.record_at(self.root(), config, impl_model, reviewer, verdict)
     }
 
     fn record_at(
@@ -202,7 +126,7 @@ impl Fixture {
     }
 
     fn receipt_file(&self) -> PathBuf {
-        self.root
+        self.root()
             .join(".git/kalibr/reviews")
             .join(format!("{ID}.json"))
     }
@@ -220,12 +144,6 @@ impl Fixture {
     }
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
-    }
-}
-
 fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInput {
     ReviewInput {
         impl_model: impl_model.to_string(),
@@ -238,8 +156,8 @@ fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInpu
 
 #[test]
 fn changed_paths_required_status_and_rename_out_of_scope() {
-    let fx = Fixture::new("paths");
-    let strict = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let strict = ReviewFixture::config(true, CORE);
     let unchanged = fx.status(&strict);
     assert_eq!(unchanged.status, ReviewStatus::NotRequired);
     assert!(unchanged.changed_paths.is_empty());
@@ -254,15 +172,22 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
     assert!(outside.matched_paths.is_empty());
 
     fx.write("crates/core/a.rs", "fn changed() {}\n");
-    assert_eq!(
-        fx.status(&Fixture::config(true, &[])).status,
-        ReviewStatus::NotRequired
-    );
-
     fx.write("crates/core/new/b.rs", "fn b() {}\n");
     fx.write("docs/with space.md", "spaced\n");
     fx.write("ignored/skip.txt", "x\n");
-    let required = fx.status(&strict);
+    let empty_policy = ReviewFixture::config(true, &[]);
+    let (no_patterns, required) = std::thread::scope(|s| {
+        let a = s.spawn(|| fx.status(&empty_policy));
+        let b = s.spawn(|| fx.status(&strict));
+        let Ok(a) = a.join() else {
+            panic!("empty-policy status worker panicked");
+        };
+        let Ok(b) = b.join() else {
+            panic!("strict status worker panicked");
+        };
+        (a, b)
+    });
+    assert_eq!(no_patterns.status, ReviewStatus::NotRequired);
     assert_eq!(required.status, ReviewStatus::Required);
     assert_eq!(
         required.changed_paths,
@@ -292,9 +217,9 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
 
 #[test]
 fn receipt_lifecycle_policy_storage_and_corruption() {
-    let fx = Fixture::new("lifecycle");
-    let strict = Fixture::config(true, CORE);
-    let lax = Fixture::config(false, CORE);
+    let fx = ReviewFixture::new();
+    let strict = ReviewFixture::config(true, CORE);
+    let lax = ReviewFixture::config(false, CORE);
     fx.write("crates/core/a.rs", "fn changed() {}\n");
 
     // Same-family review violates the policy only when `cross_family` is on.
@@ -322,10 +247,21 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
     assert_eq!(receipt.base, "main");
     assert_eq!(receipt.fingerprint, recorded.fingerprint);
-    assert_eq!(fx.status(&strict), recorded);
+    let (same_status, other) = std::thread::scope(|s| {
+        let a = s.spawn(|| fx.status(&strict));
+        let b = s.spawn(|| fx.status_at(fx.root(), &strict, Some("refs/heads/main")));
+        let Ok(a) = a.join() else {
+            panic!("status worker panicked");
+        };
+        let Ok(b) = b.join() else {
+            panic!("other-base status worker panicked");
+        };
+        (a, b)
+    });
+    assert_eq!(same_status, recorded);
 
     // Replaced atomically: one receipt file, and no snapshot leftovers in the git dir.
-    let names: Vec<String> = fs::read_dir(fx.root.join(".git/kalibr/reviews"))
+    let names: Vec<String> = fs::read_dir(fx.root().join(".git/kalibr/reviews"))
         .map(|entries| {
             entries
                 .filter_map(|e| e.ok())
@@ -334,7 +270,7 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
         })
         .unwrap_or_default();
     assert_eq!(names, vec![format!("{ID}.json")]);
-    let leftovers = fs::read_dir(fx.root.join(".git"))
+    let leftovers = fs::read_dir(fx.root().join(".git"))
         .map(|entries| {
             entries
                 .filter_map(|e| e.ok())
@@ -356,22 +292,21 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(value["reviewer_family"], "openai");
 
     // A different base string is a different review.
-    let other = fx.status_at(&fx.root, &strict, Some("refs/heads/main"));
     assert_eq!(other.status, ReviewStatus::Stale);
     assert_eq!(other.base, "refs/heads/main");
 
     // Malformed receipt permutations are unit-tested; one end-to-end corruption case here.
     assert!(fs::write(fx.receipt_file(), "{not json").is_ok());
     assert!(matches!(
-        check_review_policy(&fx.root, &strict, ID, None),
+        check_review_policy(fx.root(), &strict, ID, None),
         Err(Error::InvalidReviewReceipt { .. })
     ));
 }
 
 #[test]
 fn fingerprint_is_identical_untracked_staged_and_committed() {
-    let fx = Fixture::new("states");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.write("crates/core/a.rs", "fn changed() {}\n");
     fx.write("crates/core/new.rs", "fn n() {}\n");
     // A force-added ignored file exists only in the index until it is committed.
@@ -400,8 +335,8 @@ fn fingerprint_is_identical_untracked_staged_and_committed() {
 
 #[test]
 fn staged_mode_change_survives_core_filemode_false() {
-    let fx = Fixture::new("filemode");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.git(&["config", "--replace-all", "core.fileMode", "false"]);
     // The index records mode 100755 while the file on disk stays 644.
     fx.git(&["add", "--chmod=+x", "crates/core/b.rs"]);
@@ -418,8 +353,8 @@ fn staged_mode_change_survives_core_filemode_false() {
 #[cfg(unix)]
 #[test]
 fn staged_submodule_advance_survives_deinit() {
-    let fx = Fixture::new("submodule");
-    let config = Fixture::config(true, &["**"]);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, &["**"]);
     let identity = [
         "-c",
         "user.name=N",
@@ -441,7 +376,7 @@ fn staged_submodule_advance_survives_deinit() {
         fx.git_in(dir, &refs)
     };
 
-    let origin = fx.base.join("sub-origin");
+    let origin = fx.base().join("sub-origin");
     assert!(fs::create_dir(&origin).is_ok());
     fx.git_in(&origin, &["init", "-q", "--template="]);
     assert!(fs::write(origin.join("f.txt"), "1\n").is_ok());
@@ -462,7 +397,7 @@ fn staged_submodule_advance_survives_deinit() {
     fx.commit("feat: add submodule");
 
     // Advance the submodule, stage the new gitlink, then deinit so no checkout remains.
-    let sub = fx.root.join("vendor/sub");
+    let sub = fx.root().join("vendor/sub");
     run_in(&sub, &["commit", "-q", "--allow-empty", "-m", "two"]);
     let advanced = fx.git_in(&sub, &["rev-parse", "HEAD"]);
     fx.git(&["add", "vendor/sub"]);
@@ -483,8 +418,8 @@ fn staged_submodule_advance_survives_deinit() {
 
 #[test]
 fn assume_unchanged_and_populated_skip_worktree_edits_are_seen() {
-    let fx = Fixture::new("flags");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.git(&["update-index", "--assume-unchanged", "crates/core/b.rs"]);
     fx.git(&["update-index", "--skip-worktree", "crates/core/c.rs"]);
     fx.write("crates/core/b.rs", "fn b1() {}\n");
@@ -508,9 +443,9 @@ fn assume_unchanged_and_populated_skip_worktree_edits_are_seen() {
 
 #[test]
 fn split_index_and_sparse_checkout_are_rejected_explicitly() {
-    let fx = Fixture::new("unsupported");
-    let config = Fixture::config(true, CORE);
-    let reason = |fx: &Fixture| match check_review_policy(&fx.root, &config, ID, None) {
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
+    let reason = |fx: &ReviewFixture| match check_review_policy(fx.root(), &config, ID, None) {
         Err(Error::UnsupportedRepoState { reason }) => reason,
         other => panic!("expected UnsupportedRepoState, got {other:?}"),
     };
@@ -527,7 +462,7 @@ fn split_index_and_sparse_checkout_are_rejected_explicitly() {
     // compared: Git itself refreshes a shared index's mtime whenever any command reads the
     // split index (even `git status`), which detection via `rev-parse` cannot avoid.
     let shared = || -> Vec<(String, Vec<u8>)> {
-        let mut files: Vec<_> = fs::read_dir(fx.root.join(".git"))
+        let mut files: Vec<_> = fs::read_dir(fx.root().join(".git"))
             .map(|entries| {
                 entries
                     .filter_map(|e| e.ok())
@@ -563,8 +498,8 @@ fn split_index_and_sparse_checkout_are_rejected_explicitly() {
 
 #[test]
 fn unresolved_conflicts_refuse_to_fingerprint() {
-    let fx = Fixture::new("conflict");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.git(&["checkout", "-q", "main"]);
     fx.write("crates/core/a.rs", "fn main_side() {}\n");
     fx.commit("feat: main side");
@@ -573,7 +508,7 @@ fn unresolved_conflicts_refuse_to_fingerprint() {
     fx.commit("feat: feature side");
     assert!(!fx.git_ok(&["merge", "-q", "main"]), "merge must conflict");
     assert!(matches!(
-        check_review_policy(&fx.root, &config, ID, None),
+        check_review_policy(fx.root(), &config, ID, None),
         Err(Error::UnmergedIndex { paths }) if paths == vec!["crates/core/a.rs".to_string()]
     ));
 }
@@ -608,24 +543,21 @@ fn status_and_record_never_write_the_object_database_or_index() {
         }
     }
 
-    let fx = Fixture::new("readonly");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.write("crates/core/a.rs", "fn changed() {}\n");
     fx.write("crates/core/new.rs", "fn n() {}\n");
     fx.write("docs/x.md", "edited\n");
-    fx.git(&["add", "crates/core/new.rs"]);
 
     // A `post-index-change` hook proves hooks fire for ordinary git but never for snapshots.
-    let sentinel = fx.base.join("hook-ran");
+    let sentinel = fx.base().join("hook-ran");
     let Some(sentinel_str) = sentinel.to_str() else {
         panic!("non-UTF-8 temp path");
     };
-    let hooks = fx.root.join(".git/hooks");
-    assert!(fs::create_dir_all(&hooks).is_ok());
-    let hook = hooks.join("post-index-change");
+    let hook = fx.repo.hooks_dir().join("post-index-change");
     assert!(fs::write(&hook, format!("#!/bin/sh\ntouch '{sentinel_str}'\n")).is_ok());
     assert!(fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).is_ok());
-    fx.git(&["add", "docs/x.md"]);
+    fx.git(&["add", "crates/core/new.rs", "docs/x.md"]);
     assert!(
         sentinel.exists(),
         "the hook must fire for a normal `git add`"
@@ -633,17 +565,20 @@ fn status_and_record_never_write_the_object_database_or_index() {
     assert!(fs::remove_file(&sentinel).is_ok());
 
     // Same for a configured fsmonitor hook, which Git runs whenever it reads the index.
-    let fsmonitor_sentinel = fx.base.join("fsmonitor-ran");
+    let fsmonitor_sentinel = fx.base().join("fsmonitor-ran");
     let Some(fsmonitor_str) = fsmonitor_sentinel.to_str() else {
         panic!("non-UTF-8 temp path");
     };
-    let fsmonitor = fx.base.join("fsmonitor.sh");
-    assert!(fs::write(&fsmonitor, format!("#!/bin/sh\ntouch '{fsmonitor_str}'\n")).is_ok());
-    assert!(fs::set_permissions(&fsmonitor, fs::Permissions::from_mode(0o755)).is_ok());
-    let Some(fsmonitor_cmd) = fsmonitor.to_str() else {
-        panic!("non-UTF-8 temp path");
-    };
-    fx.git(&["config", "core.fsmonitor", fsmonitor_cmd]);
+    let cfg_path = fx.root().join(".git/config");
+    let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
+    let escaped = fsmonitor_str.replace('\'', "'\\''");
+    assert!(
+        fs::write(
+            &cfg_path,
+            format!("{existing}[core]\n\tfsmonitor = \"sh -c 'touch \\\"{escaped}\\\"' --\"\n")
+        )
+        .is_ok()
+    );
     fx.git(&["status", "--porcelain"]);
     assert!(
         fsmonitor_sentinel.exists(),
@@ -653,7 +588,7 @@ fn status_and_record_never_write_the_object_database_or_index() {
     // That `git status` may have rewritten the index and fired the first hook as well.
     let _ = fs::remove_file(&sentinel);
 
-    let objects = fx.root.join(".git/objects");
+    let objects = fx.root().join(".git/objects");
     let (mut dirs, mut loose_before) = (Vec::new(), 0);
     walk(&objects, &mut dirs, &mut loose_before);
     let restore = Restore(dirs.clone());
@@ -667,7 +602,7 @@ fn status_and_record_never_write_the_object_database_or_index() {
         return;
     }
 
-    let index_before = fs::read(fx.root.join(".git/index")).unwrap_or_default();
+    let index_before = fs::read(fx.root().join(".git/index")).unwrap_or_default();
     assert!(!index_before.is_empty());
     assert_eq!(fx.status(&config).status, ReviewStatus::Required);
     assert!(fx.approve(&config).len() > 10);
@@ -683,7 +618,7 @@ fn status_and_record_never_write_the_object_database_or_index() {
     assert_eq!(loose_after, loose_before, "no new objects");
     assert_eq!(after_dirs.len(), dirs.len(), "no new fan-out directories");
     assert_eq!(
-        fs::read(fx.root.join(".git/index")).unwrap_or_default(),
+        fs::read(fx.root().join(".git/index")).unwrap_or_default(),
         index_before,
         "the real index is untouched"
     );
@@ -692,15 +627,15 @@ fn status_and_record_never_write_the_object_database_or_index() {
 
 #[test]
 fn content_odd_path_deletion_and_gitlink_changes_make_the_receipt_stale() {
-    let fx = Fixture::new("matrix");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
 
     // Reviewed state: tracked edit plus untracked files with awkward names and a nested repo.
     fx.write("crates/core/a.rs", "fn changed() {}\n");
     fx.write("crates/core/with space.rs", "fn s() {}\n");
     #[cfg(unix)]
     fx.write("crates/core/back\\slash.rs", "fn bs() {}\n");
-    let nested = fx.root.join("vendor/dep");
+    let nested = fx.root().join("vendor/dep");
     assert!(fs::create_dir_all(&nested).is_ok());
     fx.git_in(&nested, &["init", "-q", "--template="]);
     let commit_nested = |message: &str| {
@@ -773,10 +708,10 @@ fn content_odd_path_deletion_and_gitlink_changes_make_the_receipt_stale() {
 fn exec_bit_and_symlink_changes_make_the_receipt_stale() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let fx = Fixture::new("symlinks");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.write("crates/core/a.rs", "fn changed() {}\n");
-    assert!(symlink("a.rs", fx.root.join("crates/core/link")).is_ok());
+    assert!(symlink("a.rs", fx.root().join("crates/core/link")).is_ok());
     let baseline = fx.record(&config, "claude-opus", "gpt-5", ReviewVerdict::Accept);
     assert_eq!(baseline.status, ReviewStatus::Approved);
     assert!(
@@ -785,7 +720,7 @@ fn exec_bit_and_symlink_changes_make_the_receipt_stale() {
             .contains(&"crates/core/link".to_string())
     );
 
-    let a = fx.root.join("crates/core/a.rs");
+    let a = fx.root().join("crates/core/a.rs");
     let set_mode = |mode: u32| {
         assert!(fs::set_permissions(&a, fs::Permissions::from_mode(mode)).is_ok());
     };
@@ -793,14 +728,14 @@ fn exec_bit_and_symlink_changes_make_the_receipt_stale() {
     fx.assert_status(&config, ReviewStatus::Stale, "chmod +x");
     set_mode(0o644);
 
-    let b = fx.root.join("crates/core/b.rs");
+    let b = fx.root().join("crates/core/b.rs");
     fx.remove("crates/core/b.rs");
     assert!(symlink("a.rs", &b).is_ok());
     fx.assert_status(&config, ReviewStatus::Stale, "file replaced by symlink");
     fx.remove("crates/core/b.rs");
     fx.write("crates/core/b.rs", "fn b() {}\n");
 
-    let link = fx.root.join("crates/core/link");
+    let link = fx.root().join("crates/core/link");
     fx.remove("crates/core/link");
     assert!(symlink("b.rs", &link).is_ok());
     fx.assert_status(&config, ReviewStatus::Stale, "symlink target changed");
@@ -818,27 +753,27 @@ fn non_utf8_changed_paths_are_rejected_with_a_clear_error() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let fx = Fixture::new("non-utf8");
+    let fx = ReviewFixture::new();
     let name = OsStr::from_bytes(b"crates/core/bad\xff.rs");
-    if fs::write(fx.root.join(name), "x\n").is_err() {
+    if fs::write(fx.root().join(name), "x\n").is_err() {
         // The filesystem (e.g. APFS) refuses non-UTF-8 names, so there is nothing to test.
         return;
     }
-    let config = Fixture::config(true, CORE);
+    let config = ReviewFixture::config(true, CORE);
     assert!(matches!(
-        check_review_policy(&fx.root, &config, ID, None),
+        check_review_policy(fx.root(), &config, ID, None),
         Err(Error::InvalidReviewInput { message }) if message.contains("not valid UTF-8")
     ));
 }
 
 #[test]
 fn receipt_is_shared_between_main_checkout_and_linked_worktree() {
-    let fx = Fixture::new("linked");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     fx.write("crates/core/a.rs", "fn changed() {}\n");
     fx.commit("feat: change");
 
-    let linked = fx.base.join("linked-wt");
+    let linked = fx.base().join("linked-wt");
     let Some(linked_str) = linked.to_str() else {
         panic!("non-UTF-8 temp path");
     };
@@ -872,16 +807,16 @@ fn receipt_is_shared_between_main_checkout_and_linked_worktree() {
 
 #[test]
 fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
-    let fx = Fixture::new("errors");
-    let config = Fixture::config(true, CORE);
+    let fx = ReviewFixture::new();
+    let config = ReviewFixture::config(true, CORE);
     assert!(matches!(
-        check_review_policy(&fx.root, &config, "NOPE", None),
+        check_review_policy(fx.root(), &config, "NOPE", None),
         Err(Error::WorkItemNotFound { id }) if id == "NOPE"
     ));
     for base in ["", "-x", "--output=/tmp/x", "~/x", "a b", "a;b"] {
         assert!(
             matches!(
-                check_review_policy(&fx.root, &config, ID, Some(base)),
+                check_review_policy(fx.root(), &config, ID, Some(base)),
                 Err(Error::InvalidReviewBase { .. })
             ),
             "{base:?}"
@@ -889,7 +824,7 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
     }
     // Syntactically valid but unknown ref: a Git error, not a panic.
     assert!(matches!(
-        check_review_policy(&fx.root, &config, ID, Some("no-such-branch")),
+        check_review_policy(fx.root(), &config, ID, Some("no-such-branch")),
         Err(Error::Git { .. })
     ));
     let mut zero = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
@@ -900,9 +835,9 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
         zero,
     ] {
         assert!(matches!(
-            record_review(&fx.root, &config, ID, bad, None),
+            record_review(fx.root(), &config, ID, bad, None),
             Err(Error::InvalidReviewInput { .. })
         ));
     }
-    assert!(!fx.root.join(".git/kalibr").exists());
+    assert!(!fx.root().join(".git/kalibr").exists());
 }

@@ -202,51 +202,88 @@ required_on = []
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::io::ErrorKind;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "kalibr-test-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        assert!(fs::create_dir_all(&dir).is_ok());
-        dir
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            loop {
+                let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "kalibr-config-{label}-{}-{seq}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                    Err(err) => panic!("cannot create {}: {err}", path.display()),
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn init_and_load_round_trip() {
-        let root = temp_dir("init-load");
-        let init = ProjectConfig::init_in(&root, false);
+        let root = TempDir::new("init-load");
+        let init = ProjectConfig::init_in(root.path(), false);
         assert!(init.is_ok(), "init failed: {init:?}");
 
-        let loaded = ProjectConfig::load(&root);
+        let loaded = ProjectConfig::load(root.path());
         assert_eq!(loaded.ok(), Some(ProjectConfig::default()));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn rejects_whitespace_in_trailer() {
-        let root = temp_dir("bad-trailer");
-        let path = root.join(CONFIG_FILE_NAME);
-        assert!(fs::write(&path, "trailer = \"Work Item\"\n").is_ok());
-
-        let err = ProjectConfig::load(&root);
-        assert!(matches!(err, Err(Error::InvalidConfig { .. })));
-
-        let _ = fs::remove_dir_all(&root);
+    fn config_validation_rejects_bad_trailers_and_work_items_dirs() {
+        let root = TempDir::new("validation");
+        let path = root.path().join(CONFIG_FILE_NAME);
+        for (key, value) in [
+            ("trailer", "Work-Item)%nGHOST%n"),
+            ("trailer", "-lead"),
+            ("trailer", "snake_case"),
+            ("trailer", "has space"),
+            ("trailer", ""),
+            ("work_items_dir", "../shared"),
+            ("work_items_dir", "/abs/items"),
+            ("work_items_dir", "docs/../../x"),
+            ("work_items_dir", "."),
+            ("work_items_dir", "./docs"),
+            ("work_items_dir", ""),
+        ] {
+            let toml = format!("{key} = \"{value}\"\n");
+            assert!(fs::write(&path, toml).is_ok());
+            assert!(
+                matches!(
+                    ProjectConfig::load(root.path()),
+                    Err(Error::InvalidConfig { .. })
+                ),
+                "{key}={value:?} must be rejected"
+            );
+        }
+        let ok_toml = "trailer = \"Closes-Item2\"\nwork_items_dir = \"backlog/items\"\n";
+        assert!(fs::write(&path, ok_toml).is_ok());
+        assert!(ProjectConfig::load(root.path()).is_ok());
     }
 
     #[test]
     fn parses_gate_and_pr_mode() {
-        let root = temp_dir("pr-mode");
-        let path = root.join(CONFIG_FILE_NAME);
+        let root = TempDir::new("pr-mode");
+        let path = root.path().join(CONFIG_FILE_NAME);
         let content = r#"
 work_items_dir = "work-items"
 finish_mode = "pr"
@@ -260,7 +297,7 @@ required_on = ["crates/core/**"]
 "#;
         assert!(fs::write(&path, content).is_ok());
 
-        let config = ProjectConfig::load(&root);
+        let config = ProjectConfig::load(root.path());
         assert!(config.is_ok(), "load failed: {config:?}");
         if let Ok(cfg) = config {
             assert_eq!(cfg.work_items_dir, "work-items");
@@ -273,7 +310,5 @@ required_on = ["crates/core/**"]
             );
             assert_eq!(cfg.review.required_on, vec!["crates/core/**".to_string()]);
         }
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

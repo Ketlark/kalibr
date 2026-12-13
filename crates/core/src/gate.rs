@@ -47,6 +47,19 @@ pub fn run_gate(
     base_override: Option<&str>,
     output: GateOutput,
 ) -> Result<GateReport> {
+    run_gate_with_grace(repo_root, config, base_override, output, DRAIN_GRACE)
+}
+
+/// Internal test seam for injecting a shorter pipe-drain grace period in integration tests.
+/// Not part of the stable public API; production callers must use [`run_gate`].
+#[doc(hidden)]
+pub fn run_gate_with_grace(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    base_override: Option<&str>,
+    output: GateOutput,
+    drain_grace: Duration,
+) -> Result<GateReport> {
     let Some(gate) = &config.gate else {
         return Err(Error::GateNotConfigured {
             path: repo_root.join(CONFIG_FILE_NAME),
@@ -136,7 +149,7 @@ pub fn run_gate(
                 message: format!("failed waiting for gate process: {err}"),
             })?;
 
-            let deadline = Instant::now() + DRAIN_GRACE;
+            let deadline = Instant::now() + drain_grace;
             let mut stdout_done = false;
             let mut stderr_done = false;
             while !(stdout_done && stderr_done) {
@@ -330,6 +343,11 @@ impl TailBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_grace_constant_is_two_seconds() {
+        assert_eq!(DRAIN_GRACE, Duration::from_secs(2));
+    }
 
     #[test]
     fn expand_command_replaces_all_occurrences() {

@@ -4,12 +4,14 @@
 //! Guard 2: process-spawn confinement and git-env scrubbing (lexical source scan of `src/`).
 //! Guard 4: self-board hygiene. Guard 3 (JSON wire contract) lives in `crates/cli/tests/contracts.rs`.
 
+mod common;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::TempDir;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
 use kalibr_core::work_item::{Board, Priority, WorkItem, WorkItemMeta, WorkItemState};
@@ -971,34 +973,6 @@ fn check_self_board(repo_root: &Path) -> Result<SelfBoardOutcome, String> {
     Ok(SelfBoardOutcome::Verified)
 }
 
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-/// Exclusively created temp directory, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        loop {
-            let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kalibr-invariants-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("cannot create {}: {err}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
@@ -1683,19 +1657,19 @@ fn guard_4_skips_only_without_git_metadata_and_propagates_real_failures() {
     );
 
     // `.git` present (a gitfile, like a linked worktree) but unusable: must fail, not skip.
-    let broken = TempDir::new("broken-git");
-    assert!(fs::write(broken.0.join(".delivery.toml"), "").is_ok());
-    assert!(fs::write(broken.0.join(".git"), "gitdir: ./does-not-exist\n").is_ok());
-    let res = check_self_board(&broken.0);
+    let broken = TempDir::new("invariants-broken-git");
+    broken.write(".delivery.toml", "");
+    broken.write(".git", "gitdir: ./does-not-exist\n");
+    let res = check_self_board(broken.path());
     assert!(
         matches!(&res, Err(msg) if msg.contains("self-board hygiene violation") && msg.contains("git")),
         "a broken `.git` must propagate the git failure, got {res:?}"
     );
 
     // `.git` present but no config: also a failure.
-    let no_config = TempDir::new("no-config");
-    assert!(fs::write(no_config.0.join(".git"), "gitdir: ./does-not-exist\n").is_ok());
-    let res = check_self_board(&no_config.0);
+    let no_config = TempDir::new("invariants-no-config");
+    no_config.write(".git", "gitdir: ./does-not-exist\n");
+    let res = check_self_board(no_config.path());
     assert!(
         matches!(&res, Err(msg) if msg.contains(".delivery.toml")),
         "missing config under an existing `.git` must fail, got {res:?}"

@@ -1,86 +1,10 @@
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::ErrorKind;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 
-use kalibr_core::git::scrub_git_env;
+use common::{TempRepo, kalibr};
 use serde_json::{Value, json};
-
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-
-struct TempRepo {
-    base: PathBuf,
-    root: PathBuf,
-}
-
-impl TempRepo {
-    /// Allocate `<tmp>/kalibr-contracts-<label>-<pid>-<seq>` exclusively (`create_dir` fails with
-    /// `AlreadyExists` on collision) and construct the Drop guard before anything else is written.
-    fn new(label: &str, delivery_toml: &str) -> Self {
-        let repo = loop {
-            let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let base = std::env::temp_dir().join(format!(
-                "kalibr-contracts-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            match fs::create_dir(&base) {
-                Ok(()) => {
-                    let repo = Self {
-                        root: base.join("repo"),
-                        base,
-                    };
-                    assert!(fs::create_dir_all(repo.root.join("docs/work-items")).is_ok());
-                    assert!(fs::write(repo.base.join("gitconfig"), "").is_ok());
-                    break repo;
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("cannot create {}: {err}", base.display()),
-            }
-        };
-
-        assert!(fs::write(repo.root.join(".delivery.toml"), delivery_toml).is_ok());
-        // The key-set checks only need an *unborn* repository (no identity, no commit), so lay
-        // out the minimal `.git` by hand instead of paying for a `git init` subprocess.
-        let git_dir = repo.root.join(".git");
-        assert!(fs::create_dir_all(git_dir.join("objects")).is_ok());
-        assert!(fs::create_dir_all(git_dir.join("refs")).is_ok());
-        assert!(fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").is_ok());
-        repo
-    }
-
-    fn isolate(&self, cmd: &mut Command) {
-        scrub_git_env(cmd);
-        cmd.env_remove("GIT_TEMPLATE_DIR");
-        cmd.env_remove("GIT_DEFAULT_REF_FORMAT");
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.base.join("gitconfig"));
-    }
-
-    fn write_item(&self, id: &str, rank: u32, deps: &str) {
-        let content = format!(
-            "+++\nid = \"{id}\"\ntitle = \"Title {id}\"\npriority = \"p0\"\nrank = {rank}\ndepends_on = [{deps}]\n+++\n\nBody {id}\n"
-        );
-        let path = self.root.join("docs/work-items").join(format!("{id}.md"));
-        assert!(fs::write(path, content).is_ok());
-    }
-
-    fn kalibr(&self, args: &[&str]) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kalibr"));
-        self.isolate(&mut cmd);
-        match cmd.arg("--repo").arg(&self.root).args(args).output() {
-            Ok(out) => out,
-            Err(err) => panic!("failed to run kalibr {args:?}: {err}"),
-        }
-    }
-}
-
-impl Drop for TempRepo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
-    }
-}
 
 fn parse_json(out: &Output, args: &[&str]) -> Value {
     match serde_json::from_slice(&out.stdout) {
@@ -383,8 +307,8 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
 
 #[test]
 fn guard_3_wire_contract_schema_v1_matches_cli_outputs() {
-    let repo = TempRepo::new(
-        "schema-v1",
+    let repo = TempRepo::new();
+    repo.write_config(
         r#"
 work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -400,8 +324,8 @@ cross_family = true
 required_on = ["crates/core/**"]
 "#,
     );
-    repo.write_item("A", 1, "");
-    repo.write_item("B", 2, "\"A\"");
+    repo.write_item("A", "rank = 1\n", "Body A\n");
+    repo.write_item("B", "rank = 2\ndepends_on = [\"A\"]\n", "Body B\n");
 
     // One fixture, every command run concurrently (each is an independent read-only process).
     // The gate invocation is Unix-only (`exit 0` is run through `sh -c`); everything else is portable.
@@ -418,7 +342,7 @@ required_on = ["crates/core/**"]
     let mut outputs: BTreeMap<&str, Output> = std::thread::scope(|scope| {
         let handles: Vec<_> = invocations
             .iter()
-            .map(|(name, args)| (*name, scope.spawn(|| repo.kalibr(args))))
+            .map(|(name, args)| (*name, scope.spawn(|| kalibr(&repo, args))))
             .collect();
         handles
             .into_iter()

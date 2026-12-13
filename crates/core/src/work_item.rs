@@ -381,40 +381,7 @@ impl Board {
         }
 
         let delivered = delivered_ids(repo_root, &config.trailer)?;
-        let open: BTreeSet<&str> = parsed.iter().map(|(m, _, _)| m.id.as_str()).collect();
-
-        let mut items: Vec<WorkItem> = parsed
-            .iter()
-            .map(|(meta, body, path)| {
-                let mut unmet: Vec<String> = meta
-                    .depends_on
-                    .iter()
-                    .filter(|dep| !delivered.contains(*dep) || open.contains(dep.as_str()))
-                    .cloned()
-                    .collect();
-                unmet.sort();
-                unmet.dedup();
-                WorkItem {
-                    meta: meta.clone(),
-                    body: body.clone(),
-                    path: path.clone(),
-                    state: if unmet.is_empty() {
-                        WorkItemState::Ready
-                    } else {
-                        WorkItemState::Blocked
-                    },
-                    unmet_dependencies: unmet,
-                }
-            })
-            .collect();
-        items.sort_by(sort_key);
-
-        let cycles = find_cycles(&items);
-        Ok(Self {
-            items,
-            delivered: delivered.into_iter().collect(),
-            cycles,
-        })
+        Ok(resolve_board(parsed, delivered))
     }
 
     /// Open items whose dependencies are all satisfied, in board order.
@@ -433,6 +400,48 @@ impl Board {
             .find(|item| item.meta.id == id)
             .cloned()
             .ok_or_else(|| Error::WorkItemNotFound { id: id.to_string() })
+    }
+}
+
+/// Pure dependency, state, ordering and cycle resolution over parsed open work items and the
+/// set of delivered IDs.
+pub(crate) fn resolve_board(
+    parsed: Vec<(WorkItemMeta, String, PathBuf)>,
+    delivered: BTreeSet<String>,
+) -> Board {
+    let open: BTreeSet<String> = parsed.iter().map(|(m, _, _)| m.id.clone()).collect();
+
+    let mut items: Vec<WorkItem> = parsed
+        .into_iter()
+        .map(|(meta, body, path)| {
+            let mut unmet: Vec<String> = meta
+                .depends_on
+                .iter()
+                .filter(|dep| !delivered.contains(*dep) || open.contains(*dep))
+                .cloned()
+                .collect();
+            unmet.sort();
+            unmet.dedup();
+            WorkItem {
+                meta,
+                body,
+                path,
+                state: if unmet.is_empty() {
+                    WorkItemState::Ready
+                } else {
+                    WorkItemState::Blocked
+                },
+                unmet_dependencies: unmet,
+            }
+        })
+        .collect();
+    items.sort_by(sort_key);
+
+    let cycles = find_cycles(&items);
+    Board {
+        items,
+        delivered: delivered.into_iter().collect(),
+        cycles,
     }
 }
 
@@ -531,7 +540,18 @@ mod tests {
     #[test]
     fn rejects_missing_frontmatter() {
         let err = parse_work_item(&path(), "# just markdown\n");
-        assert!(matches!(err, Err(Error::InvalidWorkItem { .. })));
+        assert!(matches!(
+            err,
+            Err(Error::InvalidWorkItem { ref message, .. }) if message.contains("missing frontmatter")
+        ));
+        let preamble = parse_work_item(
+            &path(),
+            "preamble\nid = \"A-1\"\ntitle = \"First\"\npriority = \"p0\"\n+++\nbody\n",
+        );
+        assert!(matches!(
+            preamble,
+            Err(Error::InvalidWorkItem { ref message, .. }) if message.contains("missing frontmatter")
+        ));
     }
 
     #[test]
@@ -580,5 +600,116 @@ mod tests {
                 vec!["C".to_string()]
             ]
         );
+    }
+
+    fn parsed_item(
+        id: &str,
+        priority: Priority,
+        rank: u32,
+        deps: &[&str],
+    ) -> (WorkItemMeta, String, PathBuf) {
+        (
+            WorkItemMeta {
+                id: id.to_string(),
+                title: format!("Title of {id}"),
+                priority,
+                rank,
+                lane: "feature".to_string(),
+                depends_on: deps.iter().map(|d| (*d).to_string()).collect(),
+                source: Vec::new(),
+            },
+            format!("Body of {id}\n"),
+            PathBuf::from(format!("docs/work-items/{id}.md")),
+        )
+    }
+
+    fn board_ids(items: &[WorkItem]) -> Vec<&str> {
+        items.iter().map(|i| i.meta.id.as_str()).collect()
+    }
+
+    #[test]
+    fn resolve_board_lists_unmet_dependencies_sorted_and_deduplicated() {
+        let board = resolve_board(
+            vec![
+                parsed_item("A", Priority::P0, 1, &[]),
+                parsed_item("B", Priority::P0, 2, &[]),
+                parsed_item("C", Priority::P0, 3, &["B", "A", "B"]),
+            ],
+            BTreeSet::new(),
+        );
+        let Ok(c) = board.get("C") else {
+            panic!("expected C on board");
+        };
+        assert_eq!(c.state, WorkItemState::Blocked);
+        assert_eq!(c.unmet_dependencies, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(board_ids(&board.ready()), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn resolve_board_marks_unknown_dependency_as_unmet_without_cycle() {
+        let board = resolve_board(
+            vec![parsed_item("A", Priority::P0, 1, &["GHOST"])],
+            BTreeSet::new(),
+        );
+        assert_eq!(board.items[0].state, WorkItemState::Blocked);
+        assert_eq!(board.items[0].unmet_dependencies, vec!["GHOST".to_string()]);
+        assert!(board.cycles.is_empty());
+    }
+
+    #[test]
+    fn resolve_board_sorts_items_by_priority_rank_then_id() {
+        let board = resolve_board(
+            vec![
+                parsed_item("Z", Priority::P0, 1, &[]),
+                parsed_item("B", Priority::P1, 1, &[]),
+                parsed_item("A", Priority::P1, 1, &[]),
+                parsed_item("C", Priority::P0, 0, &[]),
+                parsed_item("W", Priority::Later, 0, &[]),
+                parsed_item("P2", Priority::P2, 5, &[]),
+            ],
+            BTreeSet::new(),
+        );
+        assert_eq!(board_ids(&board.items), vec!["C", "Z", "A", "B", "P2", "W"]);
+    }
+
+    #[test]
+    fn resolve_board_detects_two_cycle_and_self_loop() {
+        let board = resolve_board(
+            vec![
+                parsed_item("A", Priority::P0, 1, &["B"]),
+                parsed_item("B", Priority::P0, 2, &["A"]),
+                parsed_item("S", Priority::P0, 3, &["S"]),
+                parsed_item("T", Priority::P0, 4, &["A"]),
+                parsed_item("OK", Priority::P0, 5, &[]),
+            ],
+            BTreeSet::new(),
+        );
+        assert_eq!(
+            board.cycles,
+            vec![
+                vec!["A".to_string(), "B".to_string()],
+                vec!["S".to_string()]
+            ]
+        );
+        assert_eq!(board_ids(&board.ready()), vec!["OK"]);
+        for id in ["A", "B", "S", "T"] {
+            let Ok(item) = board.get(id) else {
+                panic!("expected {id} on board");
+            };
+            assert_eq!(item.state, WorkItemState::Blocked, "{id}");
+        }
+    }
+
+    #[test]
+    fn board_get_returns_item_or_not_found() {
+        let board = resolve_board(
+            vec![parsed_item("A", Priority::P0, 1, &[])],
+            BTreeSet::new(),
+        );
+        assert!(matches!(
+            board.get("NOPE"),
+            Err(Error::WorkItemNotFound { ref id }) if id == "NOPE"
+        ));
+        assert!(matches!(board.get("A"), Ok(ref item) if item.meta.id == "A"));
     }
 }

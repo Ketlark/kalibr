@@ -1,14 +1,11 @@
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+mod common;
 
+use std::fs;
+use std::path::Path;
+
+use common::{TempDir, TempRepo, git_command};
 use kalibr_core::check::{CheckReport, Severity, run_check};
 use kalibr_core::error::Error;
-use kalibr_core::git::scrub_git_env;
-
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 const CLEAN_CONFIG: &str = r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -24,139 +21,57 @@ cross_family = true
 required_on = []
 "#;
 
-/// Temporary directory (`<base>/repo` plus `<base>/gitconfig` and optional linked worktrees)
-/// removed on drop.
-struct TempRepo {
-    base: PathBuf,
-    root: PathBuf,
+fn new_clean() -> TempRepo {
+    let repo = TempRepo::new();
+    repo.write_config(CLEAN_CONFIG);
+    write_check_item(
+        &repo,
+        "ITEM-1",
+        "p1",
+        10,
+        &[],
+        "Implement feature.\n\n## Acceptance criteria\n- Works as expected.\n",
+    );
+    repo.commit_empty("chore: seed repository");
+    repo
 }
 
-impl TempRepo {
-    fn allocate(label: &str) -> Self {
-        loop {
-            let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let base = std::env::temp_dir()
-                .join(format!("kalibr-check-{label}-{}-{seq}", std::process::id()));
-            match fs::create_dir(&base) {
-                Ok(()) => {
-                    let repo = Self {
-                        root: base.join("repo"),
-                        base,
-                    };
-                    assert!(fs::create_dir(&repo.root).is_ok());
-                    assert!(fs::write(repo.base.join("gitconfig"), "").is_ok());
-                    return repo;
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("cannot create {}: {err}", base.display()),
-            }
-        }
-    }
-
-    fn uninitialized(label: &str) -> Self {
-        let repo = Self::allocate(label);
-        assert!(fs::create_dir_all(repo.root.join("docs/work-items")).is_ok());
-        repo
-    }
-
-    fn new_clean(label: &str) -> Self {
-        let repo = Self::uninitialized(label);
-        repo.init();
-        repo.write_config(CLEAN_CONFIG);
-        repo.write_item(
-            "ITEM-1",
-            "p1",
-            10,
-            &[],
-            "Implement feature.\n\n## Acceptance criteria\n- Works as expected.\n",
-        );
-        repo.commit("chore: seed repository");
-        repo
-    }
-
-    fn init(&self) {
-        self.git(&["init", "-q", "--template="]);
-        self.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
-        self.git(&["config", "user.name", "Kalibr Test"]);
-        self.git(&["config", "user.email", "test@example.invalid"]);
-        self.git(&["config", "commit.gpgsign", "false"]);
-    }
-
-    fn git_command_in(&self, dir: &Path) -> Command {
-        let mut cmd = Command::new("git");
-        scrub_git_env(&mut cmd);
-        cmd.env_remove("GIT_TEMPLATE_DIR");
-        cmd.env_remove("GIT_DEFAULT_REF_FORMAT");
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.base.join("gitconfig"))
-            .arg("-C")
-            .arg(dir);
-        cmd
-    }
-
-    fn git_out_in(&self, dir: &Path, args: &[&str]) -> String {
-        let Ok(out) = self.git_command_in(dir).args(args).output() else {
-            panic!("failed to spawn git {args:?}");
-        };
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
-    fn git(&self, args: &[&str]) {
-        self.git_out_in(&self.root, args);
-    }
-
-    fn git_in(&self, dir: &Path, args: &[&str]) {
-        self.git_out_in(dir, args);
-    }
-
-    fn write_config(&self, content: &str) {
-        assert!(fs::write(self.root.join(".delivery.toml"), content).is_ok());
-    }
-
-    fn write_item(&self, id: &str, priority: &str, rank: u32, deps: &[&str], body: &str) {
-        let deps = deps
-            .iter()
-            .map(|d| format!("\"{d}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let content = format!(
-            "+++\nid = \"{id}\"\ntitle = \"Title of {id}\"\npriority = \"{priority}\"\nrank = {rank}\ndepends_on = [{deps}]\n+++\n\n{body}"
-        );
-        let path = self.root.join("docs/work-items").join(format!("{id}.md"));
-        assert!(fs::write(&path, content).is_ok());
-    }
-
-    fn write_raw_item(&self, file_name: &str, content: &str) {
-        let path = self.root.join("docs/work-items").join(file_name);
-        assert!(fs::write(&path, content).is_ok());
-    }
-
-    fn commit(&self, message: &str) {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "--allow-empty", "-m", message]);
-    }
-
-    fn commit_in(&self, dir: &Path, message: &str) {
-        self.git_in(dir, &["add", "-A"]);
-        self.git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-    }
-
-    fn check(&self) -> CheckReport {
-        match run_check(&self.root) {
-            Ok(report) => report,
-            Err(err) => panic!("run_check failed: {err}"),
-        }
-    }
+fn new_clean_committed() -> TempRepo {
+    let repo = TempRepo::new();
+    repo.write_config(CLEAN_CONFIG);
+    write_check_item(
+        &repo,
+        "ITEM-1",
+        "p1",
+        10,
+        &[],
+        "Implement feature.\n\n## Acceptance criteria\n- Works as expected.\n",
+    );
+    repo.commit_all("chore: seed repository");
+    repo
 }
 
-impl Drop for TempRepo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
+fn write_check_item(
+    repo: &TempRepo,
+    id: &str,
+    priority: &str,
+    rank: u32,
+    deps: &[&str],
+    body: &str,
+) {
+    let deps = deps
+        .iter()
+        .map(|d| format!("\"{d}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let extra = format!("priority = \"{priority}\"\nrank = {rank}\ndepends_on = [{deps}]\n");
+    repo.write_item(id, &extra, body);
+}
+
+fn check(repo: &TempRepo) -> CheckReport {
+    match run_check(repo.root()) {
+        Ok(report) => report,
+        Err(err) => panic!("run_check failed: {err}"),
     }
 }
 
@@ -166,41 +81,34 @@ fn codes(report: &CheckReport) -> Vec<&str> {
 
 #[test]
 fn non_repository_is_an_error_not_a_finding() {
-    let repo = TempRepo::uninitialized("non-repo");
-    let res = run_check(&repo.root);
+    let dir = TempDir::new("check-non-repo");
+    let res = run_check(dir.path());
     assert!(matches!(res, Err(Error::Git { .. })));
 }
 
 #[test]
 fn clean_repo_has_no_findings() {
-    let repo = TempRepo::new_clean("clean");
-    let before_status = repo.git_out_in(&repo.root, &["status", "--porcelain"]);
-    let before_head = repo.git_out_in(&repo.root, &["rev-parse", "HEAD"]);
+    let repo = new_clean();
+    let before_status = repo.git(&["status", "--porcelain"]);
+    let before_head = repo.git(&["rev-parse", "HEAD"]);
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 0);
     assert!(report.findings.is_empty());
 
     // Read-only invariant: repo state is untouched.
-    assert_eq!(
-        before_status,
-        repo.git_out_in(&repo.root, &["status", "--porcelain"])
-    );
-    assert_eq!(
-        before_head,
-        repo.git_out_in(&repo.root, &["rev-parse", "HEAD"])
-    );
+    assert_eq!(before_status, repo.git(&["status", "--porcelain"]));
+    assert_eq!(before_head, repo.git(&["rev-parse", "HEAD"]));
 }
 
 #[test]
 fn missing_config_reports_config_invalid_and_skips_config_dependent_checks() {
-    let repo = TempRepo::uninitialized("missing-config");
-    repo.init();
-    repo.commit("chore: empty");
+    let repo = TempRepo::new();
+    repo.commit_empty("chore: empty");
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(report.warnings, 0);
@@ -211,10 +119,10 @@ fn missing_config_reports_config_invalid_and_skips_config_dependent_checks() {
 
 #[test]
 fn invalid_config_reports_config_invalid() {
-    let repo = TempRepo::new_clean("invalid-config");
+    let repo = new_clean();
     repo.write_config("trailer = \"bad trailer\"\n");
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(codes(&report), vec!["config_invalid"]);
@@ -222,7 +130,7 @@ fn invalid_config_reports_config_invalid() {
 
 #[test]
 fn missing_gate_reports_gate_missing_error() {
-    let repo = TempRepo::new_clean("missing-gate");
+    let repo = new_clean();
     repo.write_config(
         r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -230,7 +138,7 @@ base_branch = "main"
 "#,
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(report.warnings, 0);
@@ -240,7 +148,7 @@ base_branch = "main"
 
 #[test]
 fn malformed_gate_placeholder_reports_warning_only() {
-    let repo = TempRepo::new_clean("bad-placeholder");
+    let repo = new_clean();
     repo.write_config(
         r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -251,7 +159,7 @@ command = "git diff {{base}}..HEAD && echo {{branch}} {{ base }}"
 "#,
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 2);
@@ -266,7 +174,7 @@ command = "git diff {{base}}..HEAD && echo {{branch}} {{ base }}"
 
 #[test]
 fn missing_base_branch_reports_error() {
-    let repo = TempRepo::new_clean("missing-base");
+    let repo = new_clean();
     repo.write_config(
         r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -277,7 +185,7 @@ command = "true"
 "#,
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(report.warnings, 0);
@@ -287,10 +195,10 @@ command = "true"
 
 #[test]
 fn missing_work_items_dir_is_warning_only() {
-    let repo = TempRepo::new_clean("missing-dir");
-    assert!(fs::remove_dir_all(repo.root.join("docs/work-items")).is_ok());
+    let repo = new_clean();
+    assert!(fs::remove_dir_all(repo.root().join("docs/work-items")).is_ok());
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -306,16 +214,16 @@ fn missing_work_items_dir_is_warning_only() {
 
 #[test]
 fn invalid_backlog_reports_backlog_invalid_and_still_runs_other_checks() {
-    let repo = TempRepo::new_clean("invalid-backlog");
+    let repo = new_clean();
     repo.write_config(
         r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
 base_branch = "main"
 "#,
     );
-    repo.write_raw_item("BROKEN.md", "# no frontmatter here\n");
+    repo.write("docs/work-items/BROKEN.md", "# no frontmatter here\n");
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 2);
     assert_eq!(codes(&report), vec!["backlog_invalid", "gate_missing"]);
@@ -324,8 +232,9 @@ base_branch = "main"
 
 #[test]
 fn dangling_dependency_reports_error() {
-    let repo = TempRepo::new_clean("dangling-dep");
-    repo.write_item(
+    let repo = new_clean();
+    write_check_item(
+        &repo,
         "ITEM-2",
         "p1",
         20,
@@ -333,7 +242,7 @@ fn dangling_dependency_reports_error() {
         "Work.\n\n## Acceptance criteria\n- Done.\n",
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(report.warnings, 0);
@@ -344,13 +253,13 @@ fn dangling_dependency_reports_error() {
 
 #[test]
 fn dependency_cycles_report_one_error_per_cycle() {
-    let repo = TempRepo::new_clean("cycles");
+    let repo = new_clean();
     let body = "Body.\n\n## Acceptance criteria\n- OK.\n";
-    repo.write_item("CYC-A", "p1", 1, &["CYC-B"], body);
-    repo.write_item("CYC-B", "p1", 2, &["CYC-A"], body);
-    repo.write_item("SELF-1", "p1", 3, &["SELF-1"], body);
+    write_check_item(&repo, "CYC-A", "p1", 1, &["CYC-B"], body);
+    write_check_item(&repo, "CYC-B", "p1", 2, &["CYC-A"], body);
+    write_check_item(&repo, "SELF-1", "p1", 3, &["SELF-1"], body);
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 2);
     assert_eq!(report.warnings, 0);
@@ -361,11 +270,11 @@ fn dependency_cycles_report_one_error_per_cycle() {
 
 #[test]
 fn reopened_item_reports_warning() {
-    let repo = TempRepo::new_clean("reopened");
-    repo.commit("feat: deliver ITEM-1\n\nWork-Item: ITEM-1");
+    let repo = new_clean();
+    repo.commit_empty("feat: deliver ITEM-1\n\nWork-Item: ITEM-1");
     // ITEM-1.md is still open despite trailer reachable from HEAD.
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -375,10 +284,10 @@ fn reopened_item_reports_warning() {
 
 #[test]
 fn empty_body_reports_warning_without_duplicate_missing_acceptance() {
-    let repo = TempRepo::new_clean("empty-body");
-    repo.write_item("EMPTY-1", "p2", 1, &[], "   \n\t\n");
+    let repo = new_clean();
+    write_check_item(&repo, "EMPTY-1", "p2", 1, &[], "   \n\t\n");
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -388,15 +297,17 @@ fn empty_body_reports_warning_without_duplicate_missing_acceptance() {
 
 #[test]
 fn missing_acceptance_heading_reports_warning_and_case_insensitive_heading_passes() {
-    let repo = TempRepo::new_clean("missing-acceptance");
-    repo.write_item(
+    let repo = new_clean();
+    write_check_item(
+        &repo,
         "NO-ACC",
         "p2",
         1,
         &[],
         "Just a description without section.\n",
     );
-    repo.write_item(
+    write_check_item(
+        &repo,
         "HAS-ACC",
         "p2",
         2,
@@ -404,7 +315,7 @@ fn missing_acceptance_heading_reports_warning_and_case_insensitive_heading_passe
         "Description.\n\n### ACCEPTANCE CRITERIA\n- Passes.\n",
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -414,12 +325,11 @@ fn missing_acceptance_heading_reports_warning_and_case_insensitive_heading_passe
 
 #[test]
 fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer() {
-    let repo = TempRepo::new_clean("branch-delivered");
+    let repo = new_clean();
 
     // 1. Delivered & merged branch -> SHOULD be flagged.
     repo.git(&["checkout", "-q", "-b", "feat/delivered"]);
-    assert!(fs::write(repo.root.join("delivered.txt"), "done\n").is_ok());
-    repo.commit("feat: deliver DONE-1\n\nWork-Item: DONE-1");
+    repo.commit_empty("feat: deliver DONE-1\n\nWork-Item: DONE-1");
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&[
         "merge",
@@ -432,8 +342,7 @@ fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer
 
     // 2. Merged branch WITHOUT trailer -> must NOT be flagged.
     repo.git(&["checkout", "-q", "-b", "chore/merged-no-trailer"]);
-    assert!(fs::write(repo.root.join("plain.txt"), "plain\n").is_ok());
-    repo.commit("chore: plain commit without trailer");
+    repo.commit_empty("chore: plain commit without trailer");
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&[
         "merge",
@@ -446,11 +355,10 @@ fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer
 
     // 3. Unmerged branch WITH trailer -> must NOT be flagged.
     repo.git(&["checkout", "-q", "-b", "feat/unmerged"]);
-    assert!(fs::write(repo.root.join("unmerged.txt"), "wip\n").is_ok());
-    repo.commit("feat: deliver UNMERGED-1\n\nWork-Item: UNMERGED-1");
+    repo.commit_empty("feat: deliver UNMERGED-1\n\nWork-Item: UNMERGED-1");
     repo.git(&["checkout", "-q", "main"]);
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -463,16 +371,16 @@ fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer
 
     // 4. When checked out ON the delivered branch itself, it is current -> must NOT be flagged.
     repo.git(&["checkout", "-q", "feat/delivered"]);
-    let on_branch_report = repo.check();
+    let on_branch_report = check(&repo);
     assert!(on_branch_report.findings.is_empty());
 }
 
 #[test]
 fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_current() {
-    let repo = TempRepo::new_clean("worktree-delivered");
+    let repo = new_clean_committed();
 
     // Create a linked worktree for a delivered branch.
-    let delivered_wt = repo.base.join("wt-delivered");
+    let delivered_wt = repo.base().join("wt-delivered");
     let Some(delivered_wt_str) = delivered_wt.to_str() else {
         panic!("non-utf8 temp path");
     };
@@ -484,8 +392,7 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
         "feat/wt-done",
         delivered_wt_str,
     ]);
-    assert!(fs::write(delivered_wt.join("wt.txt"), "done\n").is_ok());
-    repo.commit_in(&delivered_wt, "feat: deliver WT-1\n\nWork-Item: WT-1");
+    repo.commit_empty_in(&delivered_wt, "feat: deliver WT-1\n\nWork-Item: WT-1");
 
     // Merge the delivered branch into main.
     repo.git(&[
@@ -498,7 +405,7 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
     ]);
 
     // Create a second linked worktree on an unmerged branch (must NOT be flagged).
-    let active_wt = repo.base.join("wt-active");
+    let active_wt = repo.base().join("wt-active");
     let Some(active_wt_str) = active_wt.to_str() else {
         panic!("non-utf8 temp path");
     };
@@ -510,11 +417,23 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
         "feat/wt-active",
         active_wt_str,
     ]);
-    assert!(fs::write(active_wt.join("active.txt"), "wip\n").is_ok());
-    repo.commit_in(&active_wt, "feat: wip WT-2\n\nWork-Item: WT-2");
+    repo.commit_empty_in(&active_wt, "feat: wip WT-2\n\nWork-Item: WT-2");
 
-    // Check from main worktree: flags both branch_delivered and worktree_delivered.
-    let report = repo.check();
+    // Run both read-only checks concurrently.
+    let (report, from_delivered_wt) = std::thread::scope(|s| {
+        let r1 = s.spawn(|| check(&repo));
+        let r2 = s.spawn(|| match run_check(&delivered_wt) {
+            Ok(report) => report,
+            Err(err) => panic!("run_check from linked worktree failed: {err}"),
+        });
+        let Ok(r1) = r1.join() else {
+            panic!("main check worker panicked");
+        };
+        let Ok(r2) = r2.join() else {
+            panic!("linked worktree check worker panicked");
+        };
+        (r1, r2)
+    });
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 2);
@@ -530,17 +449,12 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
         Some(format!("git worktree remove {}", wt_finding.subject).as_str())
     );
     assert!(fs::canonicalize(&wt_finding.subject).ok() == fs::canonicalize(&delivered_wt).ok());
-
-    // Check from inside the delivered linked worktree itself: current branch & worktree excluded.
-    let Ok(from_delivered_wt) = run_check(&delivered_wt) else {
-        panic!("run_check from linked worktree failed");
-    };
     assert!(from_delivered_wt.findings.is_empty());
 }
 
 #[test]
 fn findings_ordering_is_deterministic_errors_first_then_code_then_subject() {
-    let repo = TempRepo::new_clean("ordering");
+    let repo = new_clean();
     // Trigger multiple errors and warnings simultaneously:
     // Errors: gate_missing, dependency_dangling (for A and Z), dependency_cycle
     // Warnings: item_body_empty, item_missing_acceptance
@@ -550,15 +464,17 @@ trailer = "Work-Item"
 base_branch = "main"
 "#,
     );
-    repo.write_item(
+    write_check_item(
+        &repo,
         "Z-ITEM",
         "p1",
         1,
         &["MISSING-Z"],
         "Has text, no acceptance heading.\n",
     );
-    repo.write_item("A-ITEM", "p1", 2, &["MISSING-A"], "");
-    repo.write_item(
+    write_check_item(&repo, "A-ITEM", "p1", 2, &["MISSING-A"], "");
+    write_check_item(
+        &repo,
         "CYC-1",
         "p1",
         3,
@@ -566,8 +482,17 @@ base_branch = "main"
         "Self cycle.\n\n## Acceptance criteria\n- Break.\n",
     );
 
-    let first = repo.check();
-    let second = repo.check();
+    let (first, second) = std::thread::scope(|s| {
+        let a = s.spawn(|| check(&repo));
+        let b = s.spawn(|| check(&repo));
+        let Ok(a) = a.join() else {
+            panic!("first check worker panicked");
+        };
+        let Ok(b) = b.join() else {
+            panic!("second check worker panicked");
+        };
+        (a, b)
+    });
     assert_eq!(first, second);
 
     let summary: Vec<(Severity, &str, &str)> = first
@@ -601,30 +526,27 @@ base_branch = "main"
 
 #[test]
 fn cleanup_hints_single_quote_special_branch_names_and_worktree_paths() {
-    let repo = TempRepo::new_clean("quote-hints");
+    let repo = new_clean();
 
     // Branch with semicolon.
     repo.git(&["checkout", "-q", "-b", "feat;echo"]);
-    assert!(fs::write(repo.root.join("semi.txt"), "1\n").is_ok());
-    repo.commit("feat: deliver SEMI-1\n\nWork-Item: SEMI-1");
+    repo.commit_empty("feat: deliver SEMI-1\n\nWork-Item: SEMI-1");
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&["merge", "-q", "--no-ff", "feat;echo", "-m", "merge semi"]);
 
     // Branch with single quote.
     repo.git(&["checkout", "-q", "-b", "feat'quote"]);
-    assert!(fs::write(repo.root.join("quote.txt"), "1\n").is_ok());
-    repo.commit("feat: deliver QUOTE-1\n\nWork-Item: QUOTE-1");
+    repo.commit_empty("feat: deliver QUOTE-1\n\nWork-Item: QUOTE-1");
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&["merge", "-q", "--no-ff", "feat'quote", "-m", "merge quote"]);
 
     // Linked worktree whose path contains spaces.
-    let spaced_wt = repo.base.join("wt with space");
+    let spaced_wt = repo.base().join("wt with space");
     let Some(spaced_wt_str) = spaced_wt.to_str() else {
         panic!("non-utf8 temp path");
     };
     repo.git(&["worktree", "add", "-q", "-b", "feat/spaced", spaced_wt_str]);
-    assert!(fs::write(spaced_wt.join("space.txt"), "1\n").is_ok());
-    repo.commit_in(&spaced_wt, "feat: deliver SPACE-1\n\nWork-Item: SPACE-1");
+    repo.commit_empty_in(&spaced_wt, "feat: deliver SPACE-1\n\nWork-Item: SPACE-1");
     repo.git(&[
         "merge",
         "-q",
@@ -634,7 +556,7 @@ fn cleanup_hints_single_quote_special_branch_names_and_worktree_paths() {
         "merge spaced",
     ]);
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 4);
@@ -671,27 +593,25 @@ fn cleanup_hints_single_quote_special_branch_names_and_worktree_paths() {
 
 #[test]
 fn ambiguous_branch_and_tag_names_use_canonical_branch_names() {
-    let repo = TempRepo::new_clean("ambiguous-refs");
+    let repo = new_clean();
 
     // Create a branch `not-merged` with a delivered trailer that is NOT merged into
     // `refs/heads/main`, and point tag `main` at it so `refs/tags/main` diverges from
     // `refs/heads/main`. If `main` resolved to the tag instead of `refs/heads/main`, `done`
     // would be missed and `not-merged` would be falsely flagged.
     repo.git(&["checkout", "-q", "-b", "not-merged"]);
-    assert!(fs::write(repo.root.join("unmerged.txt"), "wip\n").is_ok());
-    repo.commit("feat: unmerged commit\n\nWork-Item: NOT-MERGED");
+    repo.commit_empty("feat: unmerged commit\n\nWork-Item: NOT-MERGED");
     repo.git(&["tag", "main"]);
     repo.git(&["checkout", "-q", "-B", "main", "refs/heads/main"]);
 
     // Linked worktree on branch `done`, fast-forward merged into `refs/heads/main` so BOTH
     // `refs/heads/main` and `done` tips carry a Work-Item trailer (and diverge from tag `main`).
-    let done_wt = repo.base.join("wt-done");
+    let done_wt = repo.base().join("wt-done");
     let Some(done_wt_str) = done_wt.to_str() else {
         panic!("non-utf8 temp path");
     };
     repo.git(&["worktree", "add", "-q", "-b", "done", done_wt_str]);
-    assert!(fs::write(done_wt.join("done.txt"), "done\n").is_ok());
-    repo.commit_in(&done_wt, "feat: deliver DONE-1\n\nWork-Item: DONE-1");
+    repo.commit_empty_in(&done_wt, "feat: deliver DONE-1\n\nWork-Item: DONE-1");
     repo.git(&["merge", "-q", "--ff-only", "done"]);
 
     // Create tag `done` so `%(refname:short)` becomes `heads/done`.
@@ -700,10 +620,9 @@ fn ambiguous_branch_and_tag_names_use_canonical_branch_names() {
     // Switch away from `main` to a neutral branch so `main` is excluded strictly as `base_branch`
     // (not merely as `HEAD`).
     repo.git(&["checkout", "-q", "-b", "working"]);
-    assert!(fs::write(repo.root.join("wip.txt"), "wip\n").is_ok());
-    repo.commit("chore: working commit");
+    repo.commit_empty("chore: working commit");
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(
@@ -721,7 +640,7 @@ fn ambiguous_branch_and_tag_names_use_canonical_branch_names() {
 
 #[test]
 fn invalid_base_branch_syntax_reports_config_invalid_not_base_branch_missing() {
-    let repo = TempRepo::new_clean("invalid-base-syntax");
+    let repo = new_clean();
     repo.write_config(
         r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -732,7 +651,7 @@ command = "true"
 "#,
     );
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(!report.ok);
     assert_eq!(report.errors, 1);
     assert_eq!(report.warnings, 0);
@@ -744,15 +663,14 @@ command = "true"
 
 #[test]
 fn prunable_moved_worktree_is_skipped() {
-    let repo = TempRepo::new_clean("prunable-wt");
+    let repo = new_clean();
 
-    let wt = repo.base.join("wt-moved-src");
+    let wt = repo.base().join("wt-moved-src");
     let Some(wt_str) = wt.to_str() else {
         panic!("non-utf8 temp path");
     };
     repo.git(&["worktree", "add", "-q", "-b", "feat/prunable", wt_str]);
-    assert!(fs::write(wt.join("done.txt"), "done\n").is_ok());
-    repo.commit_in(&wt, "feat: deliver PRUNE-1\n\nWork-Item: PRUNE-1");
+    repo.commit_empty_in(&wt, "feat: deliver PRUNE-1\n\nWork-Item: PRUNE-1");
     repo.git(&[
         "merge",
         "-q",
@@ -764,10 +682,10 @@ fn prunable_moved_worktree_is_skipped() {
 
     // Move the worktree directory behind Git's back so `git worktree list --porcelain -z` marks
     // it `prunable`.
-    let moved = repo.base.join("wt-moved-dst");
+    let moved = repo.base().join("wt-moved-dst");
     assert!(fs::rename(&wt, &moved).is_ok());
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(report.warnings, 1);
@@ -778,18 +696,17 @@ fn prunable_moved_worktree_is_skipped() {
 #[cfg(unix)]
 #[test]
 fn worktree_path_with_newline_is_preserved_and_quoted() {
-    let repo = TempRepo::new_clean("newline-wt");
+    let repo = new_clean();
 
-    let nl_wt = repo.base.join("wt\nline2");
+    let nl_wt = repo.base().join("wt\nline2");
     let Some(nl_wt_str) = nl_wt.to_str() else {
         panic!("non-utf8 temp path");
     };
     repo.git(&["worktree", "add", "-q", "-b", "feat/nl", nl_wt_str]);
-    assert!(fs::write(nl_wt.join("done.txt"), "done\n").is_ok());
-    repo.commit_in(&nl_wt, "feat: deliver NL-1\n\nWork-Item: NL-1");
+    repo.commit_empty_in(&nl_wt, "feat: deliver NL-1\n\nWork-Item: NL-1");
     repo.git(&["merge", "-q", "--no-ff", "feat/nl", "-m", "merge nl"]);
 
-    let report = repo.check();
+    let report = check(&repo);
     assert!(report.ok);
     assert_eq!(report.errors, 0);
     assert_eq!(
@@ -808,38 +725,35 @@ fn worktree_path_with_newline_is_preserved_and_quoted() {
 
 #[test]
 fn shallow_clone_downgrades_dangling_dependencies_to_warnings_with_history_shallow() {
-    let origin = TempRepo::new_clean("shallow-origin");
+    let origin = new_clean_committed();
     // Commit 1 (already on main): deliver OLD-1.
-    assert!(fs::write(origin.root.join("old.txt"), "old\n").is_ok());
-    origin.commit("feat: deliver OLD-1\n\nWork-Item: OLD-1");
+    origin.write("old.txt", "old\n");
+    origin.commit_all("feat: deliver OLD-1\n\nWork-Item: OLD-1");
     // Commit 2: add NEW-1 depending on OLD-1 (which will be truncated out of a depth-1 clone).
-    origin.write_item(
+    write_check_item(
+        &origin,
         "NEW-1",
         "p1",
         20,
         &["OLD-1"],
         "Depends on OLD-1.\n\n## Acceptance criteria\n- Works.\n",
     );
-    origin.commit("chore: add NEW-1");
+    origin.commit_all("chore: add NEW-1");
 
     // Full origin repo is clean.
-    let origin_report = origin.check();
+    let origin_report = check(&origin);
     assert!(origin_report.ok);
     assert!(origin_report.findings.is_empty());
 
     // Clone with --depth 1 via file:// URL so Git creates a genuine shallow repository.
-    let shallow_dir = origin.base.join("shallow");
-    let origin_url = file_url(&origin.root);
+    let shallow_dir = origin.base().join("shallow");
+    let origin_url = file_url(origin.root());
     let Some(shallow_str) = shallow_dir.to_str() else {
         panic!("non-utf8 temp path");
     };
-    let mut clone_cmd = Command::new("git");
-    scrub_git_env(&mut clone_cmd);
+    let mut clone_cmd = git_command();
     clone_cmd
-        .env_remove("GIT_TEMPLATE_DIR")
-        .env_remove("GIT_DEFAULT_REF_FORMAT")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", origin.base.join("gitconfig"))
+        .env("GIT_CONFIG_GLOBAL", origin.git_config_path())
         .args(["clone", "-q", "--depth", "1", &origin_url, shallow_str]);
     let Ok(out) = clone_cmd.output() else {
         panic!("failed to spawn git clone");
