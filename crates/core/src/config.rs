@@ -109,7 +109,7 @@ impl ProjectConfig {
         })?;
         let config: Self = toml::from_str(&raw).map_err(|source| Error::InvalidToml {
             path: path.clone(),
-            source,
+            source: Box::new(source),
         })?;
         config.validate(&path)?;
         Ok(config)

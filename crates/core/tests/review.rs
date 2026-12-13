@@ -208,6 +208,7 @@ impl Fixture {
     }
 
     /// Record an accepted cross-family review and return its fingerprint.
+    #[cfg(unix)]
     fn approve(&self, config: &ProjectConfig) -> String {
         let report = self.record(config, "claude-opus", "gpt-5", ReviewVerdict::Accept);
         assert_eq!(report.status, ReviewStatus::Approved);

@@ -23,8 +23,10 @@ pub enum Error {
     #[error("invalid TOML in {path}: {source}")]
     InvalidToml {
         path: PathBuf,
+        // Boxed: `toml::de::Error` is large, and with Windows' wider `PathBuf` it would push
+        // every `Result<_, Error>` past clippy's `result_large_err` threshold.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     #[error("configuration error in {path}: {message}")]

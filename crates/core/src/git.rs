@@ -297,16 +297,27 @@ struct PrivateDir {
     path: PathBuf,
 }
 
+/// Directory builder for the private snapshot directory: mode `0700` on Unix; on Windows
+/// the directory inherits the temp directory's ACLs.
+#[cfg(unix)]
+fn private_dir_builder() -> fs::DirBuilder {
+    let mut builder = fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+#[cfg(not(unix))]
+fn private_dir_builder() -> fs::DirBuilder {
+    fs::DirBuilder::new()
+}
+
 impl PrivateDir {
     fn create() -> Result<Self> {
         loop {
             let seq = NEXT_SNAPSHOT_DIR.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir()
                 .join(format!("kalibr-review-snap-{}-{seq}", std::process::id()));
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            match builder.create(&path) {
+            match private_dir_builder().create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(Error::WriteFile { path, source }),
