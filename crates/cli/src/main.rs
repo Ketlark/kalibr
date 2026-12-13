@@ -1,3 +1,4 @@
+mod gate_cmd;
 mod output;
 mod work_items_cmd;
 
@@ -69,7 +70,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             if cli.json {
                 let _ = write_json(&Envelope::err(err.to_string()));
@@ -81,7 +82,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: &Cli) -> Result<()> {
+fn run(cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
         Command::Init { force } => {
             let report = ProjectConfig::init_in(&cli.repo, *force)?;
@@ -94,7 +95,7 @@ fn run(cli: &Cli) -> Result<()> {
                     report.work_items_path.display()
                 ));
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Config => {
             let cfg = ProjectConfig::load(&cli.repo)?;
@@ -106,12 +107,14 @@ fn run(cli: &Cli) -> Result<()> {
                     cfg.work_items_dir, cfg.trailer, cfg.base_branch, cfg.finish_mode
                 ));
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Ready => work_items_cmd::ready(&cli.repo, cli.json),
-        Command::Board => work_items_cmd::board(&cli.repo, cli.json),
-        Command::Show { id } => work_items_cmd::show(&cli.repo, cli.json, id),
-        Command::Gate { .. } => Err(not_implemented("gate", "CORE-GATE-RUNNER")),
+        Command::Ready => work_items_cmd::ready(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
+        Command::Board => work_items_cmd::board(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
+        Command::Show { id } => {
+            work_items_cmd::show(&cli.repo, cli.json, id).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Gate { base } => gate_cmd::gate(&cli.repo, cli.json, base.as_deref()),
         Command::Finish { .. } => Err(not_implemented("finish", "CORE-ATOMIC-FINISH")),
         Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),
         Command::Mcp => Err(not_implemented("mcp", "CLI-MCP-SERVER")),

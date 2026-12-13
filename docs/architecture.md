@@ -29,6 +29,32 @@ cross_family = true
 required_on = ["crates/core/**"]
 ```
 
+### Gate execution & JSON payload
+
+`kalibr gate [--base <ref>]` executes `[gate].command` from the repository root (`sh -c <command>` on Unix, `cmd /S /C "<command>"` via `raw_arg` on Windows; the Windows execution path is untested in CI). Every `{{base}}` placeholder in `[gate].command` is replaced by `--base` if given or `base_branch` otherwise; the resolved base ref must be non-empty, not start with `-`, and contain only `[A-Za-z0-9._/@-]`. Missing `[gate]` configuration fails with a configuration error (`ok: false` in `--json` mode).
+
+- **Human mode**: inherits stdin, stdout, and stderr for live streaming and prints a one-line summary (`gate passed in N ms` or `gate FAILED (exit X) in N ms`) to stderr.
+- **`--json` mode**: attaches null stdin, drains stdout and stderr concurrently into bounded 16 KiB UTF-8 tails (`stdout_tail`, `stderr_tail`) cut on char boundaries (waiting up to a 2 s drain grace period after the child exits in case background descendants keep pipes open), never writing child output directly to stdout, and emits a single `Envelope<GateReport>` with `ok: true` whenever the gate process runs (even if `passed` is `false`). `stdout_truncated` / `stderr_truncated` is `true` whenever the tail may not contain the full output (either because bytes were dropped by the 16 KiB bound or because capture stopped at the 2 s grace deadline before EOF). Known limitation: after the grace period expires, reader threads remain detached until the pipe's last writer (e.g., a background grandchild) exits; `kalibr` does not kill descendants.
+- **Exit code**: `0` when the gate passes; otherwise the child's exit code if in `1..=255`, or `1`.
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "data": {
+    "command": "cargo test --workspace",
+    "base": "main",
+    "passed": true,
+    "exit_code": 0,
+    "duration_ms": 1420,
+    "stdout_tail": "...",
+    "stderr_tail": "...",
+    "stdout_truncated": false,
+    "stderr_truncated": false
+  }
+}
+```
+
 ## 3. Work item format (`<work_items_dir>/<ID>.md`)
 
 ```markdown

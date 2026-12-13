@@ -48,6 +48,24 @@ pub enum Error {
 
     #[error("command `{command}` is planned for work item {work_item} and not yet implemented")]
     NotImplemented { command: String, work_item: String },
+
+    #[error("no [gate] configured in {path}; add `[gate]` with `command = \"...\"`")]
+    GateNotConfigured { path: PathBuf },
+
+    #[error(
+        "invalid gate base ref `{base}`: must be non-empty, not start with `-`, and contain only `[A-Za-z0-9._/@-]`"
+    )]
+    InvalidGateBase { base: String },
+
+    #[error("failed to execute gate command `{command}`: {source}")]
+    GateSpawn {
+        command: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("gate I/O error: {message}")]
+    GateIo { message: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
