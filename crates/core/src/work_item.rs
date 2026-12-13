@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,12 +19,46 @@ pub enum Priority {
     Waiting,
 }
 
+impl Priority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::P0 => "p0",
+            Self::P1 => "p1",
+            Self::P2 => "p2",
+            Self::Later => "later",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
+impl fmt::Display for Priority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorkItemState {
     Ready,
     Blocked,
     Delivered,
+}
+
+impl WorkItemState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Blocked => "blocked",
+            Self::Delivered => "delivered",
+        }
+    }
+}
+
+impl fmt::Display for WorkItemState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Frontmatter metadata parsed from a `+++ ... +++` block inside a work item Markdown file.
@@ -150,14 +185,97 @@ impl Board {
             });
         }
         let top_level = ensure_worktree_root(repo_root)?;
-        let relative_dir = PathBuf::from(&config.work_items_dir);
+        Self::load_with_top_level(repo_root, &top_level, config)
+    }
+
+    /// Same as [`Board::load`], reusing a canonical worktree root already verified by
+    /// [`ensure_worktree_root`] so callers avoid a second `git rev-parse --show-toplevel`.
+    pub fn load_with_top_level(
+        repo_root: &Path,
+        top_level: &Path,
+        config: &ProjectConfig,
+    ) -> Result<Self> {
+        if let Some(message) = work_items_dir_problem(&config.work_items_dir) {
+            return Err(Error::InvalidConfig {
+                path: repo_root.join(CONFIG_FILE_NAME),
+                message,
+            });
+        }
+        // Normalized: `Path::components` drops trailing separators and `.` segments, so
+        // `symlink_metadata` below inspects the final component itself, never its target.
+        let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
         let dir = repo_root.join(&relative_dir);
+        let files = Self::scan_work_items_dir(repo_root, top_level, &relative_dir, &dir)?;
+        Self::from_files(repo_root, config, &relative_dir, files)
+    }
+
+    /// For a missing work-items directory, every existing ancestor must be a real path or a
+    /// symlink that resolves inside the repository: a dangling or escaping symlink is a
+    /// misconfiguration, not an empty backlog.
+    fn check_existing_ancestors(
+        repo_root: &Path,
+        top_level: &Path,
+        relative_dir: &Path,
+    ) -> Result<()> {
+        let mut prefix = PathBuf::new();
+        for component in relative_dir.components() {
+            prefix.push(component);
+            let path = repo_root.join(&prefix);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(source) => return Err(Error::ReadFile { path, source }),
+            };
+            if !meta.file_type().is_symlink() {
+                continue;
+            }
+            let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {
+                path: path.clone(),
+                source,
+            })?;
+            if !resolved.starts_with(top_level) {
+                return Err(Error::InvalidConfig {
+                    path: repo_root.join(CONFIG_FILE_NAME),
+                    message: format!(
+                        "`work_items_dir` component `{}` resolves to `{}`, outside the repository (`{}`)",
+                        prefix.display(),
+                        resolved.display(),
+                        top_level.display()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// List `*.md` files directly under `dir`, sorted. A missing directory is an empty
+    /// backlog: Git does not track empty directories, so it disappears once the last open
+    /// item is delivered and is absent from fresh clones. A dangling symlink is still an error.
+    fn scan_work_items_dir(
+        repo_root: &Path,
+        top_level: &Path,
+        relative_dir: &Path,
+        dir: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        match fs::symlink_metadata(dir) {
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                Self::check_existing_ancestors(repo_root, top_level, relative_dir)?;
+                return Ok(Vec::new());
+            }
+            Err(source) => {
+                return Err(Error::ReadFile {
+                    path: dir.to_path_buf(),
+                    source,
+                });
+            }
+            Ok(_) => {}
+        }
         // A symlinked directory (or parent) must not lead outside the repository.
-        let resolved_dir = fs::canonicalize(&dir).map_err(|source| Error::ReadFile {
-            path: dir.clone(),
+        let resolved_dir = fs::canonicalize(dir).map_err(|source| Error::ReadFile {
+            path: dir.to_path_buf(),
             source,
         })?;
-        if !resolved_dir.starts_with(&top_level) {
+        if !resolved_dir.starts_with(top_level) {
             return Err(Error::InvalidConfig {
                 path: repo_root.join(CONFIG_FILE_NAME),
                 message: format!(
@@ -168,14 +286,14 @@ impl Board {
             });
         }
         let read_err = |source| Error::ReadFile {
-            path: dir.clone(),
+            path: dir.to_path_buf(),
             source,
         };
 
         let mut files: Vec<PathBuf> = Vec::new();
-        for entry in fs::read_dir(&dir).map_err(read_err)? {
+        for entry in fs::read_dir(dir).map_err(read_err)? {
             let entry = entry.map_err(|source| Error::ReadFile {
-                path: dir.clone(),
+                path: dir.to_path_buf(),
                 source,
             })?;
             let path = entry.path();
@@ -184,7 +302,7 @@ impl Board {
                     path: path.clone(),
                     source,
                 })?;
-                if !resolved.starts_with(&top_level) {
+                if !resolved.starts_with(top_level) {
                     let name = entry.file_name();
                     return Err(Error::InvalidWorkItem {
                         path: relative_dir.join(name),
@@ -198,7 +316,16 @@ impl Board {
             }
         }
         files.sort();
+        Ok(files)
+    }
 
+    /// Parse `files`, validate IDs and resolve dependencies against delivered trailers.
+    fn from_files(
+        repo_root: &Path,
+        config: &ProjectConfig,
+        relative_dir: &Path,
+        files: Vec<PathBuf>,
+    ) -> Result<Self> {
         let mut parsed: Vec<(WorkItemMeta, String, PathBuf)> = Vec::new();
         let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
         for file in files {

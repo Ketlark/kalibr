@@ -346,6 +346,40 @@ command = "echo live-stdout; exit 4"
     assert!(stderr.contains("gate FAILED (exit 4) in "));
 }
 
+#[cfg(unix)]
+#[test]
+fn gate_accepts_tilde_base_and_scrubs_inherited_git_env() {
+    let repo = TempRepo::new(
+        "tilde-and-git-env",
+        r#"
+[gate]
+command = "printf 'base={{base}} git_dir=%s' \"${GIT_DIR:-unset}\""
+"#,
+    );
+
+    let Ok(output) = kalibr_cmd(&repo)
+        .env("GIT_DIR", "/nonexistent/injected.git")
+        .arg("--repo")
+        .arg(repo.path())
+        .arg("--json")
+        .arg("gate")
+        .arg("--base")
+        .arg("HEAD~1")
+        .output()
+    else {
+        panic!("failed to run kalibr");
+    };
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Ok(parsed): Result<Value, _> = serde_json::from_str(&stdout) else {
+        panic!("stdout is not a single valid JSON object: {stdout}");
+    };
+    assert_eq!(parsed["data"]["passed"], true);
+    assert_eq!(parsed["data"]["base"], "HEAD~1");
+    assert_eq!(parsed["data"]["stdout_tail"], "base=HEAD~1 git_dir=unset");
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_json_gate_preserves_embedded_quotes_and_exit_code() {

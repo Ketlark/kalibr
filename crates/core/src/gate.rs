@@ -58,6 +58,7 @@ pub fn run_gate(
 
     let command = expand_command(&gate.command, base);
     let mut cmd = shell_command(&command);
+    crate::git::scrub_git_env(&mut cmd);
     cmd.current_dir(repo_root);
 
     match output {
@@ -200,11 +201,14 @@ enum StreamKind {
 }
 
 fn validate_base(base: &str) -> Result<()> {
+    // A leading `~` would undergo shell tilde expansion (`~/x` -> `$HOME/x`); embedded
+    // tildes such as `HEAD~1` stay literal and are allowed.
     let valid = !base.is_empty()
         && !base.starts_with('-')
-        && base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'@' | b'-'));
+        && !base.starts_with('~')
+        && base.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'@' | b'-' | b'~')
+        });
     if valid {
         Ok(())
     } else {
@@ -382,6 +386,15 @@ mod tests {
     #[test]
     fn validate_base_accepts_and_rejects_expected_refs() {
         assert!(validate_base("main").is_ok());
+        assert!(validate_base("HEAD~1").is_ok());
+        assert!(matches!(
+            validate_base("~/example"),
+            Err(Error::InvalidGateBase { .. })
+        ));
+        assert!(matches!(
+            validate_base("~"),
+            Err(Error::InvalidGateBase { .. })
+        ));
         assert!(validate_base("origin/feat_1.2-rc@head").is_ok());
         assert!(matches!(
             validate_base(""),

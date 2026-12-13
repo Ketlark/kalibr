@@ -15,9 +15,9 @@ struct ReadyData {
 
 fn load_board(repo: &Path) -> Result<Board> {
     // Repository identity first: a non-repo directory reports the Git error, not "run init".
-    ensure_worktree_root(repo)?;
+    let top_level = ensure_worktree_root(repo)?;
     let config = ProjectConfig::load(repo)?;
-    Board::load(repo, &config)
+    Board::load_with_top_level(repo, &top_level, &config)
 }
 
 /// `kalibr ready`: open items whose dependencies are all delivered.
@@ -88,17 +88,12 @@ pub fn show(repo: &Path, json: bool, id: &str) -> Result<()> {
 }
 
 fn item_line(item: &WorkItem) -> String {
-    let state = match item.state {
-        WorkItemState::Ready => "ready",
-        WorkItemState::Blocked => "blocked",
-        WorkItemState::Delivered => "delivered",
-    };
     let mut line = format!(
         "{} [{}/{}] {} {}",
         item.meta.id,
-        priority_label(item),
+        item.meta.priority.as_str(),
         item.meta.rank,
-        state,
+        item.state.as_str(),
         item.meta.title
     );
     if !item.unmet_dependencies.is_empty() {
@@ -108,11 +103,4 @@ fn item_line(item: &WorkItem) -> String {
         ));
     }
     line
-}
-
-fn priority_label(item: &WorkItem) -> String {
-    serde_json::to_value(item.meta.priority)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
 }

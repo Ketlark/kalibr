@@ -322,10 +322,36 @@ fn non_markdown_files_and_directories_are_ignored() {
 }
 
 #[test]
-fn missing_work_items_dir_is_a_read_error() {
+fn missing_work_items_dir_is_an_empty_backlog() {
     let repo = TempRepo::new("missing-dir");
     assert!(fs::remove_dir_all(repo.root.join("docs/work-items")).is_ok());
-    assert!(matches!(repo.load(), Err(Error::ReadFile { .. })));
+    let board = repo.board();
+    assert!(board.items.is_empty());
+    assert!(board.delivered.is_empty());
+    assert!(board.cycles.is_empty());
+}
+
+#[test]
+fn delivering_the_last_item_keeps_the_board_loadable() {
+    // Git does not track empty directories: once the last item file is removed in the
+    // delivery commit, `docs/work-items/` disappears from fresh checkouts.
+    let repo = TempRepo::new("last-item");
+    repo.write_item("A", "p0", 1, &[]);
+    repo.commit("chore: add A");
+    repo.git(&["rm", "-q", "docs/work-items/A.md"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "feat: deliver A",
+        "-m",
+        "Work-Item: A",
+    ]);
+    assert!(!repo.root.join("docs/work-items").exists());
+    let board = repo.board();
+    assert!(board.items.is_empty());
+    assert_eq!(board.delivered, vec!["A".to_string()]);
+    assert!(board.get("A").is_err());
 }
 
 #[test]
@@ -652,6 +678,50 @@ mod symlinks {
             }
             other => panic!("expected InvalidConfig, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dangling_work_items_dir_symlink_is_a_read_error() {
+        let repo = TempRepo::new("symlink-dangling");
+        assert!(fs::remove_dir_all(repo.root.join("docs/work-items")).is_ok());
+        assert!(symlink(repo.root.join("nowhere"), repo.root.join("docs/work-items")).is_ok());
+        assert!(matches!(repo.load(), Err(Error::ReadFile { .. })));
+    }
+
+    #[test]
+    fn dangling_symlink_is_an_error_even_with_trailing_separator_or_dot() {
+        let repo = TempRepo::new("symlink-dangling-norm");
+        assert!(fs::remove_dir_all(repo.root.join("docs/work-items")).is_ok());
+        assert!(symlink(repo.root.join("nowhere"), repo.root.join("docs/work-items")).is_ok());
+        for dir in ["docs/work-items/", "docs/work-items/."] {
+            let config = ProjectConfig {
+                work_items_dir: dir.to_string(),
+                ..ProjectConfig::default()
+            };
+            let result = Board::load(&repo.root, &config);
+            assert!(
+                matches!(result, Err(Error::ReadFile { .. })),
+                "{dir}: expected ReadFile, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangling_parent_symlink_is_an_error() {
+        let repo = TempRepo::new("symlink-dangling-parent");
+        assert!(fs::remove_dir_all(repo.root.join("docs")).is_ok());
+        assert!(symlink(repo.root.join("nowhere"), repo.root.join("docs")).is_ok());
+        assert!(matches!(repo.load(), Err(Error::ReadFile { .. })));
+    }
+
+    #[test]
+    fn missing_leaf_under_parent_symlinked_outside_is_rejected() {
+        let repo = TempRepo::new("symlink-parent-outside");
+        let outside = repo.base.join("outside-parent");
+        assert!(fs::create_dir_all(&outside).is_ok());
+        assert!(fs::remove_dir_all(repo.root.join("docs")).is_ok());
+        assert!(symlink(&outside, repo.root.join("docs")).is_ok());
+        assert!(matches!(repo.load(), Err(Error::InvalidConfig { .. })));
     }
 
     #[test]

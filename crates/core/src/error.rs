@@ -53,7 +53,7 @@ pub enum Error {
     GateNotConfigured { path: PathBuf },
 
     #[error(
-        "invalid gate base ref `{base}`: must be non-empty, not start with `-`, and contain only `[A-Za-z0-9._/@-]`"
+        "invalid gate base ref `{base}`: must be non-empty, not start with `-` or `~`, and contain only `[A-Za-z0-9._/@~-]`"
     )]
     InvalidGateBase { base: String },
 
