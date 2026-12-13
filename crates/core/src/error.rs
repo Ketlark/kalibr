@@ -1,0 +1,37 @@
+use std::path::PathBuf;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("configuration file not found at {path}; run `kalibr init` first")]
+    ConfigNotFound { path: PathBuf },
+
+    #[error("failed to read {path}: {source}")]
+    ReadFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to write {path}: {source}")]
+    WriteFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("invalid TOML in {path}: {source}")]
+    InvalidToml {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("configuration error in {path}: {message}")]
+    InvalidConfig { path: PathBuf, message: String },
+
+    #[error("command `{command}` is planned for work item {work_item} and not yet implemented")]
+    NotImplemented { command: String, work_item: String },
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

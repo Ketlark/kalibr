@@ -1,0 +1,9 @@
+{
+  "id": "kalibr",
+  "name": "kalibr",
+  "version": "0.1.0",
+  "description": "Thin Paseo UI adapter for the kalibr Git-native delivery engine.",
+  "requirements": {
+    "paseo": ">=0.20.0"
+  }
+}

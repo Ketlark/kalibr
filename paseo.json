@@ -1,0 +1,22 @@
+{
+  "$schema": "https://paseo.sh/schemas/paseo.json.v1.json",
+  "scripts": {
+    "build": {
+      "command": "cargo build --workspace"
+    },
+    "test": {
+      "command": "cargo test --workspace"
+    },
+    "gate": {
+      "command": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+    }
+  },
+  "metadataGeneration": {
+    "branchName": {
+      "instructions": "Use short lowercase kebab-case matching the work item id (for example: core-work-items-parser)."
+    },
+    "commitMessage": {
+      "instructions": "Follow Conventional Commits (<type>(<scope>): <subject> in English, imperative, <= 72 chars)."
+    }
+  }
+}

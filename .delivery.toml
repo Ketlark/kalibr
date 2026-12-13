@@ -1,0 +1,13 @@
+# Dogfooding: kalibr tracks its own delivery contract from day 1.
+work_items_dir = "docs/work-items"
+trailer = "Work-Item"
+base_branch = "main"
+finish_mode = "merge"
+metrics_file = ".kalibr/deliveries.jsonl"
+
+[gate]
+command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+
+[review]
+cross_family = true
+required_on = ["crates/core/**"]
