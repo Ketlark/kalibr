@@ -1,3 +1,4 @@
+mod check_cmd;
 mod gate_cmd;
 mod output;
 mod work_items_cmd;
@@ -40,6 +41,8 @@ enum Command {
     },
     /// Show the parsed project delivery contract (`.delivery.toml`).
     Config,
+    /// Run read-only repository health and delivery contract checks.
+    Check,
     /// List ready work items (dependencies satisfied, not yet delivered).
     Ready,
     /// Show the full work-item board grouped by priority and state.
@@ -140,6 +143,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Check => check_cmd::check(&cli.repo, cli.json),
         Command::Ready => work_items_cmd::ready(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Board => work_items_cmd::board(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Show { id } => {

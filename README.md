@@ -53,7 +53,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
 | `kalibr review record\|status` | Deterministic cross-family review state machine | 🗺️ `CORE-REVIEW-POLICY` |
 | `kalibr finish <ID> -m <msg>` | Atomic close: rebase, gate, remove item, trailer commit, merge or PR | 🚧 `CORE-ATOMIC-FINISH` |
-| `kalibr check` | Read-only repository and backlog linter | 🗺️ `CORE-DOCTOR-CHECK` |
+| `kalibr check` | Read-only repository and backlog linter | ✅ available |
 | `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
 | `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
 | `kalibr mcp` | Synchronous JSON-RPC stdio MCP server | 🚧 `CLI-MCP-SERVER` |
@@ -182,6 +182,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   board                   All open items, delivered IDs and dependency cycles
   show <ID>               One open work item
   gate [--base <REF>]     Run the repository quality gate
+  check                   Lint the repository contract, backlog and Git hygiene (read-only)
   finish <ID> -m <MSG>    (planned) Atomic close with Git trailer
   stats [--days <N>]      (planned) Delivery metrics
   mcp                     (planned) stdio MCP server
@@ -227,6 +228,7 @@ Example, `kalibr --json gate`:
 | `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies }` |
 | `gate` | `GateReport` (above) |
 | `config` | the parsed `.delivery.toml` |
+| `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 
@@ -235,7 +237,7 @@ Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (gate passed) |
-| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope); also a failed stdout write (stderr diagnostic, stdout empty or truncated) |
+| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope); also a failed stdout write (stderr diagnostic, stdout empty or truncated). For `check`, `1` also means error findings were reported (`ok: true`, `data.ok: false`) |
 | `1–255` | `gate` only: the gate command's own exit code (`ok: true`, `passed: false`); `1` when it has none |
 | `2` | Command-line usage error from the argument parser: with `--json`, an `ok: false` envelope on stdout; without it, a diagnostic on stderr. For `gate`, `2` can also be the gate command's own exit code (`ok: true`, `passed: false`), so the exit code alone is ambiguous |
 
@@ -247,7 +249,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 
 **Loop.**
 
-1. `kalibr config --json` → note `data.base_branch`, `data.trailer`, `data.work_items_dir` and `data.review`.
+1. `kalibr config --json` → note `data.base_branch`, `data.trailer`, `data.work_items_dir` and `data.review`. Then `kalibr check --json` → if `data.ok` is `false`, report the `error` findings (with their `fix_hint`) before starting any work.
 2. `kalibr ready --json` → if `data.items` is empty, stop: run `kalibr board --json` to tell an empty backlog (`items: []`) from a blocked one (`unmet_dependencies`, `cycles`) and report it. Otherwise take `data.items[0]`; items are already sorted by priority, rank and id.
 3. `kalibr show <ID> --json` → read `data.body` for the acceptance criteria.
 4. Work in an isolated Git worktree branched from `base_branch`. Never implement on the base branch directly.
@@ -303,7 +305,7 @@ The roadmap *is* the backlog: run `kalibr board` in this repository for the live
 1. **Guardrails**: executable architecture invariants (`CORE-ARCH-INVARIANTS`) and a deterministic cross-family review state machine (`CORE-REVIEW-POLICY`).
 2. **Closure**: atomic `finish` as an explicit state machine, in `merge` and `pr` modes (`CORE-ATOMIC-FINISH`).
 3. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
-4. **Reach**: `kalibr check` linter, the stdio MCP server and the Paseo plugin (`CORE-DOCTOR-CHECK`, `CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
+4. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
 
 ## Contributing
 

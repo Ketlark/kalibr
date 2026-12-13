@@ -200,7 +200,7 @@ enum StreamKind {
     Stderr,
 }
 
-fn validate_base(base: &str) -> Result<()> {
+pub(crate) fn validate_base(base: &str) -> Result<()> {
     // A leading `~` would undergo shell tilde expansion (`~/x` -> `$HOME/x`); embedded
     // tildes such as `HEAD~1` stay literal and are allowed.
     let valid = !base.is_empty()

@@ -118,6 +118,52 @@ All three use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `da
 - Git handling: every `git` call runs as `git -C <repo>` via `git.rs` with repository-selection variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_PREFIX`, `GIT_SHALLOW_FILE`) and command-scoped config overrides (`GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`) removed. `Board::load` first requires a Git repository (`Error::Git` otherwise). Only a genuinely unborn `HEAD` (symbolic ref to a missing branch) yields an empty delivered set; an unreadable `HEAD` commit (corrupt ref, missing object) is an error.
 - Only `<work_items_dir>/*.md` is scanned (non-recursive). Filename stem ≠ `id`, duplicate IDs and malformed frontmatter are errors. A missing directory is an empty backlog (Git drops empty directories once the last item is delivered); a dangling symlink is a read error.
 
+### Repository check (`kalibr check`)
+
+`kalibr check [--json]` runs deterministic, read-only health and contract checks against a Git worktree top-level (`ensure_worktree_root`; a non-repository or subdirectory returns a top-level `Error::Git` / `ok: false` envelope). Every contract, backlog, and Git hygiene issue is reported as a structured finding so independent checks still execute.
+
+- **`--json` mode**: emits `Envelope<CheckReport>` with `ok: true` even when `data.errors > 0` (`data.ok` is `data.errors == 0`).
+- **Human mode**: prints one line per finding (`error|warn <code> <subject>: <message> (hint: <fix_hint>)`) followed by a summary line.
+- **Exit code**: `0` when `errors == 0` (warnings allowed); `1` when `errors > 0` or on a top-level Git error.
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "data": {
+    "ok": true,
+    "errors": 0,
+    "warnings": 1,
+    "findings": [
+      {
+        "code": "branch_delivered",
+        "severity": "warn",
+        "subject": "feat/example",
+        "message": "merged branch `feat/example` carries delivered `Work-Item` trailer (EX-1) on its tip commit",
+        "fix_hint": "git branch -d feat/example"
+      }
+    ]
+  }
+}
+```
+
+Findings are sorted deterministically by `(severity [error before warn], code, subject)`. Stable finding codes:
+
+- `config_invalid` (`error`): `.delivery.toml` is missing, unparseable, or invalid (including a `base_branch` failing the gate's base ref syntax rule); when config fails to load, config-dependent checks are skipped.
+- `gate_missing` (`error`): `[gate]` is not configured in `.delivery.toml`.
+- `gate_placeholder_malformed` (`warn`): a `{{...}}` token in `[gate].command` other than `{{base}}`, or an unterminated `{{...` placeholder.
+- `base_branch_missing` (`error`): `base_branch` is syntactically valid but `git rev-parse --verify --quiet <base_branch>^{commit}` fails; branch/worktree hygiene checks are skipped.
+- `work_items_dir_missing` (`warn`): `work_items_dir` does not exist (valid empty backlog; Git drops empty directories once every item is delivered).
+- `backlog_invalid` (`error`): `Board::load_with_top_level` failed (`message` carries the error); backlog lints are skipped.
+- `dependency_dangling` (`error`, or `warn` in a shallow clone): a `depends_on` ID is neither an open work item nor present in delivered Git trailers. In a shallow repository (`git rev-parse --is-shallow-repository` is `true`), delivery history is incomplete so unresolved dependencies are downgraded to `warn`.
+- `history_shallow` (`warn`): emitted once alongside downgraded `dependency_dangling` warnings when the repository is a shallow clone (`fix_hint`: `git fetch --unshallow`).
+- `dependency_cycle` (`error`): one finding per cycle in `Board.cycles`.
+- `item_reopened` (`warn`): an open work item whose ID also appears in delivered Git trailers.
+- `item_body_empty` (`warn`): an open work item whose Markdown body is empty (skips `item_missing_acceptance` for that item).
+- `item_missing_acceptance` (`warn`): an open work item with a non-empty body and no Markdown heading line matching `acceptance criteria` (case-insensitive, ignoring fenced code blocks).
+- `branch_delivered` (`warn`): a local branch other than `base_branch` and the current branch that is merged into `base_branch` and whose tip commit carries a `<trailer>: <ID>` trailer (`fix_hint`: `git branch -d <name>`, POSIX single-quoted when needed).
+- `worktree_delivered` (`warn`): a non-prunable linked worktree (excluding the current worktree) checked out on such a branch (`fix_hint`: `git worktree remove <path>`, POSIX single-quoted when needed).
+
 ## 4. JSON wire contract (`--json`)
 
 Every CLI command invoked with `--json` prints a single JSON object:
