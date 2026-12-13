@@ -1,6 +1,12 @@
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
+use crate::error::{Error, Result};
+use crate::git::{delivered_ids, ensure_worktree_root};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,4 +53,380 @@ pub struct WorkItem {
     pub path: PathBuf,
     pub state: WorkItemState,
     pub unmet_dependencies: Vec<String>,
+}
+
+/// Why `dir` is unusable as `work_items_dir`, or `None` when it is a non-empty relative path
+/// made only of normal components (no `..`, root, prefix or `.`).
+pub fn work_items_dir_problem(dir: &str) -> Option<String> {
+    if dir.trim().is_empty() {
+        return Some("`work_items_dir` must not be empty".to_string());
+    }
+    let normal_only = Path::new(dir)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    if normal_only {
+        None
+    } else {
+        Some(format!(
+            "`work_items_dir` must be a relative path inside the repository without `..`, `.`, root or prefix components, got `{dir}`"
+        ))
+    }
+}
+
+const FRONTMATTER_DELIMITER: &str = "+++";
+
+/// Parse `+++\n<toml>\n+++\n<body>` (tolerates CRLF line endings and a UTF-8 BOM).
+/// `path` is only used for error messages.
+pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)> {
+    let invalid = |message: &str| Error::InvalidWorkItem {
+        path: path.to_path_buf(),
+        message: message.to_string(),
+    };
+
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let text = text.replace("\r\n", "\n");
+
+    let mut lines = text.split_inclusive('\n');
+    match lines.next() {
+        Some(first) if first.trim_end() == FRONTMATTER_DELIMITER => {}
+        _ => {
+            return Err(invalid(
+                "missing frontmatter: file must start with a `+++` line",
+            ));
+        }
+    }
+
+    let mut toml_src = String::new();
+    let mut closed = false;
+    let mut body = String::new();
+    for line in lines.by_ref() {
+        if line.trim_end() == FRONTMATTER_DELIMITER {
+            closed = true;
+            break;
+        }
+        toml_src.push_str(line);
+    }
+    if !closed {
+        return Err(invalid(
+            "unterminated frontmatter: missing closing `+++` line",
+        ));
+    }
+    for line in lines {
+        body.push_str(line);
+    }
+
+    let meta: WorkItemMeta =
+        toml::from_str(&toml_src).map_err(|source| Error::InvalidWorkItem {
+            path: path.to_path_buf(),
+            message: format!("invalid frontmatter: {}", source.message()),
+        })?;
+    if meta.id.trim().is_empty() {
+        return Err(invalid("`id` must not be empty"));
+    }
+
+    Ok((meta, body.trim_start_matches('\n').to_string()))
+}
+
+/// The set of open work items plus delivery information derived from Git trailers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Board {
+    /// Open items (files present), sorted by `(priority, rank, id)`.
+    pub items: Vec<WorkItem>,
+    /// Sorted IDs carried by `<trailer>: <ID>` trailers reachable from `HEAD`.
+    pub delivered: Vec<String>,
+    /// Dependency cycles among open items; each cycle is sorted and the list is sorted.
+    /// A self-dependency counts as a cycle.
+    pub cycles: Vec<Vec<String>>,
+}
+
+impl Board {
+    /// Discover `<repo_root>/<work_items_dir>/*.md`, parse them and resolve dependencies
+    /// against the delivered IDs found in Git trailers.
+    pub fn load(repo_root: &Path, config: &ProjectConfig) -> Result<Self> {
+        if let Some(message) = work_items_dir_problem(&config.work_items_dir) {
+            return Err(Error::InvalidConfig {
+                path: repo_root.join(CONFIG_FILE_NAME),
+                message,
+            });
+        }
+        let top_level = ensure_worktree_root(repo_root)?;
+        let relative_dir = PathBuf::from(&config.work_items_dir);
+        let dir = repo_root.join(&relative_dir);
+        // A symlinked directory (or parent) must not lead outside the repository.
+        let resolved_dir = fs::canonicalize(&dir).map_err(|source| Error::ReadFile {
+            path: dir.clone(),
+            source,
+        })?;
+        if !resolved_dir.starts_with(&top_level) {
+            return Err(Error::InvalidConfig {
+                path: repo_root.join(CONFIG_FILE_NAME),
+                message: format!(
+                    "`work_items_dir` resolves to `{}`, outside the repository (`{}`)",
+                    resolved_dir.display(),
+                    top_level.display()
+                ),
+            });
+        }
+        let read_err = |source| Error::ReadFile {
+            path: dir.clone(),
+            source,
+        };
+
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(read_err)? {
+            let entry = entry.map_err(|source| Error::ReadFile {
+                path: dir.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "md") && path.is_file() {
+                let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {
+                    path: path.clone(),
+                    source,
+                })?;
+                if !resolved.starts_with(&top_level) {
+                    let name = entry.file_name();
+                    return Err(Error::InvalidWorkItem {
+                        path: relative_dir.join(name),
+                        message: format!(
+                            "symlink resolves to `{}`, outside the repository",
+                            resolved.display()
+                        ),
+                    });
+                }
+                files.push(path);
+            }
+        }
+        files.sort();
+
+        let mut parsed: Vec<(WorkItemMeta, String, PathBuf)> = Vec::new();
+        let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for file in files {
+            let Some(file_name) = file.file_name() else {
+                continue;
+            };
+            let rel_path = relative_dir.join(file_name);
+            let raw = fs::read_to_string(&file).map_err(|source| Error::ReadFile {
+                path: file.clone(),
+                source,
+            })?;
+            let (meta, body) = parse_work_item(&rel_path, &raw)?;
+
+            if let Some(first) = seen.get(&meta.id) {
+                return Err(Error::DuplicateWorkItem {
+                    id: meta.id,
+                    first: first.clone(),
+                    second: rel_path,
+                });
+            }
+            seen.insert(meta.id.clone(), rel_path.clone());
+            parsed.push((meta, body, rel_path));
+        }
+
+        // Duplicates are reported before stem mismatches so that a copied file
+        // (`B.md` carrying `id = "A"`) is diagnosed as a duplicate of `A`.
+        for (meta, _, rel_path) in &parsed {
+            let stem = rel_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem != meta.id {
+                return Err(Error::InvalidWorkItem {
+                    path: rel_path.clone(),
+                    message: format!("filename stem `{stem}` does not match id `{}`", meta.id),
+                });
+            }
+        }
+
+        let delivered = delivered_ids(repo_root, &config.trailer)?;
+        let open: BTreeSet<&str> = parsed.iter().map(|(m, _, _)| m.id.as_str()).collect();
+
+        let mut items: Vec<WorkItem> = parsed
+            .iter()
+            .map(|(meta, body, path)| {
+                let mut unmet: Vec<String> = meta
+                    .depends_on
+                    .iter()
+                    .filter(|dep| !delivered.contains(*dep) || open.contains(dep.as_str()))
+                    .cloned()
+                    .collect();
+                unmet.sort();
+                unmet.dedup();
+                WorkItem {
+                    meta: meta.clone(),
+                    body: body.clone(),
+                    path: path.clone(),
+                    state: if unmet.is_empty() {
+                        WorkItemState::Ready
+                    } else {
+                        WorkItemState::Blocked
+                    },
+                    unmet_dependencies: unmet,
+                }
+            })
+            .collect();
+        items.sort_by(sort_key);
+
+        let cycles = find_cycles(&items);
+        Ok(Self {
+            items,
+            delivered: delivered.into_iter().collect(),
+            cycles,
+        })
+    }
+
+    /// Open items whose dependencies are all satisfied, in board order.
+    pub fn ready(&self) -> Vec<WorkItem> {
+        self.items
+            .iter()
+            .filter(|item| item.state == WorkItemState::Ready)
+            .cloned()
+            .collect()
+    }
+
+    /// Look up an open work item by ID.
+    pub fn get(&self, id: &str) -> Result<WorkItem> {
+        self.items
+            .iter()
+            .find(|item| item.meta.id == id)
+            .cloned()
+            .ok_or_else(|| Error::WorkItemNotFound { id: id.to_string() })
+    }
+}
+
+fn sort_key(a: &WorkItem, b: &WorkItem) -> std::cmp::Ordering {
+    (a.meta.priority, a.meta.rank, &a.meta.id).cmp(&(b.meta.priority, b.meta.rank, &b.meta.id))
+}
+
+/// Strongly connected groups among open items (edges: item -> open dependency).
+/// A group is a cycle when it has several members or a member depends on itself.
+fn find_cycles(items: &[WorkItem]) -> Vec<Vec<String>> {
+    let graph: BTreeMap<&str, Vec<&str>> = items
+        .iter()
+        .map(|item| {
+            let deps = item
+                .meta
+                .depends_on
+                .iter()
+                .map(String::as_str)
+                .filter(|dep| items.iter().any(|other| other.meta.id == *dep))
+                .collect();
+            (item.meta.id.as_str(), deps)
+        })
+        .collect();
+
+    // reach[u] = nodes reachable from u through at least one edge.
+    let reach: BTreeMap<&str, BTreeSet<&str>> = graph
+        .keys()
+        .map(|&start| {
+            let mut visited: BTreeSet<&str> = BTreeSet::new();
+            let mut stack: Vec<&str> = graph[start].clone();
+            while let Some(node) = stack.pop() {
+                if visited.insert(node) {
+                    stack.extend(graph[node].iter().copied());
+                }
+            }
+            (start, visited)
+        })
+        .collect();
+
+    let mut cycles: BTreeSet<Vec<String>> = BTreeSet::new();
+    for (&node, reachable) in &reach {
+        if !reachable.contains(node) {
+            continue;
+        }
+        let component: BTreeSet<String> = reachable
+            .iter()
+            .filter(|other| reach[**other].contains(node))
+            .map(|other| (*other).to_string())
+            .collect();
+        cycles.insert(component.into_iter().collect());
+    }
+    cycles.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = "+++\nid = \"A-1\"\ntitle = \"First\"\npriority = \"p1\"\nrank = 7\ndepends_on = [\"B\"]\n+++\n\nBody text\nmore\n";
+
+    fn path() -> PathBuf {
+        PathBuf::from("docs/work-items/A-1.md")
+    }
+
+    #[test]
+    fn parses_valid_item() {
+        let Ok((meta, body)) = parse_work_item(&path(), VALID) else {
+            panic!("expected valid parse");
+        };
+        assert_eq!(meta.id, "A-1");
+        assert_eq!(meta.title, "First");
+        assert_eq!(meta.priority, Priority::P1);
+        assert_eq!(meta.rank, 7);
+        assert_eq!(meta.lane, "feature");
+        assert_eq!(meta.depends_on, vec!["B".to_string()]);
+        assert_eq!(body, "Body text\nmore\n");
+    }
+
+    #[test]
+    fn tolerates_crlf_and_bom() {
+        let raw = format!("\u{feff}{}", VALID.replace('\n', "\r\n"));
+        let Ok((meta, body)) = parse_work_item(&path(), &raw) else {
+            panic!("expected valid parse");
+        };
+        assert_eq!(meta.id, "A-1");
+        assert_eq!(body, "Body text\nmore\n");
+    }
+
+    #[test]
+    fn rejects_missing_frontmatter() {
+        let err = parse_work_item(&path(), "# just markdown\n");
+        assert!(matches!(err, Err(Error::InvalidWorkItem { .. })));
+    }
+
+    #[test]
+    fn rejects_unterminated_frontmatter() {
+        let err = parse_work_item(&path(), "+++\nid = \"A-1\"\n");
+        assert!(matches!(err, Err(Error::InvalidWorkItem { .. })));
+    }
+
+    #[test]
+    fn rejects_bad_toml_and_missing_fields() {
+        let bad = parse_work_item(&path(), "+++\nid = = \n+++\nbody\n");
+        assert!(matches!(bad, Err(Error::InvalidWorkItem { .. })));
+        let missing = parse_work_item(&path(), "+++\nid = \"A-1\"\n+++\nbody\n");
+        assert!(matches!(missing, Err(Error::InvalidWorkItem { .. })));
+    }
+
+    #[test]
+    fn find_cycles_reports_two_cycle_and_self_loop() {
+        fn item(id: &str, deps: &[&str]) -> WorkItem {
+            WorkItem {
+                meta: WorkItemMeta {
+                    id: id.to_string(),
+                    title: id.to_string(),
+                    priority: Priority::P0,
+                    rank: 0,
+                    lane: "core".to_string(),
+                    depends_on: deps.iter().map(|d| (*d).to_string()).collect(),
+                    source: Vec::new(),
+                },
+                body: String::new(),
+                path: PathBuf::from(format!("{id}.md")),
+                state: WorkItemState::Blocked,
+                unmet_dependencies: Vec::new(),
+            }
+        }
+        let items = vec![
+            item("A", &["B"]),
+            item("B", &["A"]),
+            item("C", &["C"]),
+            item("D", &["A"]),
+        ];
+        assert_eq!(
+            find_cycles(&items),
+            vec![
+                vec!["A".to_string(), "B".to_string()],
+                vec!["C".to_string()]
+            ]
+        );
+    }
 }

@@ -146,16 +146,17 @@ impl ProjectConfig {
     }
 
     fn validate(&self, path: &Path) -> Result<()> {
-        if self.work_items_dir.trim().is_empty() {
+        if let Some(problem) = crate::work_item::work_items_dir_problem(&self.work_items_dir) {
             return Err(Error::InvalidConfig {
                 path: path.to_path_buf(),
-                message: "`work_items_dir` must not be empty".to_string(),
+                message: problem,
             });
         }
-        if self.trailer.trim().is_empty() || self.trailer.contains(char::is_whitespace) {
+        if !crate::git::is_valid_trailer_token(&self.trailer) {
             return Err(Error::InvalidConfig {
                 path: path.to_path_buf(),
-                message: "`trailer` must be a single non-empty Git trailer token".to_string(),
+                message: "`trailer` must be a single Git trailer token matching ^[A-Za-z0-9][A-Za-z0-9-]*$"
+                    .to_string(),
             });
         }
         if self.base_branch.trim().is_empty() {

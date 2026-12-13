@@ -50,6 +50,35 @@ Rules:
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
 - An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`.
 
+### JSON payloads: ready / board / show
+
+All three use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `data` is:
+
+- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"`, ordered by `(priority, rank, id)`.
+- `kalibr board --json` → `{ "items": [WorkItem, ...], "delivered": [ID, ...], "cycles": [[ID, ...], ...] }`:
+  - `items`: every open item (file present), ordered by `(priority, rank, id)`;
+  - `delivered`: sorted IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD` (empty on an unborn `HEAD`);
+  - `cycles`: dependency cycles among open items; each cycle and the list are sorted, a self-dependency is a cycle of one. Items in a cycle are `blocked`; cycles are reported, never a hard error.
+- `kalibr show <ID> --json` → one `WorkItem`; it is an error envelope (`ok = false`) when the ID has no open file. An ID that has an open file is shown normally even if it also appears in `delivered` (a reopened item).
+
+`WorkItem`:
+
+```json
+{
+  "meta": { "id": "X", "title": "…", "priority": "p0", "rank": 10, "lane": "core", "depends_on": [], "source": [] },
+  "body": "Markdown body without the frontmatter",
+  "path": "docs/work-items/X.md",
+  "state": "ready",
+  "unmet_dependencies": []
+}
+```
+
+- `path` is relative to the repository root; `state` is `"ready"` or `"blocked"` (`"delivered"` exists in the enum but is never produced for open files).
+- A dependency is satisfied only if its ID is delivered via trailer **and** has no open file; a reopened item stays open and keeps its dependents blocked. Unknown dependency IDs are unmet. `unmet_dependencies` is sorted.
+- Config constraints (enforced by `.delivery.toml` validation and again by `Board::load` for direct callers, as `InvalidConfig`): `trailer` must match `^[A-Za-z0-9][A-Za-z0-9-]*$` (it is interpolated into a `git log --format` trailer key); `work_items_dir` must be a non-empty relative path made only of normal components (no `..`, `.`, root or prefix, so it cannot escape the repository).
+- Git handling: every `git` call runs as `git -C <repo>` with repository-selection variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_PREFIX`) removed. `Board::load` first requires a Git repository (`Error::Git` otherwise). Only a genuinely unborn `HEAD` (symbolic ref to a missing branch) yields an empty delivered set; an unreadable `HEAD` commit (corrupt ref, missing object) is an error.
+- Only `<work_items_dir>/*.md` is scanned (non-recursive). Filename stem ≠ `id`, duplicate IDs and malformed frontmatter are errors; a missing directory is a read error.
+
 ## 4. JSON wire contract (`--json`)
 
 Every CLI command invoked with `--json` prints a single JSON object:

@@ -1,4 +1,5 @@
 mod output;
+mod work_items_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -107,9 +108,9 @@ fn run(cli: &Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Ready => Err(not_implemented("ready", "CORE-WORK-ITEMS-PARSER")),
-        Command::Board => Err(not_implemented("board", "CORE-WORK-ITEMS-PARSER")),
-        Command::Show { .. } => Err(not_implemented("show", "CORE-WORK-ITEMS-PARSER")),
+        Command::Ready => work_items_cmd::ready(&cli.repo, cli.json),
+        Command::Board => work_items_cmd::board(&cli.repo, cli.json),
+        Command::Show { id } => work_items_cmd::show(&cli.repo, cli.json, id),
         Command::Gate { .. } => Err(not_implemented("gate", "CORE-GATE-RUNNER")),
         Command::Finish { .. } => Err(not_implemented("finish", "CORE-ATOMIC-FINISH")),
         Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),

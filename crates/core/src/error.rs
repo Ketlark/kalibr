@@ -30,6 +30,22 @@ pub enum Error {
     #[error("configuration error in {path}: {message}")]
     InvalidConfig { path: PathBuf, message: String },
 
+    #[error("invalid work item {path}: {message}")]
+    InvalidWorkItem { path: PathBuf, message: String },
+
+    #[error("duplicate work item id `{id}` in {first} and {second}")]
+    DuplicateWorkItem {
+        id: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+
+    #[error("work item `{id}` not found")]
+    WorkItemNotFound { id: String },
+
+    #[error("git command `{command}` failed: {message}")]
+    Git { command: String, message: String },
+
     #[error("command `{command}` is planned for work item {work_item} and not yet implemented")]
     NotImplemented { command: String, work_item: String },
 }
