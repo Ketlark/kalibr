@@ -10,6 +10,10 @@ source = ["adapters/paseo/README.md"]
 
 Build the thin Paseo plugin under `adapters/paseo/` so `kalibr` integrates natively into Paseo's UI without duplicating any core logic.
 
+## Non-goals
+- Never parse `.delivery.toml`, work-item Markdown/TOML, Git history, or `.kalibr/deliveries.jsonl` in TypeScript — all domain state and actions come exclusively from `kalibr ... --json`.
+- No local cache database or background polling daemon beyond Paseo's native plugin lifecycle/RPCs.
+
 ## Acceptance criteria
 - Backend (`index.server.ts`) exposes typed RPCs that shell out exclusively to `kalibr ... --json` via `execCommand`, and archives workspace agents on `finish` when requested.
 - Client (`index.client.tsx`) registers:

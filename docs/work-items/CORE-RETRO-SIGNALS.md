@@ -17,6 +17,13 @@ Turn the append-only delivery ledger (`.kalibr/deliveries.jsonl`) into determini
 4. **Diff & test health**: flag deliveries with high prod churn and zero test lines added, or unusually large test-to-prod bloat ratios.
 5. **Gate latency trend** (when gate duration is recorded in `DeliveryRecord`): median and p90 duration over the window, alerting when median exceeds a configurable budget (default 15 s).
 
+## Module layout & non-goals
+- Implement signal computation as pure functions over `&[DeliveryRecord]` (under `crates/core/src/metrics/` or `crates/core/src/retro/`) with zero Git subprocesses or filesystem I/O inside the computation kernel.
+- **Non-goals (v0.1):**
+  - No statistical modeling, trend regression, or custom alert-rule DSL — stick to deterministic medians, p90, ratios, and typed default thresholds.
+  - Read-only diagnostics only: never mutate `.delivery.toml`, work items, or the ledger.
+  - Keep CLI wiring thin (human summary + `Envelope<RetroReport>`).
+
 ## Acceptance criteria
 - Pure deterministic computation in `kalibr-core` over parsed `DeliveryRecord` entries; zero LLM calls, zero network, zero transcript inspection.
 - Supports both compact human-readable report and stable `--json` `Envelope<RetroReport>` so coding agents or Paseo can surface actionable alerts automatically.
