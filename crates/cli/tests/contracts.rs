@@ -3,7 +3,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Output;
 
-use common::{TempRepo, kalibr};
+use common::{TempDir, TempRepo, kalibr};
 use serde_json::{Value, json};
 
 fn parse_json(out: &Output, args: &[&str]) -> Value {
@@ -16,16 +16,19 @@ fn parse_json(out: &Output, args: &[&str]) -> Value {
     }
 }
 
+fn breaking_change(detail: impl std::fmt::Display) -> String {
+    format!("breaking change: {detail} — bump schema_version")
+}
+
 fn check_exact_keys<'a>(
     context: &str,
     value: &'a Value,
     expected_sorted: &[&str],
 ) -> Result<&'a serde_json::Map<String, Value>, String> {
     let Some(obj) = value.as_object() else {
-        return Err(format!(
-            "contract break: expected JSON object in `{context}` — bump schema_version or document in docs/architecture.md \
-             (AGENTS.md invariant 4: \"Every --json response uses Envelope<T> (schema_version = 1).\")"
-        ));
+        return Err(breaking_change(format!(
+            "expected JSON object in `{context}`"
+        )));
     };
 
     let actual: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
@@ -34,11 +37,20 @@ fn check_exact_keys<'a>(
     let added: Vec<&str> = actual.difference(&expected).copied().collect();
     let removed: Vec<&str> = expected.difference(&actual).copied().collect();
 
-    if !added.is_empty() || !removed.is_empty() {
+    if !removed.is_empty() && !added.is_empty() {
         return Err(format!(
-            "contract break: added {added:?} / removed {removed:?} in `{context}` — \
-             bump schema_version or document in docs/architecture.md \
-             (AGENTS.md invariant 4: \"Never break existing JSON keys without bumping or documenting the contract in docs/architecture.md.\")"
+            "{}; undocumented added {added:?} — document in docs/architecture.md and update contracts.rs",
+            breaking_change(format!("removed {removed:?} in `{context}`"))
+        ));
+    }
+    if !removed.is_empty() {
+        return Err(breaking_change(format!(
+            "removed {removed:?} in `{context}`"
+        )));
+    }
+    if !added.is_empty() {
+        return Err(format!(
+            "undocumented added {added:?} in `{context}` — document in docs/architecture.md and update contracts.rs"
         ));
     }
 
@@ -52,7 +64,7 @@ fn require_str<'a>(
 ) -> Result<&'a str, String> {
     map.get(key)
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("contract break: `{context}.{key}` must be a string — bump schema_version or document in docs/architecture.md"))
+        .ok_or_else(|| breaking_change(format!("`{context}.{key}` must be a string")))
 }
 
 fn require_bool(
@@ -62,7 +74,7 @@ fn require_bool(
 ) -> Result<bool, String> {
     map.get(key)
         .and_then(Value::as_bool)
-        .ok_or_else(|| format!("contract break: `{context}.{key}` must be a boolean — bump schema_version or document in docs/architecture.md"))
+        .ok_or_else(|| breaking_change(format!("`{context}.{key}` must be a boolean")))
 }
 
 fn require_u64(
@@ -72,7 +84,17 @@ fn require_u64(
 ) -> Result<u64, String> {
     map.get(key)
         .and_then(Value::as_u64)
-        .ok_or_else(|| format!("contract break: `{context}.{key}` must be an unsigned integer — bump schema_version or document in docs/architecture.md"))
+        .ok_or_else(|| breaking_change(format!("`{context}.{key}` must be an unsigned integer")))
+}
+
+fn require_array<'a>(
+    context: &str,
+    map: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a Vec<Value>, String> {
+    map.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| breaking_change(format!("`{context}.{key}` must be an array")))
 }
 
 fn require_str_array<'a>(
@@ -80,17 +102,26 @@ fn require_str_array<'a>(
     map: &'a serde_json::Map<String, Value>,
     key: &str,
 ) -> Result<&'a Vec<Value>, String> {
-    let Some(arr) = map.get(key).and_then(Value::as_array) else {
-        return Err(format!(
-            "contract break: `{context}.{key}` must be an array — bump schema_version or document in docs/architecture.md"
-        ));
-    };
+    let arr = require_array(context, map, key)?;
     if arr.iter().any(|item| !item.is_string()) {
-        return Err(format!(
-            "contract break: `{context}.{key}` elements must be strings — bump schema_version or document in docs/architecture.md"
-        ));
+        return Err(breaking_change(format!(
+            "`{context}.{key}` elements must be strings"
+        )));
     }
     Ok(arr)
+}
+
+fn require_nullable_str(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    match map.get(key) {
+        Some(v) if v.is_string() || v.is_null() => Ok(()),
+        _ => Err(breaking_change(format!(
+            "`{context}.{key}` must be a string or null"
+        ))),
+    }
 }
 
 fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, String> {
@@ -98,19 +129,18 @@ fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, S
     let obj = check_exact_keys(&ctx, value, &["data", "ok", "schema_version"])?;
     let schema_version = require_u64(&ctx, obj, "schema_version")?;
     if schema_version != 1 {
-        return Err(format!(
-            "contract break: expected `{ctx}.schema_version == 1`, got {schema_version} — \
-             document in docs/architecture.md (AGENTS.md invariant 4)"
-        ));
+        return Err(breaking_change(format!(
+            "expected `{ctx}.schema_version == 1`, got {schema_version}"
+        )));
     }
     let ok = require_bool(&ctx, obj, "ok")?;
     if !ok {
-        return Err(format!(
-            "contract break: expected `{ctx}.ok == true`, got false"
-        ));
+        return Err(breaking_change(format!(
+            "expected `{ctx}.ok == true`, got false"
+        )));
     }
     obj.get("data")
-        .ok_or_else(|| format!("contract break: missing `{ctx}.data`"))
+        .ok_or_else(|| breaking_change(format!("missing `{ctx}.data`")))
 }
 
 fn check_err_envelope(command: &str, value: &Value) -> Result<(), String> {
@@ -118,20 +148,19 @@ fn check_err_envelope(command: &str, value: &Value) -> Result<(), String> {
     let obj = check_exact_keys(&ctx, value, &["error", "ok", "schema_version"])?;
     let schema_version = require_u64(&ctx, obj, "schema_version")?;
     if schema_version != 1 {
-        return Err(format!(
-            "contract break: expected `{ctx}.schema_version == 1`, got {schema_version} — \
-             document in docs/architecture.md (AGENTS.md invariant 4)"
-        ));
+        return Err(breaking_change(format!(
+            "expected `{ctx}.schema_version == 1`, got {schema_version}"
+        )));
     }
     let ok = require_bool(&ctx, obj, "ok")?;
     if ok {
-        return Err(format!(
-            "contract break: expected `{ctx}.ok == false`, got true"
-        ));
+        return Err(breaking_change(format!(
+            "expected `{ctx}.ok == false`, got true"
+        )));
     }
     let err_msg = require_str(&ctx, obj, "error")?;
     if err_msg.trim().is_empty() {
-        return Err(format!("contract break: `{ctx}.error` must not be empty"));
+        return Err(breaking_change(format!("`{ctx}.error` must not be empty")));
     }
     Ok(())
 }
@@ -145,21 +174,21 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
     require_str(context, obj, "body")?;
     let path = require_str(context, obj, "path")?;
     if path.contains('\\') || !path.contains('/') {
-        return Err(format!(
-            "contract break: `{context}.path` (`{path}`) must use `/` separators — bump schema_version or document in docs/architecture.md"
-        ));
+        return Err(breaking_change(format!(
+            "`{context}.path` (`{path}`) must use `/` separators"
+        )));
     }
     let state = require_str(context, obj, "state")?;
     if !matches!(state, "ready" | "blocked" | "delivered") {
-        return Err(format!(
-            "contract break: `{context}.state` has unexpected value `{state}`"
-        ));
+        return Err(breaking_change(format!(
+            "`{context}.state` has unexpected value `{state}`"
+        )));
     }
     require_str_array(context, obj, "unmet_dependencies")?;
 
     let meta_ctx = format!("{context}.meta");
     let Some(meta_val) = obj.get("meta") else {
-        return Err(format!("contract break: missing `{meta_ctx}`"));
+        return Err(breaking_change(format!("missing `{meta_ctx}`")));
     };
     let meta = check_exact_keys(
         &meta_ctx,
@@ -207,13 +236,13 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
     require_str("config.data", obj, "metrics_file")?;
 
     let Some(gate_val) = obj.get("gate") else {
-        return Err("contract break: missing `config.data.gate`".to_string());
+        return Err(breaking_change("missing `config.data.gate`"));
     };
     let gate = check_exact_keys("config.data.gate", gate_val, &["command"])?;
     require_str("config.data.gate", gate, "command")?;
 
     let Some(review_val) = obj.get("review") else {
-        return Err("contract break: missing `config.data.review`".to_string());
+        return Err(breaking_change("missing `config.data.review`"));
     };
     let review = check_exact_keys(
         "config.data.review",
@@ -229,9 +258,7 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
 fn check_ready_contract(envelope: &Value) -> Result<(), String> {
     let data = check_ok_envelope("ready", envelope)?;
     let obj = check_exact_keys("ready.data", data, &["items"])?;
-    let Some(items) = obj.get("items").and_then(Value::as_array) else {
-        return Err("contract break: `ready.data.items` must be an array".to_string());
-    };
+    let items = require_array("ready.data", obj, "items")?;
     for (idx, item) in items.iter().enumerate() {
         check_work_item_contract(&format!("ready.data.items[{idx}]"), item)?;
     }
@@ -241,24 +268,22 @@ fn check_ready_contract(envelope: &Value) -> Result<(), String> {
 fn check_board_contract(envelope: &Value) -> Result<(), String> {
     let data = check_ok_envelope("board", envelope)?;
     let obj = check_exact_keys("board.data", data, &["cycles", "delivered", "items"])?;
-    let Some(items) = obj.get("items").and_then(Value::as_array) else {
-        return Err("contract break: `board.data.items` must be an array".to_string());
-    };
+    let items = require_array("board.data", obj, "items")?;
     for (idx, item) in items.iter().enumerate() {
         check_work_item_contract(&format!("board.data.items[{idx}]"), item)?;
     }
     require_str_array("board.data", obj, "delivered")?;
-    let Some(cycles) = obj.get("cycles").and_then(Value::as_array) else {
-        return Err("contract break: `board.data.cycles` must be an array".to_string());
-    };
+    let cycles = require_array("board.data", obj, "cycles")?;
     for cycle in cycles {
         let Some(nodes) = cycle.as_array() else {
-            return Err("contract break: `board.data.cycles[]` entries must be arrays".to_string());
+            return Err(breaking_change(
+                "`board.data.cycles[]` entries must be arrays",
+            ));
         };
         if nodes.iter().any(|n| !n.is_string()) {
-            return Err(
-                "contract break: `board.data.cycles[][]` entries must be strings".to_string(),
-            );
+            return Err(breaking_change(
+                "`board.data.cycles[][]` entries must be strings",
+            ));
         }
     }
     Ok(())
@@ -267,6 +292,140 @@ fn check_board_contract(envelope: &Value) -> Result<(), String> {
 fn check_show_contract(envelope: &Value) -> Result<(), String> {
     let data = check_ok_envelope("show", envelope)?;
     check_work_item_contract("show.data", data)
+}
+
+fn check_init_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("init", envelope)?;
+    let obj = check_exact_keys("init.data", data, &["config_path", "work_items_path"])?;
+    require_str("init.data", obj, "config_path")?;
+    require_str("init.data", obj, "work_items_path")?;
+    Ok(())
+}
+
+fn check_check_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("check", envelope)?;
+    let obj = check_exact_keys(
+        "check.data",
+        data,
+        &["errors", "findings", "ok", "warnings"],
+    )?;
+    require_bool("check.data", obj, "ok")?;
+    require_u64("check.data", obj, "errors")?;
+    require_u64("check.data", obj, "warnings")?;
+    let findings = require_array("check.data", obj, "findings")?;
+    for (idx, finding) in findings.iter().enumerate() {
+        let ctx = format!("check.data.findings[{idx}]");
+        let f = check_exact_keys(
+            &ctx,
+            finding,
+            &["code", "fix_hint", "message", "severity", "subject"],
+        )?;
+        require_str(&ctx, f, "code")?;
+        let severity = require_str(&ctx, f, "severity")?;
+        if !matches!(severity, "error" | "warn") {
+            return Err(breaking_change(format!(
+                "`{ctx}.severity` has unexpected value `{severity}`"
+            )));
+        }
+        require_str(&ctx, f, "subject")?;
+        require_str(&ctx, f, "message")?;
+        require_nullable_str(&ctx, f, "fix_hint")?;
+    }
+    Ok(())
+}
+
+fn check_review_contract(
+    command: &str,
+    envelope: &Value,
+    expect_receipt: bool,
+) -> Result<(), String> {
+    let data = check_ok_envelope(command, envelope)?;
+    let data_ctx = format!("{command}.data");
+    let obj = check_exact_keys(
+        &data_ctx,
+        data,
+        &[
+            "base",
+            "changed_paths",
+            "fingerprint",
+            "matched_paths",
+            "merge_base",
+            "receipt",
+            "status",
+            "work_item",
+        ],
+    )?;
+    require_str(&data_ctx, obj, "work_item")?;
+    require_str(&data_ctx, obj, "base")?;
+    require_str(&data_ctx, obj, "merge_base")?;
+    require_str(&data_ctx, obj, "fingerprint")?;
+    require_str_array(&data_ctx, obj, "changed_paths")?;
+    require_str_array(&data_ctx, obj, "matched_paths")?;
+    let status = require_str(&data_ctx, obj, "status")?;
+    if !matches!(
+        status,
+        "not_required"
+            | "required"
+            | "stale"
+            | "same_family_violation"
+            | "unknown_family"
+            | "blocked"
+            | "approved"
+    ) {
+        return Err(breaking_change(format!(
+            "`{data_ctx}.status` has unexpected value `{status}`"
+        )));
+    }
+    match obj.get("receipt") {
+        Some(Value::Null) if !expect_receipt => {}
+        Some(receipt_val) if !receipt_val.is_null() => {
+            let receipt_ctx = format!("{data_ctx}.receipt");
+            let receipt = check_exact_keys(
+                &receipt_ctx,
+                receipt_val,
+                &[
+                    "base",
+                    "fingerprint",
+                    "impl_family",
+                    "impl_model",
+                    "recorded_at_unix",
+                    "reviewer_family",
+                    "reviewer_model",
+                    "rounds",
+                    "summary",
+                    "verdict",
+                    "work_item",
+                ],
+            )?;
+            require_str(&receipt_ctx, receipt, "work_item")?;
+            require_str(&receipt_ctx, receipt, "impl_model")?;
+            require_str(&receipt_ctx, receipt, "reviewer_model")?;
+            require_str(&receipt_ctx, receipt, "impl_family")?;
+            require_str(&receipt_ctx, receipt, "reviewer_family")?;
+            let verdict = require_str(&receipt_ctx, receipt, "verdict")?;
+            if !matches!(verdict, "accept" | "fix_before_merge" | "block") {
+                return Err(breaking_change(format!(
+                    "`{receipt_ctx}.verdict` has unexpected value `{verdict}`"
+                )));
+            }
+            require_u64(&receipt_ctx, receipt, "rounds")?;
+            require_str(&receipt_ctx, receipt, "summary")?;
+            require_str(&receipt_ctx, receipt, "base")?;
+            require_str(&receipt_ctx, receipt, "fingerprint")?;
+            require_u64(&receipt_ctx, receipt, "recorded_at_unix")?;
+        }
+        _ => {
+            return Err(breaking_change(format!(
+                "`{data_ctx}.receipt` must be {}",
+                if expect_receipt {
+                    "an object"
+                } else {
+                    "an object or null"
+                }
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_gate_contract(envelope: &Value) -> Result<(), String> {
@@ -292,9 +451,9 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     match obj.get("exit_code") {
         Some(v) if v.is_i64() || v.is_null() => {}
         _ => {
-            return Err(
-                "contract break: `gate.data.exit_code` must be an integer or null".to_string(),
-            );
+            return Err(breaking_change(
+                "`gate.data.exit_code` must be an integer or null",
+            ));
         }
     }
     require_u64("gate.data", obj, "duration_ms")?;
@@ -331,62 +490,39 @@ fn check_finish_contract(envelope: &Value, success: bool) -> Result<(), String> 
     require_str("finish.data", obj, "message")?;
     require_bool("finish.data", obj, "dry_run")?;
     if require_bool("finish.data", obj, "success")? != success {
-        return Err(format!(
-            "contract break: expected `finish.data.success == {success}`"
-        ));
+        return Err(breaking_change(format!(
+            "expected `finish.data.success == {success}`"
+        )));
     }
-    let Some(steps) = obj.get("steps").and_then(Value::as_array) else {
-        return Err("contract break: `finish.data.steps` must be an array".to_string());
-    };
+    let steps = require_array("finish.data", obj, "steps")?;
     let names: Vec<&str> = steps
         .iter()
         .filter_map(|step| step.get("step").and_then(Value::as_str))
         .collect();
     if names != ["pre_flight", "gate", "review_check", "commit", "integrate"] {
-        return Err(format!(
-            "contract break: `finish.data.steps` must hold the five steps in order, got {names:?}"
-        ));
+        return Err(breaking_change(format!(
+            "`finish.data.steps` must hold the five steps in order, got {names:?}"
+        )));
     }
     for (idx, step) in steps.iter().enumerate() {
         let ctx = format!("finish.data.steps[{idx}]");
         let step = check_exact_keys(&ctx, step, &["detail", "status", "step"])?;
         require_str(&ctx, step, "status")?;
-        match step.get("detail") {
-            Some(v) if v.is_string() || v.is_null() => {}
-            _ => {
-                return Err(format!(
-                    "contract break: `{ctx}.detail` must be a string or null"
-                ));
-            }
-        }
+        require_nullable_str(&ctx, step, "detail")?;
     }
     // The failure object: `failed_step`, `reason` and `recovery_hint` are all null on success
     // and all strings on a failure.
     for key in ["failed_step", "reason", "recovery_hint"] {
         let value = obj.get(key).unwrap_or(&Value::Null);
         if success != value.is_null() || (!success && !value.is_string()) {
-            return Err(format!(
-                "contract break: `finish.data.{key}` must be {} when success is {success}",
+            return Err(breaking_change(format!(
+                "`finish.data.{key}` must be {} when success is {success}",
                 if success { "null" } else { "a string" }
-            ));
+            )));
         }
     }
-    match obj.get("review_status") {
-        Some(v) if v.is_string() || v.is_null() => {}
-        _ => {
-            return Err(
-                "contract break: `finish.data.review_status` must be a string or null".to_string(),
-            );
-        }
-    }
-    match obj.get("commit") {
-        Some(v) if v.is_string() || v.is_null() => {}
-        _ => {
-            return Err(
-                "contract break: `finish.data.commit` must be a string or null".to_string(),
-            );
-        }
-    }
+    require_nullable_str("finish.data", obj, "review_status")?;
+    require_nullable_str("finish.data", obj, "commit")?;
     if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
         check_gate_report("finish.data.gate", gate)?;
     }
@@ -401,10 +537,9 @@ fn check_finish_contract(envelope: &Value, success: bool) -> Result<(), String> 
             check_exact_keys("finish.data.integration", integration, keys)?;
         }
         _ => {
-            return Err(
-                "contract break: `finish.data.integration` is an object only on success"
-                    .to_string(),
-            );
+            return Err(breaking_change(
+                "`finish.data.integration` is an object only on success",
+            ));
         }
     }
     Ok(())
@@ -514,6 +649,7 @@ required_on = ["crates/core/**"]
     // The gate invocation is Unix-only (`exit 0` is run through `sh -c`); everything else is portable.
     let mut invocations: Vec<(&str, Vec<&str>)> = vec![
         ("config", vec!["--json", "config"]),
+        ("check", vec!["--json", "check"]),
         ("ready", vec!["--json", "ready"]),
         ("board", vec!["--json", "board"]),
         ("show", vec!["--json", "show", "B"]),
@@ -540,6 +676,7 @@ required_on = ["crates/core/**"]
         None => panic!("no output recorded for {name}"),
     };
     let config_out = take("config");
+    let check_out = take("check");
     let ready_out = take("ready");
     let board_out = take("board");
     let show_out = take("show");
@@ -550,6 +687,18 @@ required_on = ["crates/core/**"]
     if let Err(msg) = check_config_contract(&config_json) {
         panic!("{msg}");
     }
+
+    assert_eq!(check_out.status.code(), Some(1), "check on unborn repo");
+    let check_json = parse_json(&check_out, &["--json", "check"]);
+    if let Err(msg) = check_check_contract(&check_json) {
+        panic!("{msg}");
+    }
+    assert!(
+        check_json["data"]["findings"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty()),
+        "expected check findings on unborn repo: {check_json}"
+    );
 
     assert!(ready_out.status.success(), "ready failed");
     let ready_json = parse_json(&ready_out, &["--json", "ready"]);
@@ -599,6 +748,62 @@ required_on = ["crates/core/**"]
 }
 
 #[test]
+fn guard_3_init_and_review_wire_contracts_schema_v1() {
+    let init_dir = TempDir::new("contract-init");
+    let init_args = ["--json", "init"];
+
+    let repo = TempRepo::new();
+    repo.write_config("[review]\ncross_family = true\nrequired_on = [\"crates/core/**\"]\n");
+    repo.write_item("A", "rank = 1\n", "Body A\n");
+    repo.commit_empty("chore: seed");
+    repo.write("crates/core/a.rs", "fn b() {}\n");
+
+    let rec_args = [
+        "--json",
+        "review",
+        "record",
+        "A",
+        "--impl",
+        "claude-opus",
+        "--reviewer",
+        "gpt-5",
+        "--verdict",
+        "accept",
+    ];
+    let (init_out, rec_out) = std::thread::scope(|scope| {
+        let init = scope.spawn(|| kalibr(&init_dir, &init_args));
+        let rec = scope.spawn(|| kalibr(&repo, &rec_args));
+        let Ok(init) = init.join() else {
+            panic!("init worker panicked");
+        };
+        let Ok(rec) = rec.join() else {
+            panic!("review record worker panicked");
+        };
+        (init, rec)
+    });
+
+    assert!(init_out.status.success(), "init failed");
+    let init_json = parse_json(&init_out, &init_args);
+    if let Err(msg) = check_init_contract(&init_json) {
+        panic!("{msg}");
+    }
+
+    assert!(rec_out.status.success(), "review record failed");
+    let rec_json = parse_json(&rec_out, &rec_args);
+    if let Err(msg) = check_review_contract("review record", &rec_json, true) {
+        panic!("{msg}");
+    }
+
+    let st_args = ["--json", "review", "status", "A"];
+    let st_out = kalibr(&repo, &st_args);
+    assert!(st_out.status.success(), "review status failed");
+    let st_json = parse_json(&st_out, &st_args);
+    if let Err(msg) = check_review_contract("review status", &st_json, true) {
+        panic!("{msg}");
+    }
+}
+
+#[test]
 fn guard_3_negative_fixtures_catch_contract_breaks() {
     let valid_item = json!({
         "meta": {
@@ -629,7 +834,16 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     });
     let res = check_board_contract(&board_added);
     assert!(
-        matches!(&res, Err(msg) if msg.contains("added") && msg.contains("extra_field") && msg.contains("board.data") && msg.contains("schema_version")),
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra_field")
+                    && msg.contains("board.data")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
         "expected added key in board.data to fail, got {res:?}"
     );
 
@@ -644,7 +858,16 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     });
     let res = check_board_contract(&board_removed);
     assert!(
-        matches!(&res, Err(msg) if msg.contains("removed") && msg.contains("cycles") && msg.contains("board.data")),
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("cycles")
+                    && msg.contains("board.data")
+                    && msg.contains("bump schema_version")
+                    && !msg.contains("document in docs/architecture.md")
+        ),
         "expected removed key in board.data to fail, got {res:?}"
     );
 
@@ -738,5 +961,208 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     assert!(
         matches!(&res, Err(msg) if msg.contains("removed") && msg.contains("stderr_truncated") && msg.contains("gate.data")),
         "expected missing stderr_truncated in gate.data to fail, got {res:?}"
+    );
+
+    // Added key in `init.data` (must name docs/architecture.md + contracts.rs, not schema_version)
+    let init_added = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "config_path": ".delivery.toml",
+            "work_items_path": "docs/work-items",
+            "extra": true
+        }
+    });
+    let res = check_init_contract(&init_added);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra")
+                    && msg.contains("init.data")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
+        "expected added key in init.data to fail, got {res:?}"
+    );
+
+    // Removed key in `init.data` (must name breaking change + bump schema_version)
+    let init_removed = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "config_path": ".delivery.toml"
+        }
+    });
+    let res = check_init_contract(&init_removed);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("work_items_path")
+                    && msg.contains("bump schema_version")
+                    && !msg.contains("document in docs/architecture.md")
+        ),
+        "expected removed key in init.data to fail, got {res:?}"
+    );
+
+    // Retyped key in `check.data` (must name breaking change + bump schema_version)
+    let check_retyped = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "ok": true,
+            "errors": "0",
+            "warnings": 0,
+            "findings": []
+        }
+    });
+    let res = check_check_contract(&check_retyped);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("check.data.errors")
+                    && msg.contains("bump schema_version")
+                    && !msg.contains("document in docs/architecture.md")
+        ),
+        "expected retyped check.data.errors to fail, got {res:?}"
+    );
+
+    // Missing key in `check.data.findings[0]`
+    let check_finding_removed = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "ok": false,
+            "errors": 1,
+            "warnings": 0,
+            "findings": [{
+                "code": "gate_missing",
+                "severity": "error",
+                "subject": "[gate]",
+                "message": "missing"
+            }]
+        }
+    });
+    let res = check_check_contract(&check_finding_removed);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("fix_hint")
+                    && msg.contains("bump schema_version")
+        ),
+        "expected missing fix_hint in check finding to fail, got {res:?}"
+    );
+
+    // Added key in `review record.data.receipt`
+    let review_receipt_added = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "work_item": "A",
+            "base": "refs/heads/main",
+            "merge_base": "0000",
+            "fingerprint": "1111",
+            "changed_paths": [],
+            "matched_paths": [],
+            "status": "approved",
+            "receipt": {
+                "work_item": "A",
+                "impl_model": "claude-opus",
+                "reviewer_model": "gpt-5",
+                "impl_family": "anthropic",
+                "reviewer_family": "openai",
+                "verdict": "accept",
+                "rounds": 1,
+                "summary": "",
+                "base": "refs/heads/main",
+                "fingerprint": "1111",
+                "recorded_at_unix": 1760000000,
+                "extra": "nope"
+            }
+        }
+    });
+    let res = check_review_contract("review record", &review_receipt_added, true);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra")
+                    && msg.contains("review record.data.receipt")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
+        "expected added key in review receipt to fail, got {res:?}"
+    );
+
+    // Removed key in `review status.data.receipt`
+    let review_receipt_removed = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "work_item": "A",
+            "base": "refs/heads/main",
+            "merge_base": "0000",
+            "fingerprint": "1111",
+            "changed_paths": [],
+            "matched_paths": [],
+            "status": "approved",
+            "receipt": {
+                "work_item": "A",
+                "impl_model": "claude-opus",
+                "reviewer_model": "gpt-5",
+                "impl_family": "anthropic",
+                "reviewer_family": "openai",
+                "rounds": 1,
+                "summary": "",
+                "base": "refs/heads/main",
+                "fingerprint": "1111",
+                "recorded_at_unix": 1760000000
+            }
+        }
+    });
+    let res = check_review_contract("review status", &review_receipt_removed, true);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("verdict")
+                    && msg.contains("bump schema_version")
+                    && !msg.contains("document in docs/architecture.md")
+        ),
+        "expected removed verdict in review receipt to fail, got {res:?}"
+    );
+
+    // Custom type check: `ready.data.items` as an object instead of an array
+    let ready_items_object = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": { "items": {} }
+    });
+    let res = check_ready_contract(&ready_items_object);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("ready.data.items")
+                    && msg.contains("array")
+                    && msg.contains("bump schema_version")
+                    && !msg.contains("document in docs/architecture.md")
+        ),
+        "expected retyped ready.data.items to fail, got {res:?}"
     );
 }

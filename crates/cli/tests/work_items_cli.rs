@@ -6,16 +6,19 @@ use std::process::Output;
 use common::{TempDir, TempRepo, git_command, kalibr, kalibr_command, parse_json};
 use serde_json::Value;
 
-fn write_ranked_item(repo: &TempRepo, id: &str, rank: u32, deps: &str) {
-    let extra = format!("title = \"Title {id}\"\nrank = {rank}\ndepends_on = [{deps}]\n");
+fn write_ranked_item(repo: &TempRepo, id: &str, rank: u32, deps: &str, source: &str) {
+    let extra = format!(
+        "title = \"Title {id}\"\nrank = {rank}\ndepends_on = [{deps}]\nsource = [{source}]\n"
+    );
     repo.write_item(id, &extra, &format!("Body {id}\n"));
 }
 
 fn seeded() -> TempRepo {
     let repo = TempRepo::new();
     repo.write_config("");
-    write_ranked_item(&repo, "A", 1, "");
-    write_ranked_item(&repo, "B", 2, "\"A\"");
+    write_ranked_item(&repo, "A", 1, "", "");
+    write_ranked_item(&repo, "B", 2, "\"A\"", "\"docs/spec.md\", \"docs/adr.md\"");
+    write_ranked_item(&repo, "C", 3, "\"A\"", "");
     repo.commit_empty("chore: seed");
     repo
 }
@@ -52,9 +55,11 @@ fn board_json_contains_items_delivered_and_cycles() {
     let repo = seeded();
     let value = json(&repo, &["--json", "board"]);
     assert_eq!(value["ok"], true);
-    assert_eq!(value["data"]["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["data"]["items"].as_array().map(Vec::len), Some(3));
     assert_eq!(value["data"]["items"][1]["state"], "blocked");
     assert_eq!(value["data"]["items"][1]["unmet_dependencies"][0], "A");
+    assert_eq!(value["data"]["items"][2]["state"], "blocked");
+    assert_eq!(value["data"]["items"][2]["unmet_dependencies"][0], "A");
     assert_eq!(value["data"]["delivered"], serde_json::json!([]));
     assert_eq!(value["data"]["cycles"], serde_json::json!([]));
 }
@@ -88,41 +93,104 @@ fn show_json_returns_item_and_unknown_id_fails_with_error_envelope() {
 #[test]
 fn human_output_is_readable() {
     let repo = seeded();
-    let (ready_out, board_out, show_out) = std::thread::scope(|s| {
+    let (ready_out, board_out, show_a_out, show_b_out) = std::thread::scope(|s| {
         let r = s.spawn(|| kalibr(&repo, &["ready"]));
         let b = s.spawn(|| kalibr(&repo, &["board"]));
-        let sh = s.spawn(|| kalibr(&repo, &["show", "B"]));
+        let sha = s.spawn(|| kalibr(&repo, &["show", "A"]));
+        let shb = s.spawn(|| kalibr(&repo, &["show", "B"]));
         let Ok(r) = r.join() else {
             panic!("ready worker panicked");
         };
         let Ok(b) = b.join() else {
             panic!("board worker panicked");
         };
-        let Ok(sh) = sh.join() else {
-            panic!("show worker panicked");
+        let Ok(sha) = sha.join() else {
+            panic!("show A worker panicked");
         };
-        (r, b, sh)
+        let Ok(shb) = shb.join() else {
+            panic!("show B worker panicked");
+        };
+        (r, b, sha, shb)
     });
     let ready = String::from_utf8_lossy(&ready_out.stdout).into_owned();
     assert!(ready.contains("A [p0/1] ready Title A"), "{ready}");
     assert!(!ready.contains("Title B"), "{ready}");
+    assert!(!ready.contains("Title C"), "{ready}");
 
     let board = String::from_utf8_lossy(&board_out.stdout).into_owned();
-    assert!(board.contains("READY (1)"), "{board}");
-    assert!(board.contains("BLOCKED (1)"), "{board}");
-    assert!(board.contains("(waiting on: A)"), "{board}");
+    let ready_pos = board
+        .find("READY (1)")
+        .unwrap_or_else(|| panic!("missing READY (1) in:\n{board}"));
+    let item_a_pos = board
+        .find("  A [p0/1] ready Title A")
+        .unwrap_or_else(|| panic!("missing ready A in:\n{board}"));
+    let blocked_pos = board
+        .find("BLOCKED (2)")
+        .unwrap_or_else(|| panic!("missing BLOCKED (2) in:\n{board}"));
+    let item_b_pos = board
+        .find("  B [p0/2] blocked Title B (waiting on: A)")
+        .unwrap_or_else(|| panic!("missing blocked B in:\n{board}"));
+    let item_c_pos = board
+        .find("  C [p0/3] blocked Title C (waiting on: A)")
+        .unwrap_or_else(|| panic!("missing blocked C in:\n{board}"));
+    assert!(
+        ready_pos < item_a_pos
+            && item_a_pos < blocked_pos
+            && blocked_pos < item_b_pos
+            && item_b_pos < item_c_pos,
+        "{board}"
+    );
 
-    let show = String::from_utf8_lossy(&show_out.stdout).into_owned();
-    assert!(show.contains("depends_on: A"), "{show}");
-    assert!(show.contains("Body B"), "{show}");
+    let show_a = String::from_utf8_lossy(&show_a_out.stdout).into_owned();
+    assert!(show_a.contains("A [p0/1] ready Title A"), "{show_a}");
+    assert!(!show_a.contains("depends_on:"), "{show_a}");
+    assert!(!show_a.contains("source:"), "{show_a}");
+
+    let show_b = String::from_utf8_lossy(&show_b_out.stdout).into_owned();
+    assert!(show_b.contains("depends_on: A"), "{show_b}");
+    assert!(
+        show_b.contains("source: docs/spec.md, docs/adr.md"),
+        "{show_b}"
+    );
+    assert!(show_b.contains("Body B"), "{show_b}");
+}
+
+#[test]
+fn ready_empty_and_board_delivered_human_output() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.commit_empty("feat: deliver A\n\nWork-Item: A");
+    let (ready_out, board_out) = std::thread::scope(|s| {
+        let r = s.spawn(|| kalibr(&repo, &["ready"]));
+        let b = s.spawn(|| kalibr(&repo, &["board"]));
+        let Ok(r) = r.join() else {
+            panic!("ready worker panicked");
+        };
+        let Ok(b) = b.join() else {
+            panic!("board worker panicked");
+        };
+        (r, b)
+    });
+    assert_eq!(ready_out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&ready_out.stdout),
+        "no ready work items\n"
+    );
+
+    assert_eq!(board_out.status.code(), Some(0));
+    let board = String::from_utf8_lossy(&board_out.stdout);
+    assert!(board.contains("READY (0)"), "{board}");
+    assert!(board.contains("BLOCKED (0)"), "{board}");
+    assert!(board.contains("DELIVERED (1)"), "{board}");
+    assert!(board.lines().any(|line| line == "  A"), "{board}");
 }
 
 #[test]
 fn board_reports_cycles() {
     let repo = TempRepo::new();
     repo.write_config("");
-    write_ranked_item(&repo, "A", 1, "\"B\"");
-    write_ranked_item(&repo, "B", 2, "\"A\"");
+    write_ranked_item(&repo, "A", 1, "\"B\"", "");
+    write_ranked_item(&repo, "B", 2, "\"A\"", "");
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "board"]));
         let h = s.spawn(|| kalibr(&repo, &["board"]));
@@ -145,8 +213,8 @@ fn board_reports_cycles() {
 fn ambient_git_environment_does_not_redirect_the_repository() {
     let repo = TempRepo::new();
     repo.write_config("");
-    write_ranked_item(&repo, "A", 1, "");
-    write_ranked_item(&repo, "B", 2, "\"A\"");
+    write_ranked_item(&repo, "A", 1, "", "");
+    write_ranked_item(&repo, "B", 2, "\"A\"", "");
     repo.commit_all("feat: deliver A\n\nWork-Item: A");
     let decoy = TempRepo::new();
     let Some(decoy_git) = decoy.root().join(".git").to_str().map(str::to_string) else {

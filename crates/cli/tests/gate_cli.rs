@@ -144,6 +144,64 @@ command = "echo live-stdout; exit 4"
 
 #[cfg(unix)]
 #[test]
+fn human_mode_pass_streams_output_and_writes_summary_to_stderr() {
+    let dir = gate_dir(
+        "cli-gate-human-pass",
+        r#"
+[gate]
+command = "echo live-pass"
+"#,
+    );
+
+    let output = kalibr(&dir, &["gate"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout, "live-pass\n");
+    assert!(stderr.contains("gate passed in "), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn signal_kill_exits_one_with_null_exit_code_and_signal_summary() {
+    let dir = gate_dir(
+        "cli-gate-signal",
+        r#"
+[gate]
+command = "kill -KILL $$"
+"#,
+    );
+
+    let (json_out, human_out) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&dir, &["--json", "gate"]));
+        let h = s.spawn(|| kalibr(&dir, &["gate"]));
+        let Ok(j) = j.join() else {
+            panic!("json signal gate worker panicked");
+        };
+        let Ok(h) = h.join() else {
+            panic!("human signal gate worker panicked");
+        };
+        (j, h)
+    });
+
+    assert_eq!(json_out.status.code(), Some(1));
+    let parsed = parse_json(&json_out);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["data"]["passed"], false);
+    assert_eq!(
+        parsed["data"].get("exit_code"),
+        Some(&serde_json::Value::Null),
+        "{parsed}"
+    );
+
+    assert_eq!(human_out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&human_out.stderr);
+    assert!(stderr.contains("gate FAILED (signal) in "), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn gate_accepts_tilde_base_and_scrubs_inherited_git_env() {
     let dir = gate_dir(
         "cli-gate-tilde-env",

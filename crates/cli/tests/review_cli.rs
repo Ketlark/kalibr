@@ -58,7 +58,7 @@ fn status_json_reports_required_with_the_documented_shape() {
     );
     assert!(data["merge_base"].is_string());
     assert!(data["fingerprint"].is_string());
-    assert!(data["receipt"].is_null());
+    assert_eq!(data.get("receipt"), Some(&serde_json::Value::Null));
 }
 
 #[test]

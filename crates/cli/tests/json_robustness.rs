@@ -94,6 +94,25 @@ fn failed_stdout_write_exits_1_with_stderr_diagnostic() {
         stderr.contains("failed to write output"),
         "stderr: {stderr}"
     );
+
+    // Same failure during a `--json` clap usage error must also exit 1 with a stderr diagnostic.
+    let (reader, writer) = match std::io::pipe() {
+        Ok(ends) => ends,
+        Err(err) => panic!("create pipe: {err}"),
+    };
+    drop(reader);
+
+    let mut usage_cmd = kalibr_command(&dir);
+    usage_cmd
+        .args(["--json", "show"])
+        .stdout(Stdio::from(writer));
+    let usage_out = run_with_stdout_preset(usage_cmd);
+    assert_eq!(usage_out.status.code(), Some(1));
+    let usage_stderr = String::from_utf8_lossy(&usage_out.stderr);
+    assert!(
+        usage_stderr.contains("failed to write output"),
+        "stderr: {usage_stderr}"
+    );
 }
 
 #[cfg(unix)]

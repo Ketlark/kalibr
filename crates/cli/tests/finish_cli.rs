@@ -100,7 +100,7 @@ fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     assert_eq!(data["mode"], "merge");
     assert_eq!(data["dry_run"], false);
     for null_key in ["failed_step", "reason", "recovery_hint"] {
-        assert!(data[null_key].is_null(), "{null_key}");
+        assert_eq!(data.get(null_key), Some(&Value::Null), "{null_key}");
     }
     assert_eq!(data["review_status"], "not_required");
     assert_eq!(data["commit"], repo.git(&["rev-parse", "HEAD"]));
@@ -167,7 +167,8 @@ fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode(
             .as_str()
             .is_some_and(|h| !h.is_empty())
     );
-    assert!(data["commit"].is_null() && data["integration"].is_null());
+    assert_eq!(data.get("commit"), Some(&Value::Null));
+    assert_eq!(data.get("integration"), Some(&Value::Null));
 
     // Human mode: the step table is the result (stdout), the failure and hint are diagnostics.
     let human = kalibr(&repo, &["finish", "FEAT-1", "-m", MESSAGE]);
@@ -213,7 +214,8 @@ fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
             .collect::<Vec<_>>(),
         ["done", "planned", "done", "planned", "planned"]
     );
-    assert!(data["gate"].is_null() && data["commit"].is_null());
+    assert_eq!(data.get("gate"), Some(&Value::Null));
+    assert_eq!(data.get("commit"), Some(&Value::Null));
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 }
 
