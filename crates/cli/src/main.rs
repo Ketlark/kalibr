@@ -1,6 +1,7 @@
 mod check_cmd;
 mod gate_cmd;
 mod output;
+mod review_cmd;
 mod work_items_cmd;
 
 use std::path::PathBuf;
@@ -54,6 +55,11 @@ enum Command {
         /// Override base ref passed to `{{base}}`.
         #[arg(long)]
         base: Option<String>,
+    },
+    /// Record and inspect deterministic cross-family review receipts.
+    Review {
+        #[command(subcommand)]
+        action: review_cmd::ReviewAction,
     },
     /// Rebase, run the gate, close the work item with a Git trailer, and record delivery metrics.
     Finish {
@@ -150,6 +156,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             work_items_cmd::show(&cli.repo, cli.json, id).map(|()| ExitCode::SUCCESS)
         }
         Command::Gate { base } => gate_cmd::gate(&cli.repo, cli.json, base.as_deref()),
+        Command::Review { action } => review_cmd::review(&cli.repo, cli.json, action),
         Command::Finish { .. } => Err(not_implemented("finish", "CORE-ATOMIC-FINISH")),
         Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),
         Command::Mcp => Err(not_implemented("mcp", "CLI-MCP-SERVER")),

@@ -51,7 +51,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr board` | Full board: ready, blocked, delivered, dependency cycles | ✅ available |
 | `kalibr show <ID>` | One work item with metadata and body | ✅ available |
 | `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
-| `kalibr review record\|status` | Deterministic cross-family review state machine | 🗺️ `CORE-REVIEW-POLICY` |
+| `kalibr review record\|status` | Deterministic cross-family review state machine | ✅ available |
 | `kalibr finish <ID> -m <msg>` | Atomic close: rebase, gate, remove item, trailer commit, merge or PR | 🚧 `CORE-ATOMIC-FINISH` |
 | `kalibr check` | Read-only repository and backlog linter | ✅ available |
 | `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
@@ -183,6 +183,10 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   show <ID>               One open work item
   gate [--base <REF>]     Run the repository quality gate
   check                   Lint the repository contract, backlog and Git hygiene (read-only)
+  review record <ID> --impl <MODEL> --reviewer <MODEL> --verdict <V> [--rounds <N>] [--summary <S>] [--base <REF>]
+                          Record a review receipt bound to the current diff
+  review status <ID> [--base <REF>]
+                          Evaluate the review policy for the current diff
   finish <ID> -m <MSG>    (planned) Atomic close with Git trailer
   stats [--days <N>]      (planned) Delivery metrics
   mcp                     (planned) stdio MCP server
@@ -229,6 +233,7 @@ Example, `kalibr --json gate`:
 | `gate` | `GateReport` (above) |
 | `config` | the parsed `.delivery.toml` |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
+| `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 
@@ -254,10 +259,12 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 3. `kalibr show <ID> --json` → read `data.body` for the acceptance criteria.
 4. Work in an isolated Git worktree branched from `base_branch`. Never implement on the base branch directly.
 5. `kalibr gate --json` → iterate until `data.passed == true`. Read `data.stderr_tail` / `data.stdout_tail` on failure.
-6. If changed paths match `review.required_on`, get a review (from **another model family** when `review.cross_family` is `true`) and act on its verdict:
-   - `accept`: continue;
-   - `fix_before_merge`: fix, re-run the gate, and request review again;
-   - `block`: stop and escalate to a human.
+6. `kalibr review status <ID> --json` → if `data.status` is `not_required`, continue. Otherwise get a review of the diff (from **another model family** when `review.cross_family` is `true`), record it with `kalibr review record <ID> --impl <your model> --reviewer <reviewer model> --verdict <verdict> --json`, and act on `data.status`:
+   - `approved`: continue;
+   - `blocked` after `fix_before_merge`: fix, re-run the gate, and request review again;
+   - `blocked` after `block`: stop and escalate to a human;
+   - `stale`: the diff changed after the review; review again;
+   - `same_family_violation` or `unknown_family`: get the review from a recognised, different model family.
 7. Close with a commit that deletes `<work_items_dir>/<ID>.md` and carries the trailer `<data.trailer>: <ID>` (soon: `kalibr finish <ID> -m "<type>(<scope>): <subject>"`).
 
 **Parse rules.**
@@ -302,10 +309,9 @@ Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/ar
 
 The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
 
-1. **Guardrails**: executable architecture invariants (`CORE-ARCH-INVARIANTS`) and a deterministic cross-family review state machine (`CORE-REVIEW-POLICY`).
-2. **Closure**: atomic `finish` as an explicit state machine, in `merge` and `pr` modes (`CORE-ATOMIC-FINISH`).
-3. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
-4. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
+1. **Closure**: atomic `finish` as an explicit state machine, in `merge` and `pr` modes, enforcing the review policy (`CORE-ATOMIC-FINISH`).
+2. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
+3. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
 
 ## Contributing
 

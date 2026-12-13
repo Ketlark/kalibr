@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
@@ -172,4 +174,443 @@ pub fn delivered_ids(repo_root: &Path, trailer: &str) -> Result<BTreeSet<String>
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// Spawn `git -C <repo_root> <config> <args>` (`config` is a list of `-c key=value` arguments,
+/// kept out of error messages) with `env` applied *after* the environment scrub, optionally
+/// feeding `stdin`, and return raw stdout.
+fn run_git(
+    repo_root: &Path,
+    config: &[String],
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    use std::io::{ErrorKind, Write};
+    use std::process::Stdio;
+
+    let command = format!("git {}", args.join(" "));
+    let mut cmd = Command::new("git");
+    scrub_git_env(&mut cmd);
+    cmd.envs(env.iter().copied())
+        .arg("-C")
+        .arg(repo_root)
+        .args(config)
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|source| Error::Git {
+        command: command.clone(),
+        message: format!("failed to spawn git: {source}"),
+    })?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        // Git only answers after reading all input, so writing first cannot deadlock. A broken
+        // pipe means git exited early; its exit status below carries the real failure.
+        if let Err(source) = pipe.write_all(bytes)
+            && source.kind() != ErrorKind::BrokenPipe
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Git {
+                command,
+                message: format!("failed to write to git stdin: {source}"),
+            });
+        }
+    }
+    let output = child.wait_with_output().map_err(|source| Error::Git {
+        command: command.clone(),
+        message: format!("failed to wait for git: {source}"),
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        return Err(Error::Git {
+            command,
+            message: if message.is_empty() {
+                format!("exited with {}", output.status)
+            } else {
+                message.to_string()
+            },
+        });
+    }
+    Ok(output.stdout)
+}
+
+/// Absolute locations of the Git storage a repository's checkout uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitPaths {
+    /// Common Git directory, shared by the main checkout and every linked worktree.
+    pub common_dir: PathBuf,
+    /// This checkout's index file (it may not exist yet).
+    pub index: PathBuf,
+    /// Object database directory.
+    pub objects: PathBuf,
+}
+
+/// Resolve [`GitPaths`] with a single `git rev-parse` (it does not read the index); relative
+/// answers are taken against `repo_root`.
+pub fn git_paths(repo_root: &Path) -> Result<GitPaths> {
+    let out = git_output(
+        repo_root,
+        &[
+            "rev-parse",
+            "--git-common-dir",
+            "--git-path",
+            "index",
+            "--git-path",
+            "objects",
+        ],
+    )?;
+    let absolute = |line: &str| {
+        let path = PathBuf::from(line);
+        if path.is_absolute() {
+            path
+        } else {
+            repo_root.join(path)
+        }
+    };
+    let mut lines = out.lines();
+    let mut next = || {
+        lines.next().map(absolute).ok_or_else(|| Error::Git {
+            command: "git rev-parse --git-common-dir --git-path index --git-path objects"
+                .to_string(),
+            message: "unexpected output".to_string(),
+        })
+    };
+    Ok(GitPaths {
+        common_dir: next()?,
+        index: next()?,
+        objects: next()?,
+    })
+}
+
+static NEXT_SNAPSHOT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A private directory under the OS temp dir, removed (recursively) on drop. The guard exists
+/// only once this process created the directory, so it never deletes something it does not own.
+struct PrivateDir {
+    path: PathBuf,
+}
+
+impl PrivateDir {
+    fn create() -> Result<Self> {
+        loop {
+            let seq = NEXT_SNAPSHOT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("kalibr-review-snap-{}-{seq}", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(Error::WriteFile { path, source }),
+            }
+        }
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn unsupported(reason: impl Into<String>) -> Error {
+    Error::UnsupportedRepoState {
+        reason: reason.into(),
+    }
+}
+
+/// Last value of the boolean config `key` (lowercased `section.name`) in `git config --list
+/// --null` output, `false` when unset.
+fn config_flag(list: &[u8], key: &str) -> bool {
+    let mut value = false;
+    for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let (name, raw) = match entry.iter().position(|b| *b == b'\n') {
+            Some(i) => (&entry[..i], Some(&entry[i + 1..])),
+            None => (entry, None),
+        };
+        if name == key.as_bytes() {
+            value = match raw {
+                // A key without `=` is boolean true.
+                None => true,
+                Some(raw) => {
+                    let raw = String::from_utf8_lossy(raw).trim().to_ascii_lowercase();
+                    match raw.as_str() {
+                        "true" | "yes" | "on" => true,
+                        "false" | "no" | "off" | "" => false,
+                        number => number.parse::<i64>().is_ok_and(|n| n != 0),
+                    }
+                }
+            };
+        }
+    }
+    value
+}
+
+/// Fails with [`Error::UnsupportedRepoState`] when the OS temp directory lies inside the
+/// working tree rooted at `repo_root`: the private snapshot directory would then be part of
+/// the tree being snapshotted. Pure filesystem check, no Git process is spawned.
+pub fn ensure_temp_dir_outside_worktree(repo_root: &Path) -> Result<()> {
+    let temp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    if temp.starts_with(&root) {
+        return Err(unsupported(format!(
+            "the temporary directory `{}` is inside the working tree `{}`; set TMPDIR (TEMP/TMP on Windows) to a directory outside the repository",
+            temp.display(),
+            root.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Fails with [`Error::UnsupportedRepoState`] for sparse checkout or `core.splitIndex`,
+/// read from the repository configuration (which must not be overridden here).
+fn ensure_config_supported(repo_root: &Path) -> Result<()> {
+    let config = git_output_bytes(repo_root, &["config", "--list", "--null"])?;
+    if config_flag(&config, "core.splitindex") {
+        return Err(unsupported(
+            "`core.splitIndex` is enabled; set it to false (and `git update-index --no-split-index`)",
+        ));
+    }
+    if config_flag(&config, "core.sparsecheckout") {
+        return Err(unsupported(
+            "sparse checkout is active (`core.sparseCheckout=true`); review needs a full checkout (`git sparse-checkout disable`)",
+        ));
+    }
+    Ok(())
+}
+
+/// `-c` arguments that keep a Git process that reads the index from running a configured
+/// fsmonitor hook or hook scripts, or from writing the untracked cache.
+fn inert_config(hooks_dir: &Path) -> Vec<String> {
+    vec![
+        "-c".to_string(),
+        format!("core.hooksPath={}", hooks_dir.display()),
+        "-c".to_string(),
+        "core.fsmonitor=false".to_string(),
+        "-c".to_string(),
+        "core.untrackedCache=false".to_string(),
+    ]
+}
+
+/// `git -C <repo_root> <args>` returning raw stdout, without any extra configuration.
+fn git_output_bytes(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    run_git(repo_root, &[], args, &[], None)
+}
+
+/// Tree of the *effective working tree*, built without touching the repository: the real
+/// index is copied into a private temporary directory, `git add -A -- .` runs against the copy,
+/// and every object it writes lands in a private object directory (the real object database
+/// is only an alternate, i.e. read-only). Seeding from the real index keeps staged-only state
+/// (force-added ignored files, staged modes under `core.fileMode=false`, staged gitlinks), so
+/// the result is the same whether a change is untracked, staged or committed.
+///
+/// On the copy, `assume-unchanged` and fsmonitor-valid bits are cleared for every entry and
+/// `skip-worktree` for entries whose file exists, so the working tree is read as it is.
+/// Every command runs with `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` set after the environment scrub, and with
+/// `core.hooksPath` pointing at an empty directory and `core.fsmonitor`,
+/// `core.untrackedCache` and `core.splitIndex` disabled, so no hook runs and no cache, daemon
+/// or shared-index file is touched. Configured clean filters may still run while files are
+/// normalized. The private directory is removed on drop.
+pub struct WorkTreeSnapshot {
+    repo_root: PathBuf,
+    index: PathBuf,
+    objects: PathBuf,
+    alternates: String,
+    config: Vec<String>,
+    tree: String,
+    // Declared last: removed after nothing else needs it.
+    _dir: PrivateDir,
+}
+
+impl WorkTreeSnapshot {
+    /// Fails with [`Error::UnsupportedRepoState`] for split-index, sparse-checkout and
+    /// temp-dir-inside-worktree setups, and with [`Error::UnmergedIndex`] while the index has
+    /// unresolved conflicts (`git add -A` would silently stage the conflicted files).
+    pub fn capture(repo_root: &Path, paths: &GitPaths) -> Result<Self> {
+        ensure_temp_dir_outside_worktree(repo_root)?;
+        ensure_config_supported(repo_root)?;
+        let dir = PrivateDir::create()?;
+        let index = dir.path.join("index");
+        let objects = dir.path.join("objects");
+        let hooks = dir.path.join("hooks");
+        for sub in [&objects, &hooks] {
+            fs::create_dir(sub).map_err(|source| Error::WriteFile {
+                path: sub.clone(),
+                source,
+            })?;
+        }
+        // A split index is detected on the real index; `core.splitIndex` is deliberately not
+        // overridden here. Nothing configured may run while Git reads it.
+        let shared = run_git(
+            repo_root,
+            &inert_config(&hooks),
+            &["rev-parse", "--shared-index-path"],
+            &[],
+            None,
+        )?;
+        if !String::from_utf8_lossy(&shared).trim().is_empty() {
+            return Err(unsupported(
+                "the repository uses a split index (`sharedindex.*`); run `git update-index --no-split-index` and set `core.splitIndex=false`",
+            ));
+        }
+        match fs::copy(&paths.index, &index) {
+            Ok(_) => {}
+            // No index yet (fresh repository): start empty.
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(Error::ReadFile {
+                    path: paths.index.clone(),
+                    source,
+                });
+            }
+        }
+        let mut config = inert_config(&hooks);
+        config.extend(["-c".to_string(), "core.splitIndex=false".to_string()]);
+        let mut snapshot = Self {
+            repo_root: repo_root.to_path_buf(),
+            index,
+            objects,
+            alternates: alternate_entry(&paths.objects),
+            config,
+            tree: String::new(),
+            _dir: dir,
+        };
+        snapshot.normalize_index()?;
+        snapshot.run(&["add", "-A", "--", "."], None)?;
+        let tree = snapshot.run(&["write-tree"], None)?;
+        snapshot.tree = String::from_utf8_lossy(&tree).trim().to_string();
+        Ok(snapshot)
+    }
+
+    /// Reject conflicts and sparse-directory entries, then clear the flags that would make
+    /// `git add -A` skip files that differ from the index.
+    fn normalize_index(&self) -> Result<()> {
+        let listing = self.run(&["ls-files", "-v", "-f", "--sparse", "-z"], None)?;
+        let mut conflicted = std::collections::BTreeSet::new();
+        let mut sparse_dirs = Vec::new();
+        // NUL-separated list of paths for `update-index --stdin -z`.
+        let (mut clear_valid, mut clear_skip) = (Vec::new(), Vec::new());
+        for entry in listing.split(|b| *b == 0).filter(|e| e.len() > 2) {
+            let (tag, path) = (entry[0], &entry[2..]);
+            if path.ends_with(b"/") {
+                sparse_dirs.push(String::from_utf8_lossy(path).into_owned());
+            }
+            if tag == b'M' {
+                conflicted.insert(String::from_utf8_lossy(path).into_owned());
+            }
+            if tag.is_ascii_lowercase() {
+                // assume-unchanged or fsmonitor-valid (lowercase variants of every tag).
+                clear_valid.extend_from_slice(path);
+                clear_valid.push(0);
+            }
+            if matches!(tag, b'S' | b's') && self.worktree_has(path) {
+                clear_skip.extend_from_slice(path);
+                clear_skip.push(0);
+            }
+        }
+        if !sparse_dirs.is_empty() {
+            return Err(unsupported(format!(
+                "the index has sparse-directory entries ({}); review needs a full checkout (`git sparse-checkout disable`)",
+                sparse_dirs.join(", ")
+            )));
+        }
+        if !conflicted.is_empty() {
+            return Err(Error::UnmergedIndex {
+                paths: conflicted.into_iter().collect(),
+            });
+        }
+        if !clear_valid.is_empty() {
+            self.run(
+                &[
+                    "update-index",
+                    "--no-assume-unchanged",
+                    "--no-fsmonitor-valid",
+                    "-z",
+                    "--stdin",
+                ],
+                Some(&clear_valid),
+            )?;
+        }
+        if !clear_skip.is_empty() {
+            self.run(
+                &["update-index", "--no-skip-worktree", "-z", "--stdin"],
+                Some(&clear_skip),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `true` when `path` (raw bytes from Git, `/`-separated) exists in the working tree.
+    fn worktree_has(&self, path: &[u8]) -> bool {
+        let path = String::from_utf8_lossy(path).into_owned();
+        fs::symlink_metadata(self.repo_root.join(path)).is_ok()
+    }
+
+    fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+        run_git(
+            &self.repo_root,
+            &self.config,
+            args,
+            &[
+                ("GIT_INDEX_FILE", self.index.as_os_str()),
+                ("GIT_OBJECT_DIRECTORY", self.objects.as_os_str()),
+                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.alternates.as_ref()),
+            ],
+            stdin,
+        )
+    }
+
+    /// Object id of the snapshot tree.
+    pub fn tree_id(&self) -> &str {
+        &self.tree
+    }
+
+    /// Raw `git diff-tree -r -z --raw --no-renames --no-abbrev <commit> <tree>` output: for
+    /// each changed path, `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
+    pub fn diff_tree_raw(&self, commit: &str) -> Result<Vec<u8>> {
+        self.run(
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--raw",
+                "--no-renames",
+                "--no-abbrev",
+                commit,
+                &self.tree,
+            ],
+            None,
+        )
+    }
+
+    /// Blob id of `bytes` (`git hash-object --stdin`; nothing is written).
+    pub fn hash_object(&self, bytes: &[u8]) -> Result<String> {
+        let out = self.run(&["hash-object", "--stdin"], Some(bytes))?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+}
+
+/// One `GIT_ALTERNATE_OBJECT_DIRECTORIES` entry: C-style quoted when the path would otherwise
+/// be split or misread.
+fn alternate_entry(objects: &Path) -> String {
+    let raw = objects.to_string_lossy().into_owned();
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    if raw.contains(separator) || raw.contains(['"', '\n']) || raw.starts_with('"') {
+        let escaped = raw
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
+        format!("\"{escaped}\"")
+    } else {
+        raw
+    }
 }

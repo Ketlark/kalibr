@@ -66,6 +66,23 @@ pub enum Error {
 
     #[error("gate I/O error: {message}")]
     GateIo { message: String },
+
+    #[error(
+        "invalid review base ref `{base}`: must be non-empty, not start with `-` or `~`, and contain only `[A-Za-z0-9._/@~-]`"
+    )]
+    InvalidReviewBase { base: String },
+
+    #[error("invalid review input: {message}")]
+    InvalidReviewInput { message: String },
+
+    #[error("invalid review receipt {path}: {message}")]
+    InvalidReviewReceipt { path: PathBuf, message: String },
+
+    #[error("unresolved merge conflicts in the index ({}); resolve them first", .paths.join(", "))]
+    UnmergedIndex { paths: Vec<String> },
+
+    #[error("repository state not supported by review: {reason}")]
+    UnsupportedRepoState { reason: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

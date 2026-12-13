@@ -68,6 +68,52 @@ required_on = ["crates/core/**"]
 }
 ```
 
+### Review policy
+
+`kalibr review record <ID> --impl <model> --reviewer <model> --verdict accept|fix_before_merge|block [--rounds N] [--summary "..."] [--base <ref>]` stores a receipt; `kalibr review status <ID> [--base <ref>]` evaluates it. Both print the same `Envelope<ReviewReport>` in `--json` mode and exit `0` whenever the report is computed: the status is data, enforced later by `finish` (`ReviewStatus::is_satisfied()` is true for `not_required` and `approved`). `<ID>` must be an open work item. The base defaults to `base_branch` and obeys the gate's ref rules (non-empty, no leading `-` or `~`, `[A-Za-z0-9._/@~-]`); the diff anchor is `git merge-base <base> HEAD`.
+
+- **Storage**: `<git-common-dir>/kalibr/reviews/<ID>.json` (`git rev-parse --git-common-dir`), written atomically (temp file + rename). Inside Git metadata it never appears in `git status`, and the main checkout and every linked worktree share it. The file carries `schema_version: 1`.
+- **Effective working tree**: the snapshot is **read-only for the repository**. The real index file is *copied* into a private directory created exclusively under the OS temp dir (removed on drop, including on error), `git add -A -- .` runs against the copy, and `git write-tree` yields a tree. Seeding from the real index, not `HEAD`, keeps staged-only state (a force-added ignored file, a staged mode under `core.fileMode=false`, a staged gitlink advance) so the result is the same untracked, staged or committed. Every snapshot command (`ls-files -u`, `add`, `write-tree`, `diff-tree`, `hash-object`) runs with `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` (a private `objects/` in that directory) and `GIT_ALTERNATE_OBJECT_DIRECTORIES` (the real object database, read-only) set after the environment scrub, so nothing is written to `.git/objects`, the real index or the working tree, and a read-only `.git/objects` is fine. Only `record` writes, and only `<git-common-dir>/kalibr/reviews/<ID>.json`. While the index has unresolved conflicts (`git ls-files -u`), the snapshot fails with a structured `UnmergedIndex` error instead of staging conflict markers. Cost is O(changed + untracked files): unchanged tracked files are matched by the copied index's stat data and are not re-read, while every untracked non-ignored file is read and hashed on each call. A large untracked tree that is not ignored (build output, `node_modules`) therefore slows every `status` and `record` and needs scratch space in the temp dir about the size of its content; ignore such directories.
+- **Index normalization**: on the private copy only, `assume-unchanged` and fsmonitor-valid bits are cleared for every entry and `skip-worktree` for entries whose file exists in the working tree, so edits Git was told to ignore still change the fingerprint (a skip-worktree entry whose file is absent stays as is).
+- **No side effects from configuration**: every Git process that reads the index runs with `core.hooksPath` pointing at an empty directory inside the private snapshot directory (no hook, e.g. `post-index-change`, ever runs), `core.fsmonitor=false` and `core.untrackedCache=false` (no fsmonitor hook or daemon is queried and no cache is written). That includes the split-index detection (`git rev-parse --shared-index-path` on the real index); the snapshot commands additionally set `core.splitIndex=false` (no `sharedindex.*` file is written). The `config --list` call that reads the repository's own `core.splitIndex` and `core.sparseCheckout` values is not overridden. Configured clean filters and `.gitattributes` normalization may still run while files are staged into the private index.
+- **Unsupported repository states** fail with a structured `UnsupportedRepoState { reason }` error instead of being emulated: a split index (`core.splitIndex=true`, or `git rev-parse --shared-index-path` names a shared index), sparse checkout (`core.sparseCheckout=true`, or sparse-directory entries in the index), and an OS temp directory inside the working tree (the error tells you to set `TMPDIR`, or `TEMP`/`TMP` on Windows, outside the repository; this is checked first, before any Git process is spawned). Limitation: Git refreshes a shared index's modification time whenever any command reads a split index, so detecting one cannot leave that mtime untouched (its bytes and name never change).
+- **Concurrency and cleanup limits**: the snapshot has no transactional isolation against concurrent staging or edits, so a caller that acts on the status (`finish`) must re-run the check immediately before committing. Cleanup of the private directory happens on drop and is not guaranteed after abrupt termination (kill, power loss), which can leave a `kalibr-review-snap-*` directory in the temp dir. On Windows the private directory inherits the ACLs of the temp directory; on Unix it is created with mode `0700`.
+- **Changed paths**: the entries of `git diff-tree -r -z --raw --no-renames --no-abbrev <merge-base> <tree>` (a rename is a delete plus an add), sorted by Git in byte order and `/`-separated. `matched_paths` are those matching `[review].required_on`. A changed path that is not valid UTF-8 fails with an `invalid review input` error instead of being substituted.
+- **Fingerprint**: `git hash-object --stdin` over `kalibr-review-fp-v2\0` followed by that raw NUL-delimited `diff-tree` output. Every entry carries old and new mode, old and new object id, status and the raw path bytes, so the fingerprint changes on any content, mode (`chmod +x`), symlink-target, file/symlink swap, gitlink (nested repository commit) or deletion change, and binds the merge-base content. It is identical whether a reviewed change is untracked, staged or committed. Ignored files never matter.
+- **`required_on` globs**: `*` any run of characters except `/`, `?` one character except `/`, a segment that is exactly `**` zero or more whole segments.
+- **Model families**: `model_family` lowercases the identifier and splits it on non-alphanumerics; tokens are matched by prefix so version-suffixed aliases work. Anthropic (`claude*`, `anthropic*`, `opus*`, `sonnet*`, `haiku*`, `fable*`), OpenAI (`gpt*`, `openai*`, `chatgpt*`, `codex*`, `o1`/`o3`/`o4` optionally followed by letters), Google (`gemini*`, `gemma*`, `google*`, `antigravity*`, `palm`, `bard`); otherwise `other:<first token>`. Equal values are the same family, so `codex/gpt-6.2-sol` + `gpt-5` collide. Serialized as `anthropic`, `openai`, `google` or `other:<token>`. An identifier whose tokens name *different* recognized families (`openai/claude-opus`) is rejected by `record` (`InvalidReviewInput`) and by receipt loading (`InvalidReviewReceipt`). Model identifiers are self-reported declarations, not proof of who reviewed.
+- **Receipt validation**: `record` and loading apply the same rules: classifiable models, `rounds >= 1`, and on load a matching work-item ID and `schema_version: 1`; a receipt that fails them is an `InvalidReviewReceipt` error.
+- **Status precedence** (`ReviewStatus`, snake_case): no changed path matches `required_on` (or it is empty) → `not_required`; no receipt → `required`; fingerprint or base differs from the receipt → `stale`; `cross_family = true` and same family → `same_family_violation`; `cross_family = true` and either family is `other:*` → `unknown_family` (independence cannot be established); verdict `fix_before_merge` or `block` → `blocked`; otherwise `approved`. Only `not_required` and `approved` are satisfied.
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "data": {
+    "work_item": "CORE-REVIEW-POLICY",
+    "base": "main",
+    "merge_base": "<oid>",
+    "fingerprint": "<oid>",
+    "changed_paths": ["crates/core/src/review.rs"],
+    "matched_paths": ["crates/core/src/review.rs"],
+    "status": "approved",
+    "receipt": {
+      "work_item": "CORE-REVIEW-POLICY",
+      "impl_model": "claude-opus",
+      "reviewer_model": "codex/gpt-6.2-sol",
+      "impl_family": "anthropic",
+      "reviewer_family": "openai",
+      "verdict": "accept",
+      "rounds": 1,
+      "summary": "",
+      "base": "main",
+      "fingerprint": "<oid>",
+      "recorded_at_unix": 1760000000
+    }
+  }
+}
+```
+
 ## 3. Work item format (`<work_items_dir>/<ID>.md`)
 
 ```markdown
