@@ -127,6 +127,13 @@ On error, exit code is non-zero and stdout receives:
 }
 ```
 
+Exit codes under `--json`:
+
+- Command-line usage errors (unknown flag, missing argument, ...) also emit this `ok: false` envelope on stdout, with the parser message (no ANSI styling, trimmed) as `error`, and exit `2`. `--json` is recognised among the raw arguments before a literal `--`. `--help` and `--version` are unchanged (normal output, exit `0`). Without `--json`, the parser diagnostic goes to stderr with exit `2`.
+- If writing to stdout fails (closed pipe, full disk, ...), the envelope cannot be delivered: kalibr writes one diagnostic line to stderr and exits `1`, overriding any other exit code (including a gate's own). Stdout may then be empty or contain a truncated envelope.
+
+Because a gate can itself exit `2`, consumers must not infer a usage error from the exit code alone: parse stdout as one complete envelope first and branch on `ok` (for `gate`, success is `data.passed`); only when stdout is empty or not a complete JSON object, read stderr.
+
 ## 5. Non-goals
 
 - Not a coding agent or LLM proxy.

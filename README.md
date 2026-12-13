@@ -191,7 +191,7 @@ For `ready`, `board` and `show`, `--repo` must point at the top level of a Git w
 
 ### JSON envelope
 
-Once the command line parses, every `--json` invocation prints exactly one JSON object on stdout:
+Every `--json` invocation prints exactly one JSON object on stdout, including command-line usage errors (`--help` and `--version` keep their plain-text output):
 
 ```jsonc
 // success
@@ -235,9 +235,9 @@ Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (gate passed) |
-| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope) |
+| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope); also a failed stdout write (stderr diagnostic, stdout empty or truncated) |
 | `1–255` | `gate` only: the gate command's own exit code (`ok: true`, `passed: false`); `1` when it has none |
-| `2` | Command-line usage error from the argument parser: **no JSON envelope**, diagnostic on stderr |
+| `2` | Command-line usage error from the argument parser: with `--json`, an `ok: false` envelope on stdout; without it, a diagnostic on stderr. For `gate`, `2` can also be the gate command's own exit code (`ok: true`, `passed: false`), so the exit code alone is ambiguous |
 
 ## For AI agents
 
@@ -260,9 +260,9 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 
 **Parse rules.**
 
-- If stdout is empty and the exit code is `2`, the command line itself was invalid: read stderr.
-- Otherwise branch on `ok` first; on `false`, surface `error` verbatim.
-- For `gate`, `ok: true` only means the gate *ran*. Success is `data.passed`.
+- Never decide from the exit code alone (a gate can itself exit `2`). First try to parse stdout as one complete JSON envelope.
+- If it parses, branch on `ok`: on `false`, surface `error` verbatim (usage errors under `--json` are `ok: false` with exit `2`). For `gate`, `ok: true` only means the gate *ran*; success is `data.passed`.
+- If stdout is empty or not a complete JSON object, treat it as a usage or output failure and read stderr. This includes a failed stdout write (closed pipe, full disk): exit `1` with a stderr diagnostic, and stdout may be empty or hold a truncated envelope.
 - Ignore unknown fields: new keys may be added within `schema_version: 1`; breaking changes bump the version.
 - Human-mode output is for people and is not stable. Always use `--json`.
 

@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::{Error, Result};
 
-use crate::output::{Envelope, write_err_line, write_json, write_line};
+use crate::output::{Envelope, output_failed, wants_json, write_err_line, write_json, write_line};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -68,8 +68,11 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(&cli) {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => return usage_error(&err),
+    };
+    let code = match run(&cli) {
         Ok(code) => code,
         Err(err) => {
             if cli.json {
@@ -79,7 +82,35 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    };
+    if output_failed() {
+        // The caller never received the result: report it and override any other exit code.
+        let _ = write_err_line("error: failed to write output to stdout");
+        return ExitCode::FAILURE;
     }
+    code
+}
+
+/// Report a clap parse error. Help and version keep clap's behaviour. Other errors become a
+/// single `ok: false` envelope on stdout when `--json` was requested, else clap's stderr output.
+fn usage_error(err: &clap::Error) -> ExitCode {
+    use clap::error::ErrorKind;
+
+    let passthrough = matches!(
+        err.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    if passthrough || !wants_json(std::env::args_os()) {
+        err.exit();
+    }
+    let _ = write_json(&Envelope::err(err.render().to_string().trim()));
+    if output_failed() {
+        let _ = write_err_line("error: failed to write output to stdout");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::from(2)
 }
 
 fn run(cli: &Cli) -> Result<ExitCode> {
