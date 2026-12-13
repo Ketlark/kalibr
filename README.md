@@ -1,53 +1,327 @@
+<div align="center">
+
 # kalibr
 
-> Lightweight, model-agnostic mini-harness and empirical delivery ledger for AI coding agents.
+**A Git-native, model-agnostic delivery engine for AI coding agents.**
 
-One small static Rust binary (`kalibr`) that gives any AI coding agent (Claude Code, Codex, Antigravity, Cursor, Zed, Paseo) the same lightweight delivery loop — and accumulates real empirical delivery data across models so you can calibrate your workflow on facts, not hype.
+Work items in Markdown. Delivery proved by Git trailers. Quality enforced by your own gate.<br>
+One small synchronous Rust binary, with a stable JSON contract that any agent, IDE or CI can drive.
 
-## Why kalibr?
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
+[![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-lightgrey.svg)](#status)
+[![JSON schema v1](https://img.shields.io/badge/json-schema__version%201-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
-Heavy prescriptive agent harnesses become cages as frontier models improve. `kalibr` keeps only the minimal, durable layer that compounds in value over time:
+[Why](#why-kalibr) · [Status](#status) · [Install](#install) · [Quickstart](#quickstart) · [Concepts](#core-concepts) · [CLI](#cli-reference) · [For AI agents](#for-ai-agents) · [Architecture](#architecture) · [Contributing](#contributing)
 
-1. **Lightweight uniform mini-harness** across any model or IDE: structured work items (`docs/work-items/*.md` with TOML frontmatter + `depends_on` graph, extensible later to GitHub/Linear/Jira; "delivered" proved by Git trailers `Work-Item: <ID>`).
-2. **Repo-owned quality gates** invoked cleanly from `.delivery.toml` (never language-coupled inside `kalibr`).
-3. **Cross-family review records** (structured risk verdicts across model families).
-4. **Atomic `finish`** (`rebase -> repo gate -> close item -> commit/merge or PR with trailer -> record outcome`).
-5. **Empirical multi-model telemetry** (outcomes + `git show --numstat` — zero parsing of provider-private logs) to measure real throughput, review catch rate, and prod/test ratio per model.
+</div>
 
-## Architecture
+---
 
-```text
-Git Repo (work-items/*.md + trailers + .delivery.toml)
-                     │
-        ┌────────────▼────────────┐
-        │   kalibr-core (Rust)   │  0 LLM calls, 0 API keys, 0 UI
-        └──┬─────┬──────┬──────┬──┘
-           ▼     ▼      ▼      ▼
-         CLI    MCP    CI   adapters/
-       (--json) stdio Hooks (paseo, skill)
+## Why kalibr
+
+Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt scaffolding, bash allowlists, babysitting hooks) age badly and turn into cages. What keeps its value is the thin layer around **outcomes**:
+
+- *What should be built next, and is it unblocked?*
+- *Did it pass the repository's own quality gate?*
+- *Was it reviewed by a different model family?*
+- *Was it actually delivered, and how did each model perform?*
+
+kalibr owns exactly that layer, and nothing else:
+
+| Principle | What it means in practice |
+| --- | --- |
+| **Git is the only source of truth** | The backlog is Markdown + TOML in your repo. "Delivered" means a commit reachable from `HEAD` carries `Work-Item: <ID>`. No database, no lock registry, no SaaS. |
+| **Model-agnostic, zero LLM coupling** | kalibr never calls an LLM, never stores API keys, never parses provider-private transcripts (`~/.claude`, `~/.codex`, …). Claude Code, Codex, Gemini, Cursor, Zed or a human all drive it the same way. |
+| **Your gate, not ours** | The quality gate is whatever shell command your repo declares in `.delivery.toml`. kalibr runs it deterministically and reports a structured result. |
+| **Stable machine contract** | Every command supports `--json` and returns a single versioned envelope (`schema_version: 1`). Adapters stay thin and never reimplement logic. |
+| **Outcomes over babysitting** | No pre-execution sandboxing or prompt policing. Isolation belongs to worktrees and the OS; quality belongs to gates and cross-family review. |
+
+## Status
+
+> [!NOTE]
+> kalibr is **pre-alpha** (`0.1.0`) and is built by dogfooding: its own backlog lives in [`docs/work-items/`](docs/work-items/), and every feature below was delivered through it.
+
+| Command | Purpose | State |
+| --- | --- | --- |
+| `kalibr init` | Scaffold `.delivery.toml` and the work-items directory | ✅ available |
+| `kalibr config` | Print the parsed delivery contract | ✅ available |
+| `kalibr ready` | List unblocked open work items | ✅ available |
+| `kalibr board` | Full board: ready, blocked, delivered, dependency cycles | ✅ available |
+| `kalibr show <ID>` | One work item with metadata and body | ✅ available |
+| `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
+| `kalibr review record\|status` | Deterministic cross-family review state machine | 🗺️ `CORE-REVIEW-POLICY` |
+| `kalibr finish <ID> -m <msg>` | Atomic close: rebase, gate, remove item, trailer commit, merge or PR | 🚧 `CORE-ATOMIC-FINISH` |
+| `kalibr check` | Read-only repository and backlog linter | 🗺️ `CORE-DOCTOR-CHECK` |
+| `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
+| `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
+| `kalibr mcp` | Synchronous JSON-RPC stdio MCP server | 🚧 `CLI-MCP-SERVER` |
+| Paseo plugin | Native board, finish button and stats in Paseo | 🚧 `ADAPTER-PASEO-PLUGIN` |
+
+🚧 commands are already wired in the CLI and return a structured `not yet implemented` error naming the work item that tracks them. 🗺️ commands are specified in the backlog but not wired yet.
+
+## Install
+
+Requires Rust **1.88+** and Git on `PATH`.
+
+```sh
+# From GitHub
+cargo install --git https://github.com/Ketlark/kalibr kalibr
+
+# From a local checkout
+git clone https://github.com/Ketlark/kalibr && cd kalibr
+cargo install --path crates/cli
 ```
-
-See [docs/architecture.md](docs/architecture.md) for the wire contract and design boundaries.
 
 ## Quickstart
 
 ```sh
-cargo build --workspace
-cargo test --workspace
-
-# Inspect this repository's own delivery contract
-cargo run -p kalibr -- config --json
+cd your-repo
+kalibr init                      # writes .delivery.toml and docs/work-items/
 ```
 
-## Roadmap (dogfooded in `docs/work-items/`)
+Declare your gate in `.delivery.toml`:
 
-1. `CORE-WORK-ITEMS-PARSER` — Markdown+TOML parser, dependency graph, Git trailer resolution (`ready`, `board`, `show`, `lint`).
-2. `CORE-GATE-RUNNER` — Repo gate runner (`gate`) with `{{base}}` expansion and structured JSON report.
-3. `CORE-ATOMIC-FINISH` — Atomic `finish` supporting `merge` (solo) and `pr` (team) modes.
-4. `CORE-METRICS-LEDGER` — Append-only JSONL delivery ledger + `git show --numstat` prod/test split + `stats`.
-5. `CLI-MCP-SERVER` — Synchronous JSON-RPC `stdio` MCP server (`kalibr mcp`).
-6. `ADAPTER-PASEO-PLUGIN` — Thin Paseo plugin (Work Items board, New Workspace field, `@` composer attachment, `Finish` button, Stats view).
+```toml
+[gate]
+command = "cargo test --workspace"   # any shell command; {{base}} expands to the base ref
+```
+
+Add a work item, `docs/work-items/API-PAGINATION.md`:
+
+```markdown
++++
+id = "API-PAGINATION"
+title = "Cursor-based pagination on /v1/orders"
+priority = "p1"
+rank = 10
+lane = "api"
+depends_on = []
++++
+
+## Acceptance criteria
+- `GET /v1/orders?cursor=…` returns at most 100 items and a `next_cursor`.
+```
+
+Then run the loop:
+
+```sh
+git add -A && git commit -m "chore: add delivery contract and backlog"
+
+kalibr ready                     # what can be picked up right now
+kalibr show API-PAGINATION       # full spec for the implementer
+kalibr gate                      # run the repo gate (human mode streams output)
+
+# Deliver: remove the item and commit with the trailer (until `kalibr finish` ships)
+git rm docs/work-items/API-PAGINATION.md
+git commit -am "feat(api): cursor pagination on orders" -m "Work-Item: API-PAGINATION"
+kalibr board                     # API-PAGINATION now appears under DELIVERED
+```
+
+## Core concepts
+
+### Work items
+
+One Markdown file per item, at `<work_items_dir>/<ID>.md`, with a `+++` TOML frontmatter block:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Must equal the filename stem. Unique. |
+| `title` | string | yes | |
+| `priority` | `p0` \| `p1` \| `p2` \| `later` \| `waiting` | yes | Board order: priority, then `rank`, then `id`. |
+| `rank` | unsigned integer (`0`–`4294967295`) | no (`0`) | Lower comes first within a priority. |
+| `lane` | string | no (`"feature"`) | Free-form stream (`core`, `cli`, `adapter`, …). |
+| `depends_on` | list of IDs | no | Dependency graph. |
+| `source` | list of strings | no | Pointers to specs, ADRs, issues. |
+
+The body is free-form Markdown: context, acceptance criteria, objective metrics.
+
+### Delivered, ready, blocked
+
+- **Delivered**: a commit reachable from `HEAD` carries the trailer `<trailer>: <ID>` (default `Work-Item`). The delivery commit also removes the item file.
+- **Ready**: an open item (file present) whose every dependency is delivered *and* no longer open.
+- **Blocked**: anything else, with `unmet_dependencies` listing the reasons. Unknown IDs count as unmet. A reopened item (file present again despite an old trailer) is open and keeps its dependents blocked.
+- **Cycles** are reported on the board and never crash a command.
+
+### The gate
+
+`[gate].command` runs from the repository root through `sh -c` (`cmd /S /C` on Windows).
+
+- `{{base}}` expands to `--base` or `base_branch`. Because it is interpolated into a shell command, it must be non-empty, must not start with `-` or `~`, and may only contain `[A-Za-z0-9._/@~-]` (so `origin/main` and `HEAD~1` work).
+- Inherited `GIT_*` repository-selection and config-override variables are removed, so hooks and worktrees cannot redirect Git calls made by the gate.
+- **Human mode** inherits stdio and prints a one-line summary on stderr.
+- **`--json` mode** captures bounded 16 KiB stdout/stderr tails, never leaks child output to stdout, and reports `exit_code` and `duration_ms`. `*_truncated: true` means the tail may be incomplete.
+- A failing gate is a *result*, not a kalibr error: `ok: true`, `passed: false`. kalibr exits with the gate's own exit code; if the gate was killed by a signal (`exit_code: null`) or returned a code outside `1..=255`, it exits with `1`.
+
+### `.delivery.toml`
+
+```toml
+work_items_dir = "docs/work-items"      # relative, must stay inside the repository
+trailer        = "Work-Item"            # Git trailer token: [A-Za-z0-9][A-Za-z0-9-]*
+base_branch    = "main"
+finish_mode    = "merge"                # "merge" (solo, local) | "pr" (team, remote)
+metrics_file   = ".kalibr/deliveries.jsonl"
+
+[gate]
+command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+
+[review]
+cross_family = true                     # reviewer should come from another model family
+required_on  = ["crates/core/**"]       # paths where cross-family review is mandatory
+```
+
+## CLI reference
+
+```text
+kalibr [--repo <PATH>] [--json] <COMMAND>
+
+  init [--force]          Scaffold .delivery.toml and the work-items directory
+  config                  Print the parsed delivery contract
+  ready                   Open items whose dependencies are all delivered
+  board                   All open items, delivered IDs and dependency cycles
+  show <ID>               One open work item
+  gate [--base <REF>]     Run the repository quality gate
+  finish <ID> -m <MSG>    (planned) Atomic close with Git trailer
+  stats [--days <N>]      (planned) Delivery metrics
+  mcp                     (planned) stdio MCP server
+```
+
+For `ready`, `board` and `show`, `--repo` must point at the top level of a Git worktree (linked worktrees are supported).
+
+### JSON envelope
+
+Once the command line parses, every `--json` invocation prints exactly one JSON object on stdout:
+
+```jsonc
+// success
+{ "schema_version": 1, "ok": true,  "data": { /* command payload */ } }
+// failure
+{ "schema_version": 1, "ok": false, "error": "human-readable message" }
+```
+
+Example, `kalibr --json gate`:
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "data": {
+    "command": "cargo test --workspace",
+    "base": "main",
+    "passed": true,
+    "exit_code": 0,
+    "duration_ms": 4365,
+    "stdout_tail": "…",
+    "stderr_tail": "…",
+    "stdout_truncated": false,
+    "stderr_truncated": false
+  }
+}
+```
+
+| Command | `data` payload |
+| --- | --- |
+| `ready` | `{ "items": [WorkItem] }` |
+| `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` |
+| `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies }` |
+| `gate` | `GateReport` (above) |
+| `config` | the parsed `.delivery.toml` |
+
+Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (gate passed) |
+| `1` | kalibr error: config, Git, validation, I/O (`ok: false` envelope) |
+| `1–255` | `gate` only: the gate command's own exit code (`ok: true`, `passed: false`); `1` when it has none |
+| `2` | Command-line usage error from the argument parser: **no JSON envelope**, diagnostic on stderr |
+
+## For AI agents
+
+kalibr is designed to be driven by coding agents. If you are one, this section is your contract.
+
+**Detect.** A repository uses kalibr if it contains `.delivery.toml` at its root.
+
+**Loop.**
+
+1. `kalibr config --json` → note `data.base_branch`, `data.trailer`, `data.work_items_dir` and `data.review`.
+2. `kalibr ready --json` → if `data.items` is empty, stop: run `kalibr board --json` to tell an empty backlog (`items: []`) from a blocked one (`unmet_dependencies`, `cycles`) and report it. Otherwise take `data.items[0]`; items are already sorted by priority, rank and id.
+3. `kalibr show <ID> --json` → read `data.body` for the acceptance criteria.
+4. Work in an isolated Git worktree branched from `base_branch`. Never implement on the base branch directly.
+5. `kalibr gate --json` → iterate until `data.passed == true`. Read `data.stderr_tail` / `data.stdout_tail` on failure.
+6. If changed paths match `review.required_on`, get a review (from **another model family** when `review.cross_family` is `true`) and act on its verdict:
+   - `accept`: continue;
+   - `fix_before_merge`: fix, re-run the gate, and request review again;
+   - `block`: stop and escalate to a human.
+7. Close with a commit that deletes `<work_items_dir>/<ID>.md` and carries the trailer `<data.trailer>: <ID>` (soon: `kalibr finish <ID> -m "<type>(<scope>): <subject>"`).
+
+**Parse rules.**
+
+- If stdout is empty and the exit code is `2`, the command line itself was invalid: read stderr.
+- Otherwise branch on `ok` first; on `false`, surface `error` verbatim.
+- For `gate`, `ok: true` only means the gate *ran*. Success is `data.passed`.
+- Ignore unknown fields: new keys may be added within `schema_version: 1`; breaking changes bump the version.
+- Human-mode output is for people and is not stable. Always use `--json`.
+
+**Drop-in resources.**
+
+- [`adapters/skill/SKILL.md`](adapters/skill/SKILL.md): portable skill describing the delivery loop for any agent harness.
+- [`AGENTS.md`](AGENTS.md): invariants and style rules for agents contributing to kalibr itself.
+- `kalibr mcp` (planned): the same operations as MCP tools (`list_ready_items`, `show_item`, `run_gate`, `finish_item`, `delivery_stats`).
+
+## Architecture
+
+```text
+            Git repository
+  ┌──────────────────────────────────────┐
+  │ .delivery.toml   docs/work-items/*.md │
+  │ commits with `Work-Item: <ID>`        │
+  └───────────────────┬──────────────────┘
+                      │ files + git CLI (synchronous)
+          ┌───────────▼───────────┐
+          │      kalibr-core      │  config · work items · dependency graph
+          │   (pure Rust library) │  trailers · gate runner · review · metrics
+          └───┬───────┬───────┬───┘  0 LLM calls · 0 API keys · 0 UI
+              ▼       ▼       ▼
+           CLI      MCP     adapters/
+        (--json)  (stdio)   paseo · skill
+```
+
+- **`crates/core`** (`kalibr-core`): synchronous library with no async runtime, no network and no formatting. Typed errors, no `unwrap`/`expect`, no `unsafe`.
+- **`crates/cli`** (`kalibr`): thin binary, either human output or the JSON envelope.
+- **`adapters/`**: UI integrations that only shell out to `kalibr … --json`.
+
+Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/architecture.md).
+
+## Roadmap
+
+The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
+
+1. **Guardrails**: executable architecture invariants (`CORE-ARCH-INVARIANTS`) and a deterministic cross-family review state machine (`CORE-REVIEW-POLICY`).
+2. **Closure**: atomic `finish` as an explicit state machine, in `merge` and `pr` modes (`CORE-ATOMIC-FINISH`).
+3. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
+4. **Reach**: `kalibr check` linter, the stdio MCP server and the Paseo plugin (`CORE-DOCTOR-CHECK`, `CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
+
+## Contributing
+
+Contributions are welcome, from humans and agents alike.
+
+1. Read [`AGENTS.md`](AGENTS.md) (invariants and Rust style) and [`docs/architecture.md`](docs/architecture.md) (contracts).
+2. Pick or propose a work item in [`docs/work-items/`](docs/work-items/).
+3. Keep the gate green:
+
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   ```
+
+4. Use [Conventional Commits](https://www.conventionalcommits.org/). A delivery commit removes the work-item file and carries `Work-Item: <ID>` (this repository's configured trailer).
+
+Tests that touch Git run in isolated temporary repositories and never mutate your checkout.
 
 ## License
 
-Apache-2.0
+Licensed under the [Apache License, Version 2.0](LICENSE).
