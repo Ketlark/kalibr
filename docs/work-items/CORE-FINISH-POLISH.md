@@ -16,6 +16,11 @@ Non-blocking findings left by the `CORE-FINISH-SINGLE-COMMIT` review (`ac71c31`)
 - `crates/core/tests/finish.rs` runs in about 3.5 s under load for a 2.5 s target: share fixtures or merge scenarios without dropping any behaviour owner, and record idle-machine timings.
 - Decide, with a test either way, whether the window between the post-gate snapshot and `git add -A` can be closed with standard Git (for example by committing from the snapshot's index) without reintroducing plumbing; if not, keep the documented limit.
 
+- From the `CLI-UX-POLISH` review (`bbb5424`):
+  - A merge finish run directly on the base branch advises `git branch -d <base>`. Only advise deleting a feature branch distinct from the base, and say that Git refuses to delete it while it is checked out in a worktree.
+  - Extend the existing on-base success test so it rejects that advice.
+  - The `review record --help` test in `crates/cli/tests/commands_cli.rs` initialises a Git repository it does not need. Use the shared `TempDir`.
+
 ## Non-goals
 - No change to the `FinishReport` keys, the step order or the refusal set.
 
