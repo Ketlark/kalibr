@@ -327,7 +327,22 @@ impl TempRepo {
 
     /// Create an empty commit in `dir` without staging files, returning the commit OID.
     pub fn commit_empty_in(&self, dir: &Path, message: &str) -> String {
-        self.git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        // The identity is passed explicitly: `dir` may be a submodule or another repository whose
+        // own config carries none, and Git refuses to guess one on Linux and Windows runners.
+        self.git_in(
+            dir,
+            &[
+                "-c",
+                "user.name=Kalibr Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
         // Fast path: read the loose ref updated by `git commit` when `.git` is a directory,
         // avoiding an extra `git rev-parse HEAD` subprocess on every commit.
         if let Ok(head) = fs::read_to_string(dir.join(".git/HEAD"))
