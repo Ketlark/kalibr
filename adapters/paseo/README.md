@@ -1,12 +1,87 @@
 # Paseo adapter (`adapters/paseo`)
 
-Implemented by work item `ADAPTER-PASEO-PLUGIN`.
+Implemented by work item `ADAPTER-PASEO-PLUGIN`. The agent implements **without committing**; the host (this plugin) runs `kalibr finish`.
 
-## Rules
-- Keep **zero business logic** in TypeScript: every read/write calls the `kalibr` binary with `--json` via `@getpaseo/plugin/server` `execCommand`.
-- Planned Paseo surfaces:
-  - `addWorkspacePanel` / `addScreen`: Work Items board (`kalibr board --json`) with one-click workspace launch.
-  - `addNewWorkspaceItem`: Work Item picker pre-filling branch name and `workspace.metadata.workItem`.
-  - `addAttachmentSource`: `@work-item` attachment in the composer.
-  - `addHeaderButton`: `Finish` action invoking `kalibr finish --json` and archiving finished workspace agents.
-  - `addScreen`: Delivery metrics view (`kalibr stats --json`).
+## Step 0: what the Paseo plugin SDK supports
+
+Checked against **`@getpaseo/plugin` 0.21.2** (CLI/daemon 0.21.2, installed with `paseo plugin init`; types read in `node_modules/@getpaseo/plugin/dist/**.d.ts`, contract read in the Paseo plugin docs `reference` and `hooks` pages).
+
+| Need | Supported? | Contribution used | Evidence |
+| --- | --- | --- | --- |
+| (a) Workspace header button | Yes, but per workspace: `addHeaderButton({ id, workspaceId, button })` needs a workspace ID, so a button on every workspace means enumerating workspaces and registering/removing buttons as they come and go. | **Not used** (see below) | `dist/client/buttons.d.ts`, `contracts.d.ts` (`addHeaderButton`) |
+| (a) Command / slash command | Yes, global to the app | `addCommandCenterItem` (`context: "workspace"`), `addSlashCommand` (`/kalibr-finish`) | `dist/client/contracts.d.ts` |
+| (a) Panel to host the flow | Yes | `addWorkspacePanel` (tab beside agents and files) | `dist/client/contracts.d.ts` |
+| (b) MCP server for workspace agents | Yes, launch-only, per agent open | `agent.open.before` hook returning `mcpServers` (`stdio` entries allowed) | `dist/server/lifecycle.d.ts` (`PluginSessionOpenRequest.mcpServers`, `capabilities.mcpServers`), `McpStdioServerConfig` in `@getpaseo/protocol` |
+| (b) Plugin-defined agent tools | Yes (`defineAgentTool`) | **Not used**: `kalibr mcp` already is the tool surface; wrapping it would duplicate it | `dist/server/agent-tools.d.ts` |
+| (c) Agent system-prompt instructions | Yes, launch-only | `agent.open.before` hook returning `appendSystemPrompt` (when `capabilities.appendSystemPrompt`) | `dist/server/lifecycle.d.ts` |
+| (d) Run a host-side command | Yes, daemon side only | `execCommand` from `@getpaseo/plugin/server`, called by RPC handlers (`defineRpc` + `server.handle`); the client calls it with `useRpc` | `dist/server/process.d.ts`, `dist/server/contracts.d.ts` |
+| (d) Confirmation / preview UI | No dedicated dialog API. A workspace panel with its own preview and confirm buttons is the supported way | `addWorkspacePanel` + React Native primitives | `dist/client/contracts.d.ts` |
+
+Not used on purpose:
+
+- **Header button.** Supported, but per workspace; it would need workspace enumeration and a per-workspace "is this a kalibr repository?" probe, which is more machinery than this lot warrants. The Command Center item and the slash command open the same panel. A header button is a follow-up if wanted.
+- **No conditional Command Center item.** The command is always listed; in a repository without `.delivery.toml` the panel says kalibr is unavailable and nothing else happens. Agents get nothing in such repositories (hooks are inert).
+
+## What the plugin does
+
+- **Finish panel** (`client/finish-panel.tsx`, opened by Command Center "kalibr: Finish work item" or `/kalibr-finish`):
+  1. `kalibr.context` RPC: runs `kalibr config --json` (availability) and `kalibr ready --json` (picker) in the workspace directory, and reads the work item from the workspace metadata (`kalibr.workItem`, else `workItem`).
+  2. The user picks the work item (the metadata one is pre-selected) and types the Conventional Commit message.
+  3. **Preview**: `kalibr finish --dry-run --json -m <message> -- <ID>`: shows the five steps, the review status and `commit_paths`; a refusal shows `reason`, `message` and `recovery_hint`.
+  4. **Deliver**: `kalibr finish --json -m <message> -- <ID>`. It is enabled only for the exact (item, message) that was just previewed successfully: any edit, another item or a refused preview disables it. Inputs and buttons are locked while a run is in flight.
+- **Finish runs are daemon-side jobs.** The real run executes the repository gate, which can take minutes (the dry run skips the gate and shares the same path). Plugin RPCs have a deadline well under that (60 s in `@getpaseo/client` 0.21.2, 30 s observed on the daemon side during review), so nothing here depends on the exact value: `kalibr.finish.start` returns at once with a `runId` (or refuses when a run is already in flight for that workspace, so a double submit cannot start a second `kalibr finish`), and the panel polls `kalibr.finish.status` every second until the run settles. The job state (`server/jobs.ts`) is one in-memory entry per workspace, the last run kept until the next start, never persisted. A plugin reload forgets it while a `kalibr finish` already running keeps running; the panel then says it lost track and to check `git log`. A reopened panel resumes a running job and shows the result of the last real run. A response for any run other than the one the panel started is ignored (`client/flow.ts`).
+- **Agents** (`server/agent-open.ts`, `agent.open.before`): for non-background, non-history opens whose `cwd` passes `kalibr config --json`, adds the MCP server `kalibr-paseo-plugin` (`kalibr mcp --repo <cwd>`) and appends the workflow section to the system prompt, each only if the provider's `capabilities` accept it.
+  - **Probe deadline.** The probe's exec uses a 5 s timeout with `SIGKILL` (the default `SIGTERM` can be ignored) and an `AbortSignal`, and the whole hook work is raced against an independent 5.5 s timer that resolves to "change nothing", so neither a child ignoring signals nor a hung exec call can reach Paseo's 30 s hook limit.
+  - **MCP name collision.** Paseo 0.21.2 gives a plugin an empty `mcpServers` map and fails the open if an injected name collides with a server the user saved. I checked whether the SDK exposes the saved or merged servers (`PluginHookContext` is only `{ paseo, signal }`; the agent snapshot and handle in `@getpaseo/client` carry no MCP configuration) and it does not, so the collision cannot be detected. Mitigation: the server is named `kalibr-paseo-plugin`, which a user is unlikely to have saved. **Residual risk:** a user who saved an MCP server under exactly that name has agent opens fail. **Opt-out:** set `KALIBR_PASEO_NO_MCP=1` in the daemon's environment to inject only the system-prompt section.
+- **Workflow text.** No `kalibr` command prints the `kalibr init --agents` section, so the plugin keeps **one copy** in `server/agent-open.ts` (without the HTML markers). `server/agent-open.test.ts` fails when it drifts from `kalibr_agents_section()` in `crates/core/src/config.rs`.
+- **Safety.** Every hook and RPC handler wraps its body in `try/catch` and returns "nothing" (hooks) or an error payload (RPCs); a missing binary, a missing `.delivery.toml`, bad JSON or a timeout makes the plugin inert. All state is `Envelope<T>` JSON (`schema_version = 1`); no TOML, work item, Git or receipt is parsed in TypeScript. An envelope with `ok: true` but no `data` object is not accepted as kalibr's, and a finish report whose `work_item` or `dry_run` differs from the request is rejected as unexpected.
+- **Binary location.** `kalibr` is resolved on the daemon's PATH; set `KALIBR_BIN` in the daemon's environment to override (GUI-launched daemons often lack `~/.cargo/bin`).
+
+## Layout
+
+```
+paseo-plugin.json   manifest (requires Paseo >= 0.21.2)
+index.server.ts     registers the hook and the two RPCs, wrapped in try/catch
+index.client.tsx    registers the panel, the Command Center item and the slash command
+shared/contracts.ts Zod contracts of the RPCs (copies of the finish/ready JSON keys)
+server/jobs.ts      in-memory finish job per workspace (start / status)
+server/kalibr.ts    the only code that runs `kalibr`; envelope parsing; RPC logic
+server/agent-open.ts  MCP server + workflow section for agents
+client/finish-panel.tsx  the flow UI (React Native primitives only)
+client/flow.ts      pure panel decisions (preview/deliver gating, run matching)
+server/*.test.ts, client/*.test.ts  unit tests (`node --test`, no extra tooling)
+```
+
+## Develop
+
+```sh
+cd adapters/paseo
+npm install        # node_modules/ and package-lock.json are git-ignored
+npm run typecheck  # tsc --noEmit
+npm test           # node --test (Node >= 22.18 strips types natively)
+```
+
+## Smoke result (2026-12-14, Paseo 0.21.2, kalibr 0.1.0-rc.3, macOS)
+
+Verified against a local daemon with the plugin installed from this directory:
+
+- The plugin loads and stays `running` with no error in its logs.
+- In a kalibr repository, a Claude agent opens with the workflow section in its system prompt and the 8 `kalibr-paseo-plugin` MCP tools, reads the item through them, implements it and does not commit.
+- In a repository without `.delivery.toml`, an agent opens normally with neither.
+- Finish panel: Preview without a review shows the `review_not_satisfied` refusal with its hint and keeps Deliver disabled; after `kalibr review record`, Preview then Deliver produces one commit with the trailer and the item removal.
+
+Not exercised: a gate longer than the RPC deadline, a double click on Deliver, a compact (phone) layout, providers other than Claude, and the `KALIBR_BIN` / `KALIBR_PASEO_NO_MCP` overrides inside a real daemon.
+
+The panel prints the repository it acts on (`Repository: <dir>`), preselects the workspace's item or the only ready one, and says why Preview is disabled.
+
+## Manual smoke test (owner)
+
+Use a scratch repository, not this one. Do it with a daemon you can afford to reload.
+
+1. `kalibr init` in a scratch Git repo with a `[gate]` (for example `command = "true"`), commit, create a feature branch and `kalibr new DEMO-1 --title Demo`; commit the item.
+2. Make sure the daemon sees `kalibr` (`which kalibr`, or set `KALIBR_BIN`).
+3. `paseo plugin add /path/to/kalibr/adapters/paseo`, then `paseo plugin ls` (expect `kalibr` `running`) and `paseo plugin logs kalibr`.
+4. Open a workspace on the scratch repo and start an agent. Expected: it knows the delivery workflow and has the `kalibr-paseo-plugin` MCP tools (`list_ready_items`, `finish_item`, ...). Ask it to implement `DEMO-1` without committing.
+5. Command Center (Cmd+K) → "kalibr: Finish work item" (or `/kalibr-finish`). Expected: panel lists `DEMO-1`; enter `feat(demo): add demo`; **Preview**. With no review recorded and a `required_on` match: refusal `review_not_satisfied` with its hint; otherwise a ready plan with `commit_paths`.
+6. After `kalibr review record ...`, preview again, then **Deliver**: one commit with trailer `Work-Item: DEMO-1` (`git log -1`), work item file removed. Use a slow gate (`command = "sleep 75"`) to see the panel keep polling past 60 s, click Deliver twice quickly (the second must not start another run), and edit the message after a preview (Deliver must disable).
+7. Negative checks: open an agent and the panel in a repo without `.delivery.toml` (agent opens normally; panel says unavailable); start the daemon with `KALIBR_BIN=/nonexistent` (same).

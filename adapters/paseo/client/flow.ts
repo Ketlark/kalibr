@@ -1,0 +1,67 @@
+import type { FinishReportView, FinishStatus, FinishView } from "../shared/contracts";
+
+// The decisions of the Finish panel that must not depend on React state timing. Pure on purpose.
+
+/** A successful or refused dry run, tied to the exact inputs it was run for. */
+export interface Preview {
+  workItem: string;
+  message: string;
+  report: FinishReportView;
+}
+
+/** The run the panel is waiting for. */
+export interface ActiveRun {
+  runId: number;
+  dryRun: boolean;
+  workItem: string;
+  message: string;
+}
+
+/** The item to preselect: the workspace's own, else the only ready one; a real choice is left to the user. */
+export function initialWorkItem(fromMetadata: string | null, ready: { id: string }[]): string | null {
+  if (fromMetadata !== null) return fromMetadata;
+  return ready.length === 1 ? (ready[0]?.id ?? null) : null;
+}
+
+/** Why Preview is disabled, for the panel to say so instead of showing a dead button. */
+export function previewBlocker(workItem: string | null, message: string): string | null {
+  if (workItem === null) return "Select a work item above.";
+  if (message.trim() === "") return "Enter a Conventional Commit message.";
+  return null;
+}
+
+export function canPreview(workItem: string | null, message: string, busy: boolean): boolean {
+  return !busy && workItem !== null && message.trim() !== "";
+}
+
+/**
+ * Deliver is offered only for the exact (item, message) that was previewed and accepted: any edit
+ * after the preview, or a refused preview, disables it. The workspace is fixed by the panel.
+ */
+export function canDeliver(preview: Preview | null, workItem: string | null, message: string, busy: boolean): boolean {
+  return (
+    !busy &&
+    preview !== null &&
+    preview.report.success &&
+    preview.report.dry_run &&
+    preview.workItem === workItem &&
+    preview.message === message
+  );
+}
+
+export type Settled =
+  | { kind: "wait" }
+  /** The run is gone: the plugin reloaded, or another run replaced it. */
+  | { kind: "lost" }
+  | { kind: "settled"; result: FinishView };
+
+/** Reads a `kalibr.finish.status` answer for the run the panel started; any other run is ignored. */
+export function settle(active: ActiveRun, status: FinishStatus): Settled {
+  if (status.runId !== active.runId) return { kind: "lost" };
+  if (status.state === "done" && status.result !== null) return { kind: "settled", result: status.result };
+  return status.state === "running" ? { kind: "wait" } : { kind: "lost" };
+}
+
+export const POLL_MS = 1_000;
+/** Consecutive failed polls before the panel gives up waiting (the run itself may still be going). */
+export const MAX_POLL_FAILURES = 3;
