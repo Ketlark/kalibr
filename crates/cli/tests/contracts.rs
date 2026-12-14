@@ -124,6 +124,19 @@ fn require_nullable_str(
     }
 }
 
+fn require_nullable_number(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    match map.get(key) {
+        Some(v) if v.is_number() || v.is_null() => Ok(()),
+        _ => Err(breaking_change(format!(
+            "`{context}.{key}` must be a number or null"
+        ))),
+    }
+}
+
 fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, String> {
     let ctx = format!("{command}.envelope");
     let obj = check_exact_keys(&ctx, value, &["data", "ok", "schema_version"])?;
@@ -328,6 +341,94 @@ fn check_update_check_contract(envelope: &Value) -> Result<(), String> {
         return Err(breaking_change(format!(
             "`update.data.install_method` has unexpected value `{method}`"
         )));
+    }
+    Ok(())
+}
+
+fn check_stats_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("stats", envelope)?;
+    let obj = check_exact_keys(
+        "stats.data",
+        data,
+        &["by_lane", "by_model", "by_reviewer", "deliveries", "window"],
+    )?;
+    require_u64("stats.data", obj, "deliveries")?;
+
+    let Some(window_val) = obj.get("window") else {
+        return Err(breaking_change("missing `stats.data.window`"));
+    };
+    let window = check_exact_keys(
+        "stats.data.window",
+        window_val,
+        &["days", "since_unix", "until_unix"],
+    )?;
+    require_u64("stats.data.window", window, "days")?;
+    require_u64("stats.data.window", window, "since_unix")?;
+    require_u64("stats.data.window", window, "until_unix")?;
+
+    let by_model = require_array("stats.data", obj, "by_model")?;
+    for (idx, row) in by_model.iter().enumerate() {
+        let ctx = format!("stats.data.by_model[{idx}]");
+        let m = check_exact_keys(
+            &ctx,
+            row,
+            &[
+                "deliveries",
+                "first_round_accepts",
+                "median_review_rounds",
+                "model",
+                "prod_lines_added",
+                "prod_lines_deleted",
+                "reviewed",
+                "test_lines_added",
+                "test_lines_deleted",
+                "test_to_prod_ratio",
+            ],
+        )?;
+        require_nullable_str(&ctx, m, "model")?;
+        require_u64(&ctx, m, "deliveries")?;
+        require_u64(&ctx, m, "reviewed")?;
+        require_u64(&ctx, m, "first_round_accepts")?;
+        require_nullable_number(&ctx, m, "median_review_rounds")?;
+        require_u64(&ctx, m, "prod_lines_added")?;
+        require_u64(&ctx, m, "prod_lines_deleted")?;
+        require_u64(&ctx, m, "test_lines_added")?;
+        require_u64(&ctx, m, "test_lines_deleted")?;
+        require_nullable_number(&ctx, m, "test_to_prod_ratio")?;
+    }
+
+    let by_lane = require_array("stats.data", obj, "by_lane")?;
+    for (idx, row) in by_lane.iter().enumerate() {
+        let ctx = format!("stats.data.by_lane[{idx}]");
+        let l = check_exact_keys(
+            &ctx,
+            row,
+            &[
+                "deliveries",
+                "lane",
+                "prod_lines_added",
+                "prod_lines_deleted",
+                "test_lines_added",
+                "test_lines_deleted",
+                "test_to_prod_ratio",
+            ],
+        )?;
+        require_str(&ctx, l, "lane")?;
+        require_u64(&ctx, l, "deliveries")?;
+        require_u64(&ctx, l, "prod_lines_added")?;
+        require_u64(&ctx, l, "prod_lines_deleted")?;
+        require_u64(&ctx, l, "test_lines_added")?;
+        require_u64(&ctx, l, "test_lines_deleted")?;
+        require_nullable_number(&ctx, l, "test_to_prod_ratio")?;
+    }
+
+    let by_reviewer = require_array("stats.data", obj, "by_reviewer")?;
+    for (idx, row) in by_reviewer.iter().enumerate() {
+        let ctx = format!("stats.data.by_reviewer[{idx}]");
+        let r = check_exact_keys(&ctx, row, &["first_round_accepts", "model", "reviews"])?;
+        require_str(&ctx, r, "model")?;
+        require_u64(&ctx, r, "reviews")?;
+        require_u64(&ctx, r, "first_round_accepts")?;
     }
     Ok(())
 }
@@ -724,6 +825,7 @@ required_on = ["crates/core/**"]
         ("board", vec!["--json", "board"]),
         ("show", vec!["--json", "show", "B"]),
         ("show-missing", vec!["--json", "show", "NOPE"]),
+        ("stats", vec!["--json", "stats"]),
     ];
     if cfg!(unix) {
         invocations.push(("gate", vec!["--json", "gate"]));
@@ -751,6 +853,7 @@ required_on = ["crates/core/**"]
     let board_out = take("board");
     let show_out = take("show");
     let err_out = take("show-missing");
+    let stats_out = take("stats");
 
     assert!(config_out.status.success(), "config failed");
     let config_json = parse_json(&config_out, &["--json", "config"]);
@@ -804,6 +907,13 @@ required_on = ["crates/core/**"]
     if let Err(msg) = check_err_envelope("show", &err_json) {
         panic!("{msg}");
     }
+
+    assert!(stats_out.status.success(), "stats on unborn repo failed");
+    let stats_json = parse_json(&stats_out, &["--json", "stats"]);
+    if let Err(msg) = check_stats_contract(&stats_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(stats_json["data"]["deliveries"], 0);
 
     if cfg!(unix) {
         let gate_out = take("gate");
@@ -879,6 +989,35 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     if let Err(msg) = check_new_contract(&new_json) {
         panic!("{msg}");
     }
+
+    // Populated `stats --json` contract check (non-empty by_model, by_lane, by_reviewer).
+    repo.commit_all("chore: seed");
+    assert!(std::fs::remove_file(repo.root().join("docs/work-items/A.md")).is_ok());
+    repo.write("crates/core/a.rs", "fn a() {}\nfn b() {}\n");
+    repo.write("crates/core/tests/a.rs", "fn t() {}\n");
+    repo.commit_all(
+        "feat(core): deliver A\n\nWork-Item: A\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1",
+    );
+    let stats_args = ["--json", "stats"];
+    let stats_out = kalibr(&repo, &stats_args);
+    assert!(stats_out.status.success(), "populated stats failed");
+    let stats_json = parse_json(&stats_out, &stats_args);
+    if let Err(msg) = check_stats_contract(&stats_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(stats_json["data"]["deliveries"], 1);
+    assert_eq!(
+        stats_json["data"]["by_model"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        stats_json["data"]["by_lane"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        stats_json["data"]["by_reviewer"].as_array().map(Vec::len),
+        Some(1)
+    );
 }
 
 #[test]
@@ -1322,5 +1461,67 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                     && msg.contains("bump schema_version")
         ),
         "expected unknown install_method to fail, got {res:?}"
+    );
+
+    // Stats added key and removed nested key fixtures.
+    let stats_added = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "window": { "days": 14, "since_unix": 1, "until_unix": 2 },
+            "deliveries": 0,
+            "by_model": [],
+            "by_lane": [],
+            "by_reviewer": [],
+            "extra": 1
+        }
+    });
+    let res = check_stats_contract(&stats_added);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra")
+                    && msg.contains("stats.data")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
+        "expected added key in stats.data to fail, got {res:?}"
+    );
+
+    let stats_removed = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "window": { "days": 14, "since_unix": 1, "until_unix": 2 },
+            "deliveries": 1,
+            "by_model": [{
+                "model": "claude-opus",
+                "deliveries": 1,
+                "reviewed": 1,
+                "first_round_accepts": 1,
+                "median_review_rounds": 1.0,
+                "prod_lines_added": 10,
+                "prod_lines_deleted": 0,
+                "test_lines_added": 5,
+                "test_lines_deleted": 0
+            }],
+            "by_lane": [],
+            "by_reviewer": []
+        }
+    });
+    let res = check_stats_contract(&stats_removed);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("test_to_prod_ratio")
+                    && msg.contains("bump schema_version")
+        ),
+        "expected removed test_to_prod_ratio in stats.data.by_model[0] to fail, got {res:?}"
     );
 }

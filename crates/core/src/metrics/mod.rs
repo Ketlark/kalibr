@@ -1,22 +1,205 @@
+//! Outcome-only delivery metrics read strictly from Git trailers and `--numstat`.
+//!
+//! Git collection (`collect_deliveries`, `compute_stats`) lives here; pure path classification
+//! and aggregation (`aggregate_stats`, `is_test_path`, `classify_numstat`) live in `aggregate.rs`.
+
+mod aggregate;
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
-use crate::review::ReviewVerdict;
+use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
+use crate::error::{Error, Result};
+use crate::git::{
+    ensure_worktree_root, is_valid_trailer_token, query_delivery_log, read_git_blobs,
+};
+use crate::work_item::{parse_work_item, portable_path, work_items_dir_problem};
 
-/// Minimal outcome-only telemetry record written on delivery finish.
-/// Intentionally agnostic of any LLM provider's private transcript format.
+pub use aggregate::{
+    LineCounts, aggregate_stats, classify_numstat, is_test_path, is_work_item_path, median_u32,
+    test_to_prod_ratio, window_start,
+};
+
+/// Default lookback window for `kalibr stats` and MCP `delivery_stats`.
+pub const DEFAULT_STATS_DAYS: u32 = 14;
+
+/// Lane fallback when the deleted work-item fiche is missing or unparseable.
+pub const UNKNOWN_LANE: &str = "unknown";
+
+#[derive(Debug, Error)]
+pub enum MetricsError {
+    #[error("`days` must be at least 1")]
+    InvalidDays,
+}
+
+/// Outcome-only telemetry record reconstructed from a delivery commit's Git trailers,
+/// `--numstat` churn, and deleted work-item fiche.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryRecord {
-    pub delivered_at: String,
+    pub commit: String,
+    pub delivered_at_unix: u64,
     pub work_item: String,
     pub lane: String,
     pub impl_model: Option<String>,
     pub reviewer_model: Option<String>,
-    pub review_verdict: Option<ReviewVerdict>,
-    pub review_rounds: u32,
-    pub elapsed_minutes: Option<u32>,
+    pub review_rounds: Option<u32>,
     pub prod_lines_added: u32,
     pub prod_lines_deleted: u32,
     pub test_lines_added: u32,
     pub test_lines_deleted: u32,
-    pub commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatsWindow {
+    pub days: u32,
+    pub since_unix: u64,
+    pub until_unix: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelStats {
+    /// Implementer model identifier, or `None` (`null` in JSON) for deliveries without review
+    /// trailers.
+    pub model: Option<String>,
+    pub deliveries: u32,
+    pub reviewed: u32,
+    pub first_round_accepts: u32,
+    /// Median `review_rounds` among reviewed deliveries, or `None` when none carry rounds.
+    pub median_review_rounds: Option<f64>,
+    pub prod_lines_added: u64,
+    pub prod_lines_deleted: u64,
+    pub test_lines_added: u64,
+    pub test_lines_deleted: u64,
+    /// `test_lines_added / prod_lines_added`, or `None` when `prod_lines_added == 0`.
+    pub test_to_prod_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LaneStats {
+    pub lane: String,
+    pub deliveries: u32,
+    pub prod_lines_added: u64,
+    pub prod_lines_deleted: u64,
+    pub test_lines_added: u64,
+    pub test_lines_deleted: u64,
+    /// `test_lines_added / prod_lines_added`, or `None` when `prod_lines_added == 0`.
+    pub test_to_prod_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewerStats {
+    pub model: String,
+    pub reviews: u32,
+    pub first_round_accepts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatsReport {
+    pub window: StatsWindow,
+    pub deliveries: u32,
+    pub by_model: Vec<ModelStats>,
+    pub by_lane: Vec<LaneStats>,
+    pub by_reviewer: Vec<ReviewerStats>,
+}
+
+/// Current wall-clock time as Unix seconds (for CLI/MCP callers; tests inject a fixed timestamp).
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Read all delivery records from non-merge commits reachable from `HEAD` within the last `days`
+/// days ending at `now_unix` (committer date). Reused by both `stats` and `retro`.
+pub fn collect_deliveries(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    days: u32,
+    now_unix: u64,
+) -> Result<Vec<DeliveryRecord>> {
+    if days == 0 {
+        return Err(MetricsError::InvalidDays.into());
+    }
+    let invalid = |message: String| Error::InvalidConfig {
+        path: repo_root.join(CONFIG_FILE_NAME),
+        message,
+    };
+    if !is_valid_trailer_token(&config.trailer) {
+        return Err(invalid(format!(
+            "`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{}`",
+            config.trailer
+        )));
+    }
+    if let Some(problem) = work_items_dir_problem(&config.work_items_dir) {
+        return Err(invalid(problem));
+    }
+
+    let top = ensure_worktree_root(repo_root)?;
+    let since_unix = window_start(days, now_unix);
+    let entries = query_delivery_log(&top, &config.trailer, since_unix, now_unix)?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let work_items_dir = portable_path(Path::new(&config.work_items_dir));
+    let specs: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let id = entry.work_items.first().map(String::as_str).unwrap_or("");
+            format!("{}^:{work_items_dir}/{id}.md", entry.oid)
+        })
+        .collect();
+    let blobs = read_git_blobs(&top, &specs)?;
+
+    let mut records = Vec::with_capacity(entries.len());
+    for (entry, blob) in entries.into_iter().zip(blobs) {
+        let Some(work_item) = entry.work_items.into_iter().next() else {
+            continue;
+        };
+        let fiche_path = format!("{work_items_dir}/{work_item}.md");
+        let lane = lane_from_fiche_blob(&fiche_path, blob.as_deref());
+        let counts = classify_numstat(&entry.numstat, &work_items_dir);
+        records.push(DeliveryRecord {
+            commit: entry.oid,
+            delivered_at_unix: entry.committed_at_unix,
+            work_item,
+            lane,
+            impl_model: entry.impl_model,
+            reviewer_model: entry.reviewer_model,
+            review_rounds: entry.review_rounds,
+            prod_lines_added: counts.prod_added,
+            prod_lines_deleted: counts.prod_deleted,
+            test_lines_added: counts.test_added,
+            test_lines_deleted: counts.test_deleted,
+        });
+    }
+    Ok(records)
+}
+
+/// Collect deliveries for the window `[now_unix - days * 86400, now_unix]` and aggregate them into
+/// a [`StatsReport`].
+pub fn compute_stats(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    days: u32,
+    now_unix: u64,
+) -> Result<StatsReport> {
+    let records = collect_deliveries(repo_root, config, days, now_unix)?;
+    Ok(aggregate_stats(&records, days, now_unix))
+}
+
+fn lane_from_fiche_blob(path: &str, blob: Option<&[u8]>) -> String {
+    let Some(raw) = blob.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+        return UNKNOWN_LANE.to_string();
+    };
+    match parse_work_item(Path::new(path), raw) {
+        Ok((meta, _)) if !meta.lane.trim().is_empty() => meta.lane,
+        _ => UNKNOWN_LANE.to_string(),
+    }
 }

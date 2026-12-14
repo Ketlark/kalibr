@@ -173,14 +173,50 @@ fn text_that_merely_mentions_the_trailer_is_not_an_injection() {
 }
 
 #[test]
+fn reserved_trailer_injection_catches_delivery_and_review_trailers() {
+    for (msg, expected) in [
+        ("feat: x\n\nWork-Item: B", Some((3, "Work-Item"))),
+        (
+            "feat: x\n\nImpl-Model: claude-opus",
+            Some((3, "Impl-Model")),
+        ),
+        (
+            "feat: x\n\n  impl-model : claude-opus",
+            Some((3, "Impl-Model")),
+        ),
+        (
+            "feat: x\n\nReviewer-Model: gpt-5",
+            Some((3, "Reviewer-Model")),
+        ),
+        ("feat: x\n\n\treview-rounds: 2", Some((3, "Review-Rounds"))),
+        ("feat: x\n\nThe Impl-Model: trailer is added later", None),
+    ] {
+        assert_eq!(
+            find_reserved_trailer_injection(msg, "Work-Item"),
+            expected,
+            "{msg:?}"
+        );
+    }
+}
+
+#[test]
 fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
     assert_eq!(
-        build_commit_message("feat(core): x\n\nBody.\n\n", "Work-Item", "A-1"),
+        build_commit_message("feat(core): x\n\nBody.\n\n", "Work-Item", "A-1", None),
         "feat(core): x\n\nBody.\n\nWork-Item: A-1\n"
     );
     assert_eq!(
-        build_commit_message("feat(core): x", "Ship-It", "A-1"),
+        build_commit_message("feat(core): x", "Ship-It", "A-1", None),
         "feat(core): x\n\nShip-It: A-1\n"
+    );
+    let review = ReviewTrailers {
+        impl_model: "claude-opus".to_string(),
+        reviewer_model: "gpt-5".to_string(),
+        review_rounds: 2,
+    };
+    assert_eq!(
+        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&review)),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\n"
     );
 }
 

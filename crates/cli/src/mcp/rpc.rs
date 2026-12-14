@@ -434,14 +434,14 @@ mod tests {
     #[test]
     fn unknown_tool_is_invalid_params_and_never_executes() {
         let (response, calls) = run(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delivery_stats"}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delivery_retro"}}"#,
         );
         let response = response.unwrap_or_default();
         assert_error(&response, &json!(3), INVALID_PARAMS);
         assert!(
             response["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("delivery_stats"))
+                .is_some_and(|m| m.contains("delivery_retro"))
         );
         assert!(calls.is_empty());
     }

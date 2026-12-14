@@ -236,17 +236,31 @@ fn assert_delivered(root: &Path) {
 }
 
 fn approve(repo: &TempRepo, impl_model: &str, reviewer_model: &str) -> ReviewStatus {
+    approve_with(repo, impl_model, reviewer_model, ReviewVerdict::Accept, 1)
+}
+
+fn approve_with(
+    repo: &TempRepo,
+    impl_model: &str,
+    reviewer_model: &str,
+    verdict: ReviewVerdict,
+    rounds: u32,
+) -> ReviewStatus {
     let input = ReviewInput {
         impl_model: impl_model.to_string(),
         reviewer_model: reviewer_model.to_string(),
-        verdict: ReviewVerdict::Accept,
-        rounds: 1,
+        verdict,
+        rounds,
         summary: String::new(),
     };
     match record_review(repo.root(), &load_config(repo.root()), ID, input, None) {
         Ok(report) => report.status,
         Err(err) => panic!("record: {err}"),
     }
+}
+
+fn commit_trailers(repo: &TempRepo, commit: &str) -> String {
+    repo.git(&["log", "-1", "--format=%(trailers:unfold)", commit])
 }
 
 fn bare_remote() -> TempDir {
@@ -315,6 +329,8 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
     assert_eq!(repo.git(&["rev-parse", "main"]), commit);
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
     assert_finish_commit(&repo, root, &report, &tip, &DIRTY_CHANGES);
+    // No review receipt was recorded: only the delivery trailer is written.
+    assert_eq!(commit_trailers(&repo, &commit), format!("Work-Item: {ID}"));
     assert_eq!(
         repo.git(&["log", "-1", "--format=%b", "--no-notes"])
             .lines()
@@ -649,6 +665,36 @@ fn message_gate_item_and_trailer_refusals_run_nothing() {
                 &config,
                 ID,
                 "feat(core): x\n\nwork-item : OTHER",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
+                &config,
+                ID,
+                "feat(core): x\n\nImpl-Model: claude-opus",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
+                &config,
+                ID,
+                "feat(core): x\n\n  reviewer-model : gpt-5",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
+                &config,
+                ID,
+                "feat(core): x\n\nREVIEW-ROUNDS: 2",
                 false,
             ),
             FailureReason::TrailerInMessage,
@@ -1070,13 +1116,83 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     assert!(root.join(ITEM).exists());
 
     assert_eq!(
-        approve(&repo, "claude-opus", "gpt-5"),
+        approve_with(&repo, "claude-opus", "gpt-5", ReviewVerdict::Accept, 2),
         ReviewStatus::Approved
     );
     let done = run_in(root, false);
     assert!(done.success, "{done:?}");
     assert_eq!(done.review_status, Some(ReviewStatus::Approved));
+    let commit = done.commit.clone().unwrap_or_default();
+    assert_eq!(
+        commit_trailers(&repo, &commit),
+        format!(
+            "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2"
+        )
+    );
     assert_delivered(root);
+}
+
+#[test]
+fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
+    // Review is not required (empty `required_on`): a non-accept or stale receipt writes no
+    // review trailers, while a current `accept` receipt writes all three after `Work-Item:`.
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            assert_eq!(
+                approve_with(
+                    &repo,
+                    "claude-opus",
+                    "gpt-5",
+                    ReviewVerdict::FixBeforeMerge,
+                    1
+                ),
+                ReviewStatus::NotRequired
+            );
+            let done = run_in(repo.root(), false);
+            assert!(done.success, "{done:?}");
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!("Work-Item: {ID}")
+            );
+        });
+        s.spawn(|| {
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            assert_eq!(
+                approve_with(&repo, "claude-opus", "gpt-5", ReviewVerdict::Accept, 1),
+                ReviewStatus::NotRequired
+            );
+            repo.write("docs/f.md", "edited after review\n");
+            let done = run_in(repo.root(), false);
+            assert!(done.success, "{done:?}");
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!("Work-Item: {ID}")
+            );
+        });
+        s.spawn(|| {
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            assert_eq!(
+                approve_with(
+                    &repo,
+                    "gemini-4-neon",
+                    "claude-opus",
+                    ReviewVerdict::Accept,
+                    1
+                ),
+                ReviewStatus::NotRequired
+            );
+            let done = run_in(repo.root(), false);
+            assert!(done.success, "{done:?}");
+            assert_eq!(done.review_status, Some(ReviewStatus::NotRequired));
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!(
+                    "Work-Item: {ID}\nImpl-Model: gemini-4-neon\nReviewer-Model: claude-opus\nReview-Rounds: 1"
+                )
+            );
+        });
+    });
 }
 
 #[test]

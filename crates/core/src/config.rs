@@ -681,7 +681,7 @@ mod tests {
         }
         assert!(
             !template.contains("metrics_file"),
-            "generated template must omit metrics_file until CORE-METRICS-LEDGER exists"
+            "generated template omits unused metrics_file"
         );
         // Also verify `init_in` actually writes the template, not an empty file.
         let root = TempDir::new("init-template");

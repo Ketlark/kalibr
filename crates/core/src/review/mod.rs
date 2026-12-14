@@ -66,6 +66,20 @@ pub struct ReviewReport {
     /// of the JSON contract: `finish` compares it with the candidate tree it pinned.
     #[serde(skip)]
     pub tree: String,
+    /// `true` iff `receipt` exists and matches both the canonical `base` and `fingerprint`.
+    /// Not part of the JSON contract: `finish` uses it to decide whether to write review trailers
+    /// even when `status` is `not_required`.
+    #[serde(skip)]
+    pub receipt_current: bool,
+}
+
+impl ReviewReport {
+    /// Current receipt with verdict `accept`, regardless of whether the review was required.
+    pub fn current_accepted_receipt(&self) -> Option<&ReviewReceipt> {
+        self.receipt
+            .as_ref()
+            .filter(|r| self.receipt_current && r.verdict == ReviewVerdict::Accept)
+    }
 }
 
 /// Evaluate the review policy of `work_item_id` against the diff relative to `base`
@@ -293,6 +307,9 @@ impl Context {
             r.base = self.canonical_base(&r.base);
             r
         });
+        let receipt_current = comparable
+            .as_ref()
+            .is_some_and(|r| r.fingerprint == snapshot.fingerprint && r.base == self.base);
         let status = status_of(
             review,
             &snapshot.matched_paths,
@@ -310,6 +327,7 @@ impl Context {
             status,
             receipt,
             tree: snapshot.tree,
+            receipt_current,
         }
     }
 }

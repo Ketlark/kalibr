@@ -35,7 +35,7 @@ use crate::git::{ensure_worktree_root, is_valid_trailer_token};
 use crate::review::{ReviewStatus, WorkTreeSnapshot};
 use crate::work_item::{Board, work_items_dir_problem};
 
-use validate::{Failure, default_hint};
+use validate::{Failure, ReviewTrailers, default_hint};
 pub use validate::{find_trailer_injection, validate_commit_message};
 
 /// The strictly ordered steps of a finish. There is no rebase step: finish never rewrites
@@ -274,6 +274,7 @@ struct Run {
     commit_paths: Vec<String>,
     // Progress.
     review_status: Option<ReviewStatus>,
+    review_trailers: Option<ReviewTrailers>,
     gate: Option<GateReport>,
     commit: Option<String>,
     integration: Option<Integration>,
@@ -307,6 +308,7 @@ impl Run {
             expected_tree: text(),
             commit_paths: Vec::new(),
             review_status: None,
+            review_trailers: None,
             gate: None,
             commit: None,
             integration: None,

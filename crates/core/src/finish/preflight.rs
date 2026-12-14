@@ -4,8 +4,8 @@ use crate::review::WorkTreeSnapshot;
 use crate::work_item::{Board, portable_path};
 
 use super::validate::{
-    Failure, ensure, find_trailer_injection, index_problems, list_names, submodule_changes,
-    submodule_message, validate_commit_message,
+    Failure, ensure, find_reserved_trailer_injection, index_problems, list_names,
+    submodule_changes, submodule_message, validate_commit_message,
 };
 use super::{FailureReason as R, Run, StepResult, short};
 
@@ -22,9 +22,10 @@ impl Run {
     pub(super) fn pre_flight(&mut self) -> StepResult {
         validate_commit_message(&self.message)
             .map_err(|problem| Failure::new(R::InvalidMessage, problem))?;
-        let trailer = &self.config.trailer;
-        if let Some(line) = find_trailer_injection(&self.message, trailer) {
-            let why = format!("line {line} of the message starts with `{trailer}:`");
+        if let Some((line, key)) =
+            find_reserved_trailer_injection(&self.message, &self.config.trailer)
+        {
+            let why = format!("line {line} of the message starts with `{key}:`");
             return Err(Failure::new(R::TrailerInMessage, why));
         }
         ensure(self.config.gate.is_some(), R::GateNotConfigured, || {

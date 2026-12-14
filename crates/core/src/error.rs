@@ -50,6 +50,9 @@ pub enum Error {
     #[error(transparent)]
     Check(#[from] crate::check::CheckError),
 
+    #[error(transparent)]
+    Metrics(#[from] crate::metrics::MetricsError),
+
     #[error("repository state not supported by review: {reason}")]
     UnsupportedRepoState { reason: String },
 }

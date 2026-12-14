@@ -205,7 +205,8 @@ fn full_delivery_loop_over_stdio() {
             "run_gate",
             "review_status",
             "review_record",
-            "finish_item"
+            "finish_item",
+            "delivery_stats",
         ]
     );
     for tool in tools {
@@ -294,9 +295,22 @@ fn full_delivery_loop_over_stdio() {
     );
     assert!(repo.git(&["status", "--porcelain"]).is_empty());
 
-    // The item is delivered: it is no longer ready.
+    // The item is delivered: it is no longer ready, and `delivery_stats` sees it with its
+    // review trailers and numstat line counts.
     let ready = session.call("list_ready_items", json!({}));
     assert_eq!(payload(&ready)["items"], json!([]));
+
+    let stats = session.call("delivery_stats", json!({}));
+    assert_eq!(stats["isError"], false, "{stats}");
+    assert_text_matches_structured(&stats);
+    assert_eq!(payload(&stats)["deliveries"], 1);
+    assert_eq!(payload(&stats)["window"]["days"], 14);
+    assert_eq!(payload(&stats)["by_model"][0]["model"], "claude-opus");
+    assert_eq!(payload(&stats)["by_model"][0]["first_round_accepts"], 1);
+    assert_eq!(
+        payload(&stats)["by_reviewer"][0]["model"],
+        "codex/gpt-6.2-sol"
+    );
 
     session.finish();
 }
@@ -321,7 +335,7 @@ fn bad_input_is_answered_and_never_ends_the_session() {
     assert_eq!(method["error"]["code"], -32601);
 
     // Unknown tool: a protocol error.
-    let unknown = session.request("tools/call", json!({ "name": "delivery_stats" }));
+    let unknown = session.request("tools/call", json!({ "name": "delivery_retro" }));
     assert_eq!(unknown["error"]["code"], -32602);
 
     // Invalid arguments: a tool error the model can correct, naming the problem.

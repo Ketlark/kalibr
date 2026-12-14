@@ -8,7 +8,7 @@
   - a minimal **shared kernel**: `git/{mod,process,repo,rules}.rs` (single `git` spawn core and env scrubbing, shared read-only repo queries, shared ref/quoting/scratch-dir helpers), `config.rs`, and `error.rs` (root `Error` holding shared infra/config variants and wrapping slice errors via `#[error(transparent)]`);
   - cohesive **feature slice directories**: `work_item/` (`WorkItemError`), `gate/` (`GateError`), `review/` (`ReviewError`), `check/` (`CheckError`), `finish/`, and `metrics/`, each re-exporting its public API from `mod.rs` with private or `pub(crate)` internal submodules.
 - **`crates/cli` (`kalibr`)**: thin executable exposing:
-  - human and `--json` CLI subcommands (`init`, `config`, `new`, `ready`, `board`, `show`, `gate`, `finish`, `check`, `update`; `stats` is hidden from `--help` until `CORE-METRICS-LEDGER` is implemented);
+  - human and `--json` CLI subcommands (`init`, `config`, `new`, `ready`, `board`, `show`, `gate`, `review`, `finish`, `check`, `stats`, `update`);
   - `kalibr mcp`, a synchronous JSON-RPC 2.0 `stdio` MCP server backed directly by `kalibr-core`.
 - **`adapters/`**: thin integration skins that never reimplement core logic:
   - `adapters/paseo/`: Paseo plugin calling `kalibr ... --json` via `execCommand` and rendering native Paseo UI surfaces.
@@ -24,7 +24,7 @@ The architectural boundaries above are enforced deterministically on every `carg
   2. **Scrub right after construction.** Every other construction — a `Command::new(` in `crates/core/src/git/process.rs`, or *any mention* of an allowlisted builder (call, bare function reference such as `unwrap_or_else(shell_command)`, turbofish) — must be the initializer of `let mut <x> = …;`, and the very next statement, in the same block, must be `[path::]scrub_git_env(&mut <x>);` (trailing commas and whitespace are accepted). A conditional (`if …`), closure-deferred, combinator-wrapped, later, or wrong-variable scrub is a violation, as is a command that is not bound with `let mut`.
 
   Known limits: macros that build the executable name or the whole command dynamically; type aliases (`type C = Command;`); returning a command through a wrapper type or alias; a scrubbed command that is mutated afterwards (for example `.env("GIT_DIR", …)` — the per-call overrides applied after the scrub in the `review` lot's `run_git` are intentional and are not distinguished from a hostile one); exotic brace or const-generic function headers. `"git".to_string()` outside the allowlist is caught only by rule 1.
-- **JSON wire contract stability (`schema_version = 1`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`), three `finish` fixtures (a delivery with an uncommitted implementation, a failed gate, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 1`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. The `gate` and `finish` contract checks are Unix-only (`sh -c`); every other check runs on all platforms.
+- **JSON wire contract stability (`schema_version = 1`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `stats`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`, `new`, populated `stats`), three `finish` fixtures (a delivery with an uncommitted implementation, a failed gate, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 1`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. The `gate` and `finish` contract checks are Unix-only (`sh -c`); every other check runs on all platforms.
 - **Self-board hygiene** (`crates/core/tests/invariants.rs` — `guard_4_*`): runs `Board::load` on the repository root (read-only) and asserts zero parse errors and zero dependency cycles among open work items. The check is skipped, with a diagnostic, only when the checkout has no `.git` file or directory at its root (for example a source tarball). Once `.git` exists — a clone, a linked worktree where it is a file, or a shallow CI checkout — any config, git discovery or `Board::load` failure fails the test.
 
 ## 2. Repository contract (`.delivery.toml`)
@@ -34,7 +34,7 @@ work_items_dir = "docs/work-items"
 trailer = "Work-Item"
 base_branch = "main"
 finish_mode = "merge" # "merge" | "pr"
-metrics_file = ".kalibr/deliveries.jsonl"
+# metrics_file is still accepted and kept in `config --json` for schema v1 compatibility, but is unused (stats are read from Git trailers and numstat).
 
 [gate]
 command = "cargo test --workspace"
@@ -46,7 +46,7 @@ required_on = ["crates/core/**"]
 
 ### Initialization (`kalibr init`)
 
-`kalibr init [--force] [--agents] [--json]` scaffolds `.delivery.toml` (detecting `base_branch` from `refs/remotes/origin/HEAD`, local `main`/`master`, or the current branch, and writing an active `[gate]` when `Cargo.toml`, `package.json` with a `test` script, `go.mod`, or `pyproject.toml` with a `[tool.pytest` table is found; `metrics_file` is omitted from the generated template though still accepted) and `<work_items_dir>` (default `docs/work-items`). Fails if `.delivery.toml` already exists unless `--force` is passed. With `--agents`, creates or idempotently updates a marker-delimited kalibr section (`<!-- kalibr:start -->` / `<!-- kalibr:end -->`) in `AGENTS.md` without modifying text outside the markers. In `--json` mode, `data` is `{ "config_path": "<path>", "work_items_path": "<path>", "base_branch": "<branch>", "gate": "<command>" | null }`.
+`kalibr init [--force] [--agents] [--json]` scaffolds `.delivery.toml` (detecting `base_branch` from `refs/remotes/origin/HEAD`, local `main`/`master`, or the current branch, and writing an active `[gate]` when `Cargo.toml`, `package.json` with a `test` script, `go.mod`, or `pyproject.toml` with a `[tool.pytest` table is found; the unused `metrics_file` key is omitted from the generated template though still accepted and serialized by `config --json`) and `<work_items_dir>` (default `docs/work-items`). Fails if `.delivery.toml` already exists unless `--force` is passed. With `--agents`, creates or idempotently updates a marker-delimited kalibr section (`<!-- kalibr:start -->` / `<!-- kalibr:end -->`) in `AGENTS.md` without modifying text outside the markers. In `--json` mode, `data` is `{ "config_path": "<path>", "work_items_path": "<path>", "base_branch": "<branch>", "gate": "<command>" | null }`.
 
 ### Gate execution & JSON payload
 
@@ -139,7 +139,7 @@ The gate and any configured hook or filter are trusted repository code; finish i
 
 - **`pre_flight`** (read-only), in this order:
   - the header of `-m` is a Conventional Commit (lowercase type; a body must follow a blank line; repeated `-m` are joined by blank lines like `git commit`; `invalid_message`);
-  - no line of the message starts with `<trailer>:` (case-insensitive, optional space before the colon, leading whitespace included): the trailer is added by kalibr and cannot be supplied (`trailer_in_message`);
+  - no line of the message starts with `<trailer>:`, `Impl-Model:`, `Reviewer-Model:`, or `Review-Rounds:` (case-insensitive, optional space before the colon, leading whitespace included): these trailers are added by kalibr and cannot be supplied (`trailer_in_message`);
   - `[gate]` is configured (`gate_not_configured`); `HEAD` is on a local branch with a commit (`head_unavailable`); `base_branch` is an existing **local branch**, checked with `git show-ref --verify refs/heads/<base>` so a tag, a remote ref or a revision expression cannot stand in for it (`base_not_local_branch`); in `pr` mode the branch is not the base (`on_base_branch`). The base and branch object ids are pinned here;
   - **no operation in progress**: none of `MERGE_HEAD`, `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` exists (located with `git rev-parse --git-path`, so linked worktrees are right; `operation_in_progress`);
   - **no unmerged index entries** (`unmerged_index`) and **no hidden index state**: no `assume-unchanged` or `skip-worktree` entry, which also covers sparse checkout (`git ls-files -v`; `hidden_index_state`). fsmonitor-valid bits are not refused: the snapshot clears them;
@@ -153,7 +153,7 @@ The gate and any configured hook or filter are trusted repository code; finish i
     - **there are uncommitted changes on the base branch** (`dirty_working_tree`, hint `git switch -c <branch>`, which carries the changes along): on the base branch the delivery commit is the integration, so an implementation would reach the base unreviewed by a branch. A **clean** tree on the base branch is accepted, with limited review assurance (the diff against the base is empty, so a review policy matches nothing).
 - **`gate`**: `run_gate` with `base = base_branch`, on the working tree. Afterwards, **even when the gate exits non-zero**, finish checks `HEAD` (ref and oid), the operation markers and a **second snapshot**: a moved or switched `HEAD`, a new operation marker, a candidate tree oid that is not identical to the pinned one, or staged content that now differs from the working tree (a gate that stages other content and restores the file), or a submodule that is now out of sync is `gate_side_effects` (the message names the changed paths); a non-zero gate that also changed the repository is `gate_failed` with those changes in the message. finish itself changed nothing, so there is nothing to undo; the report keeps the gate output.
 - **`review_check`**: `check_review_policy_in` against the base branch (`refs/heads/<base>`, merge base computed from the pinned object id), run **after** the gate, on the snapshot taken after the gate (so a real run captures two snapshots, a dry run one). The review must have judged the pinned candidate tree oid (`ReviewReport::tree`, not serialized): otherwise `review_unavailable`. Only `approved` and `not_required` pass (`review_not_satisfied`, with the status in `review_status`; a review-layer error is `review_unavailable`). The receipt fingerprint covers the uncommitted tree, so a review recorded for a tree that was edited since is `stale`. Receipt identity uses the canonical base, so `kalibr review record` with its defaults is `approved` for finish.
-- **`commit`**: `git add -A`, `git rm -q -- <work_items_dir>/<ID>.md`, then `git commit -q -m "<message>\n\n<trailer>: <ID>"`. **No hook runs during the Commit step**: all of them run with `core.hooksPath` pointing at an empty private directory, so `pre-commit`, `commit-msg`, `post-index-change` and `post-commit` are all off. The gate is the authority and the commit only adds the reviewed tree minus the item, while a hook that rewrites files, the index, the message or the commit (`git commit --amend`) would put content nobody reviewed on the branch, and on the base branch directly on the base. Identity and signing settings still apply. If any of the three commands fails (identity, signing, ...), finish runs `git reset -q` and `git checkout -- <item>` (`commit_failed`): **the index is reset to `HEAD`** (a path that was staged is now untracked or modified, as before the staging) and the item file is restored, while **every content change stays in the working tree**. On success finish verifies the new commit in one place, `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)`: the parent must be exactly the old `HEAD`, the tree oid exactly the expected tree and the trailer exactly `<ID>`; otherwise `commit_failed` and the commit stays on the branch (`data.commit` names it): on a feature branch nothing is integrated, on the base branch the commit already is the base tip; either way the hint gives `git reset -q --mixed <old HEAD> && git --literal-pathspecs checkout -- <item>`. This verification is defense in depth: with the hooks skipped it can only fail through unusual configuration (a template or `commit.cleanup`, a trailer config, a clean filter whose output depends on the environment).
+- **`commit`**: `git add -A`, `git rm -q -- <work_items_dir>/<ID>.md`, then `git commit -q -m "<message>\n\n<trailer>: <ID>"`. When `review_check` found a current receipt with verdict `accept` (whether the review was required or not), `Impl-Model: <impl_model>`, `Reviewer-Model: <reviewer_model>` and `Review-Rounds: <rounds>` are appended directly after `<trailer>: <ID>` in the same trailer paragraph; otherwise no review trailer is written (there is no `Review-Verdict` trailer because `finish` only ever delivers accepted reviews). **No hook runs during the Commit step**: all of them run with `core.hooksPath` pointing at an empty private directory, so `pre-commit`, `commit-msg`, `post-index-change` and `post-commit` are all off. The gate is the authority and the commit only adds the reviewed tree minus the item, while a hook that rewrites files, the index, the message or the commit (`git commit --amend`) would put content nobody reviewed on the branch, and on the base branch directly on the base. Identity and signing settings still apply. If any of the three commands fails (identity, signing, ...), finish runs `git reset -q` and `git checkout -- <item>` (`commit_failed`): **the index is reset to `HEAD`** (a path that was staged is now untracked or modified, as before the staging) and the item file is restored, while **every content change stays in the working tree**. On success finish verifies the new commit in one place, `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)`: the parent must be exactly the old `HEAD`, the tree oid exactly the expected tree and the trailer exactly `<ID>`; otherwise `commit_failed` and the commit stays on the branch (`data.commit` names it): on a feature branch nothing is integrated, on the base branch the commit already is the base tip; either way the hint gives `git reset -q --mixed <old HEAD> && git --literal-pathspecs checkout -- <item>`. This verification is defense in depth: with the hooks skipped it can only fail through unusual configuration (a template or `commit.cleanup`, a trailer config, a clean filter whose output depends on the environment).
 - **`integrate`**:
   - `merge`, current branch is the base: the delivery commit is already on the base (`method: "current_branch"`).
   - `merge`, the base is checked out in **another worktree** (matched on `branch refs/heads/<base>` of `git worktree list --porcelain -z`): that worktree must be clean (`git status --porcelain --ignore-submodules=none` empty; otherwise `integrate_target_dirty` **before it is touched**) and its `HEAD` must still be the pinned base oid (`ref_moved` otherwise, so even a compatible fast-forward during the gate is caught). These two checks and the `merge --ff-only` that follows are separate Git invocations: a change to that worktree's `HEAD` or files between them is a **residual race** that finish does not lock out (`--ff-only` and `--no-overwrite-ignore` still make Git refuse an incompatible update). Then `git -C <worktree> merge -q --ff-only --no-overwrite-ignore <commit>`: Git refuses to overwrite an **ignored** file there (a local `.env` the feature branch also tracks), which is reported as `git_error` with Git's message and the base worktree untouched (`method: "worktree_sync"`).
@@ -334,6 +334,77 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 - `trailer_without_delivery` (`error`, `--since` only): a commit carries `<trailer>: <ID>` without deleting `<work_items_dir>/<ID>.md`.
 - `unreviewed_path_change` (`warn`, `--since` only): a commit touches at least one path matching `[review].required_on` and carries no delivery trailer at all.
 
+### Delivery stats (`kalibr stats`)
+
+`kalibr stats [--days N] [--json]` (default `14` days; `days >= 1`) computes empirical delivery metrics strictly from Git history (no ledger file, no database, no LLM transcripts).
+
+- **Source commits**: one `git log --no-merges --no-renames --root --ignore-submodules=none --numstat -z` over commits reachable from `HEAD` whose committer date falls in `[now_unix - days * 86400, now_unix]` and that carry `<trailer>: <ID>` (empty on an unborn `HEAD`). Review metadata is read from `Impl-Model`, `Reviewer-Model` and `Review-Rounds` trailers (all optional for deliveries without review trailers).
+- **Lane lookup**: read from the work-item fiche deleted by the delivery commit (`<commit>^:<work_items_dir>/<ID>.md`) via a single `git cat-file --batch` call and parsed with `parse_work_item`. Missing or unparseable fiches fall back to `"unknown"`.
+- **Prod vs. test line counts**: computed from `--numstat`. Paths under `work_items_dir` are excluded. Binary entries (`-`) count as `0` lines. A repo-relative `/`-separated path is classified as a **test** path if:
+  - any directory component is `tests`, `test`, `__tests__`, or `spec`, or
+  - its file name is `tests.rs` or matches `*_test.*`, `*.test.*`, `*_spec.*`, `*.spec.*`, or `test_*.py`.
+  Every other path counts as **prod**.
+- **Aggregation**: `by_model` groups by `impl_model` (`null` for unrecorded deliveries), ordered by `(deliveries desc, named before null, model asc)`; `by_lane` groups by `lane`, ordered by `(deliveries desc, lane asc)`; `by_reviewer` groups by `reviewer_model` (deliveries with a reviewer), ordered by `(reviews desc, model asc)`. `median_review_rounds` is `null` when no delivery in the bucket carries `Review-Rounds`; `test_to_prod_ratio` is `test_lines_added / prod_lines_added` (`null` when `prod_lines_added == 0`).
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "data": {
+    "window": {
+      "days": 14,
+      "since_unix": 1748790400,
+      "until_unix": 1750000000
+    },
+    "deliveries": 2,
+    "by_model": [
+      {
+        "model": "claude-opus",
+        "deliveries": 1,
+        "reviewed": 1,
+        "first_round_accepts": 1,
+        "median_review_rounds": 1.0,
+        "prod_lines_added": 40,
+        "prod_lines_deleted": 10,
+        "test_lines_added": 20,
+        "test_lines_deleted": 0,
+        "test_to_prod_ratio": 0.5
+      },
+      {
+        "model": null,
+        "deliveries": 1,
+        "reviewed": 0,
+        "first_round_accepts": 0,
+        "median_review_rounds": null,
+        "prod_lines_added": 12,
+        "prod_lines_deleted": 3,
+        "test_lines_added": 0,
+        "test_lines_deleted": 0,
+        "test_to_prod_ratio": 0.0
+      }
+    ],
+    "by_lane": [
+      {
+        "lane": "core",
+        "deliveries": 2,
+        "prod_lines_added": 52,
+        "prod_lines_deleted": 13,
+        "test_lines_added": 20,
+        "test_lines_deleted": 0,
+        "test_to_prod_ratio": 0.38461538461538464
+      }
+    ],
+    "by_reviewer": [
+      {
+        "model": "gpt-5",
+        "reviews": 1,
+        "first_round_accepts": 1
+      }
+    ]
+  }
+}
+```
+
 ## 4. JSON wire contract (`--json`)
 
 Every CLI command invoked with `--json` prints a single JSON object:
@@ -371,7 +442,7 @@ A synchronous, newline-delimited JSON-RPC 2.0 server over `stdin`/`stdout` (`cra
 
 **Streams.** `stdout` carries only JSON-RPC lines, one response per request, flushed after each. The gate and `finish` run with captured output and a null `stdin` (`GateOutput::Capture`), never inheriting the protocol streams. Diagnostics go to `stderr`; a failed `stdout` write ends the session with exit `1`.
 
-**Tools.** `list_ready_items`, `board`, `show_item {id}`, `check`, `run_gate {base?}`, `review_status {id, base?}`, `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}`, `finish_item {id, message, dry_run?}`. Each has an `inputSchema` (`additionalProperties: false`), a description saying when to call it, and `readOnlyHint` / `openWorldHint` annotations. `tools/list` order is fixed. No `delivery_stats` until `CORE-METRICS-LEDGER`. Responses carry no workflow hints.
+**Tools.** `list_ready_items`, `board`, `show_item {id}`, `check`, `run_gate {base?}`, `review_status {id, base?}`, `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}`, `finish_item {id, message, dry_run?}`, `delivery_stats {days?}` (read-only). Each has an `inputSchema` (`additionalProperties: false`), a description saying when to call it, and `readOnlyHint` / `openWorldHint` annotations. `tools/list` order is fixed. Responses carry no workflow hints.
 
 **Results and error mapping.** A tool result is `{content: [{type: "text", text: <json>}], structuredContent: <json>, isError}`, where the JSON is the `data` of the matching command.
 

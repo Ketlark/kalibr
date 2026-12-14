@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
 use crate::git::process::{git_output, git_run, run_git};
-use crate::git::rules::is_valid_trailer_token;
+use crate::git::rules::{
+    IMPL_MODEL_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEWER_MODEL_TRAILER, is_valid_trailer_token,
+};
 
 /// Read-only Git facts used to detect `base_branch` during `kalibr init`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -234,6 +236,26 @@ pub struct DeliveryCommit {
     pub changed_paths: Vec<String>,
 }
 
+fn validate_trailer_config(repo_root: &Path, trailer: &str) -> Result<()> {
+    if !is_valid_trailer_token(trailer) {
+        return Err(Error::InvalidConfig {
+            path: repo_root.join(CONFIG_FILE_NAME),
+            message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
+        });
+    }
+    Ok(())
+}
+
+/// Split `\x1f`-delimited trailer values from a single `%(trailers:...,separator=%x1f)` field.
+fn parse_trailer_values(raw: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(raw)
+        .split('\x1f')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Query first-parent commits in `<since_oid>..HEAD`, collecting each commit's oid,
 /// values for `trailer`, deleted paths, and all changed paths.
 pub fn query_delivery_commits(
@@ -241,12 +263,7 @@ pub fn query_delivery_commits(
     since_oid: &str,
     trailer: &str,
 ) -> Result<Vec<DeliveryCommit>> {
-    if !is_valid_trailer_token(trailer) {
-        return Err(Error::InvalidConfig {
-            path: repo_root.join(CONFIG_FILE_NAME),
-            message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
-        });
-    }
+    validate_trailer_config(repo_root, trailer)?;
     let format_arg =
         format!("--format=%x1e%H%x00%(trailers:key={trailer},valueonly,unfold,separator=%x1f)");
     let range = format!("{since_oid}..HEAD");
@@ -286,17 +303,7 @@ pub(crate) fn parse_delivery_commits(raw: &[u8]) -> Vec<DeliveryCommit> {
         if oid.is_empty() {
             continue;
         }
-        let trailers = parts
-            .next()
-            .map(|raw_trailers| {
-                String::from_utf8_lossy(raw_trailers)
-                    .split('\x1f')
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let trailers = parts.next().map(parse_trailer_values).unwrap_or_default();
 
         let mut deleted_paths = Vec::new();
         let mut changed_paths = Vec::new();
@@ -327,6 +334,229 @@ pub(crate) fn parse_delivery_commits(raw: &[u8]) -> Vec<DeliveryCommit> {
         });
     }
     commits
+}
+
+/// One path's line churn from `git log --numstat -z`. Binary entries (`-`) report `0, 0`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NumstatEntry {
+    pub added: u32,
+    pub deleted: u32,
+    pub path: String,
+}
+
+/// Non-merge delivery commit facts from `git log --numstat -z`, used by `metrics`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeliveryLogEntry {
+    pub oid: String,
+    pub committed_at_unix: u64,
+    pub work_items: Vec<String>,
+    pub impl_model: Option<String>,
+    pub reviewer_model: Option<String>,
+    pub review_rounds: Option<u32>,
+    pub numstat: Vec<NumstatEntry>,
+}
+
+/// Query non-merge commits reachable from `HEAD` within `[since_unix, until_unix]` (committer
+/// date) carrying at least one `<trailer>` value, together with optional review trailers and
+/// `--numstat` entries. Returns an empty list on an unborn `HEAD`.
+pub fn query_delivery_log(
+    repo_root: &Path,
+    trailer: &str,
+    since_unix: u64,
+    until_unix: u64,
+) -> Result<Vec<DeliveryLogEntry>> {
+    validate_trailer_config(repo_root, trailer)?;
+    if !head_exists(repo_root)? {
+        return Ok(Vec::new());
+    }
+    let format_arg = format!(
+        "--format=%x1e%H%x00%ct%x00\
+         %(trailers:key={trailer},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={IMPL_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={REVIEWER_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)"
+    );
+    // Git's approxidate treats `@0` as invalid/now, so omit `--since` / `--until` when `0` and
+    // always enforce exact inclusive `[since_unix, until_unix]` bounds after parsing.
+    let since_arg = (since_unix > 0).then(|| format!("--since=@{since_unix}"));
+    let until_arg = (until_unix > 0).then(|| format!("--until=@{until_unix}"));
+    let mut args = vec![
+        "log",
+        "--no-merges",
+        "--no-renames",
+        "--root",
+        "--ignore-submodules=none",
+        "--numstat",
+        "-z",
+        &format_arg,
+    ];
+    if let Some(ref since) = since_arg {
+        args.push(since);
+    }
+    if let Some(ref until) = until_arg {
+        args.push(until);
+    }
+    args.push("HEAD");
+    let raw = run_git(repo_root, &[], &args, &[], None)?;
+    Ok(parse_delivery_log(&raw)
+        .into_iter()
+        .filter(|entry| {
+            !entry.work_items.is_empty()
+                && entry.committed_at_unix >= since_unix
+                && entry.committed_at_unix <= until_unix
+        })
+        .collect())
+}
+
+/// Parse NUL/RS-delimited `git log --numstat -z` output produced by [`query_delivery_log`].
+pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
+    let mut entries = Vec::new();
+    for record in raw.split(|&b| b == 0x1e) {
+        if record.is_empty() {
+            continue;
+        }
+        let mut parts = record.split(|&b| b == 0);
+        let Some(oid_raw) = parts.next() else {
+            continue;
+        };
+        let oid = String::from_utf8_lossy(oid_raw).trim().to_string();
+        if oid.is_empty() {
+            continue;
+        }
+        let Some(ts_raw) = parts.next() else {
+            continue;
+        };
+        let Ok(committed_at_unix) = String::from_utf8_lossy(ts_raw).trim().parse::<u64>() else {
+            continue;
+        };
+        let work_items = parts.next().map(parse_trailer_values).unwrap_or_default();
+        let impl_model = parts
+            .next()
+            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
+        let reviewer_model = parts
+            .next()
+            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
+        let review_rounds = parts
+            .next()
+            .and_then(|raw| parse_trailer_values(raw).into_iter().next())
+            .and_then(|val| val.parse::<u32>().ok())
+            .filter(|&rounds| rounds >= 1);
+
+        let mut numstat = Vec::new();
+        for item_raw in parts {
+            let item = String::from_utf8_lossy(item_raw);
+            let stripped = item.trim_start_matches(['\n', '\r']);
+            if stripped.is_empty() {
+                continue;
+            }
+            let mut fields = stripped.splitn(3, '\t');
+            let (Some(added_raw), Some(deleted_raw), Some(path)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if path.is_empty() {
+                continue;
+            }
+            let added = added_raw.trim().parse::<u32>().unwrap_or(0);
+            let deleted = deleted_raw.trim().parse::<u32>().unwrap_or(0);
+            numstat.push(NumstatEntry {
+                added,
+                deleted,
+                path: path.to_string(),
+            });
+        }
+
+        entries.push(DeliveryLogEntry {
+            oid,
+            committed_at_unix,
+            work_items,
+            impl_model,
+            reviewer_model,
+            review_rounds,
+            numstat,
+        });
+    }
+    entries
+}
+
+/// Read multiple Git blob objects (`<rev>:<path>`) in a single `git cat-file --batch` call.
+/// Each output slot matches the corresponding entry of `specs` (`None` if missing, non-blob,
+/// or if the spec contains a newline/NUL).
+pub fn read_git_blobs(repo_root: &Path, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut valid_indices = Vec::with_capacity(specs.len());
+    let mut stdin = String::new();
+    for (idx, spec) in specs.iter().enumerate() {
+        if !spec.is_empty() && !spec.contains(['\n', '\r', '\0']) {
+            valid_indices.push(idx);
+            stdin.push_str(spec);
+            stdin.push('\n');
+        }
+    }
+    let mut results = vec![None; specs.len()];
+    if valid_indices.is_empty() {
+        return Ok(results);
+    }
+    let raw = run_git(
+        repo_root,
+        &[],
+        &["cat-file", "--batch"],
+        &[],
+        Some(stdin.as_bytes()),
+    )?;
+    let parsed = parse_cat_file_batch(&raw);
+    for (idx, blob) in valid_indices.into_iter().zip(parsed) {
+        results[idx] = blob;
+    }
+    Ok(results)
+}
+
+/// Parse `git cat-file --batch` output into one `Option<Vec<u8>>` per queried object
+/// (`Some` only for `blob` objects; missing/ambiguous/non-blob entries become `None`).
+pub(crate) fn parse_cat_file_batch(raw: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(nl_rel) = raw[pos..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let header_end = pos + nl_rel;
+        let header = String::from_utf8_lossy(&raw[pos..header_end]);
+        let header = header.trim_end_matches('\r');
+        pos = header_end + 1;
+
+        let mut parts = header.split(' ');
+        let found = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(oid), Some(kind), Some(size_str), None)
+                if !oid.is_empty() && oid.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                size_str.parse::<usize>().ok().map(|size| (kind, size))
+            }
+            _ => None,
+        };
+        let Some((kind, size)) = found else {
+            out.push(None);
+            continue;
+        };
+        if pos.saturating_add(size) > raw.len() {
+            out.push(None);
+            break;
+        }
+        let content = &raw[pos..pos + size];
+        pos += size;
+        if raw.get(pos) == Some(&b'\n') {
+            pos += 1;
+        }
+        if kind == "blob" {
+            out.push(Some(content.to_vec()));
+        } else {
+            out.push(None);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -458,6 +688,88 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     changed_paths: vec!["docs/work-items/B.md".to_string()],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn parses_delivery_log_with_review_trailers_and_numstat_including_binary() {
+        assert!(parse_delivery_log(b"").is_empty());
+
+        let raw = concat!(
+            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0",
+            "\n12\t3\tsrc/lib.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
+            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0",
+            "\n5\t0\ttests/a.rs\0",
+            // Invalid rounds (0 or non-numeric) becomes None; empty diff stays empty.
+            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0",
+        );
+        assert_eq!(
+            parse_delivery_log(raw.as_bytes()),
+            vec![
+                DeliveryLogEntry {
+                    oid: "1111111111111111111111111111111111111111".to_string(),
+                    committed_at_unix: 1_700_000_100,
+                    work_items: vec!["CORE-1".to_string()],
+                    impl_model: Some("claude-opus".to_string()),
+                    reviewer_model: Some("gpt-5".to_string()),
+                    review_rounds: Some(2),
+                    numstat: vec![
+                        NumstatEntry {
+                            added: 12,
+                            deleted: 3,
+                            path: "src/lib.rs".to_string(),
+                        },
+                        NumstatEntry {
+                            added: 0,
+                            deleted: 0,
+                            path: "assets/logo.png".to_string(),
+                        },
+                        NumstatEntry {
+                            added: 0,
+                            deleted: 15,
+                            path: "docs/work-items/CORE-1.md".to_string(),
+                        },
+                    ],
+                },
+                DeliveryLogEntry {
+                    oid: "2222222222222222222222222222222222222222".to_string(),
+                    committed_at_unix: 1_700_000_200,
+                    work_items: vec!["CORE-2".to_string()],
+                    impl_model: None,
+                    reviewer_model: None,
+                    review_rounds: None,
+                    numstat: vec![NumstatEntry {
+                        added: 5,
+                        deleted: 0,
+                        path: "tests/a.rs".to_string(),
+                    }],
+                },
+                DeliveryLogEntry {
+                    oid: "3333333333333333333333333333333333333333".to_string(),
+                    committed_at_unix: 1_700_000_300,
+                    work_items: vec!["CORE-3".to_string()],
+                    impl_model: Some("m1".to_string()),
+                    reviewer_model: Some("m2".to_string()),
+                    review_rounds: None,
+                    numstat: vec![],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_cat_file_batch_blobs_missing_and_non_blobs() {
+        assert!(parse_cat_file_batch(b"").is_empty());
+
+        let raw = concat!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa blob 5\nhello\n",
+            "1111^:docs/work-items/NOPE.md missing\n",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb tree 4\ntree\n",
+            "cccccccccccccccccccccccccccccccccccccccc blob 3\na\nb\n",
+        );
+        assert_eq!(
+            parse_cat_file_batch(raw.as_bytes()),
+            vec![Some(b"hello".to_vec()), None, None, Some(b"a\nb".to_vec()),]
         );
     }
 }

@@ -1,4 +1,4 @@
-//! Wiring tests for `init`, `config`, the stubbed `stats` command, and human-mode errors.
+//! Wiring tests for `init`, `config`, `stats`, and human-mode errors.
 
 mod common;
 
@@ -143,12 +143,23 @@ fn config_human_json_and_missing_error_on_stderr() {
 }
 
 #[test]
-fn stubbed_stats_is_hidden_from_help_and_emits_not_implemented() {
-    let dir = TempDir::new("cli-stubs");
-    let (help_out, json_out, human_out) = std::thread::scope(|s| {
-        let help = s.spawn(|| kalibr(&dir, &["--help"]));
-        let j = s.spawn(|| kalibr(&dir, &["--json", "stats", "--days", "7"]));
-        let h = s.spawn(|| kalibr(&dir, &["stats"]));
+fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
+    let repo = TempRepo::new();
+    repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");
+    repo.write_item("CORE-1", "lane = \"core\"\n", "Body\n");
+    repo.commit_all("chore: seed");
+    assert!(fs::remove_file(repo.root().join("docs/work-items/CORE-1.md")).is_ok());
+    repo.write("src/lib.rs", "pub fn ok() {}\n");
+    repo.write("tests/ok.rs", "fn t() {}\n");
+    repo.commit_all(
+        "feat(core): ship\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1",
+    );
+
+    let (help_out, json_out, human_out, zero_out) = std::thread::scope(|s| {
+        let help = s.spawn(|| kalibr(&repo, &["--help"]));
+        let j = s.spawn(|| kalibr(&repo, &["--json", "stats", "--days", "7"]));
+        let h = s.spawn(|| kalibr(&repo, &["stats"]));
+        let z = s.spawn(|| kalibr(&repo, &["--json", "stats", "--days", "0"]));
         let Ok(help) = help.join() else {
             panic!("help worker panicked");
         };
@@ -158,34 +169,50 @@ fn stubbed_stats_is_hidden_from_help_and_emits_not_implemented() {
         let Ok(h) = h.join() else {
             panic!("stats human worker panicked");
         };
-        (help, j, h)
+        let Ok(z) = z.join() else {
+            panic!("stats zero worker panicked");
+        };
+        (help, j, h, z)
     });
 
     assert_eq!(help_out.status.code(), Some(0));
     let help_stdout = String::from_utf8_lossy(&help_out.stdout);
     assert!(
-        !help_stdout
+        help_stdout
             .lines()
             .any(|l| l.trim_start().starts_with("stats")),
-        "`stats` must be hidden from --help:\n{help_stdout}"
+        "`stats` must appear in --help:\n{help_stdout}"
     );
 
-    assert_eq!(json_out.status.code(), Some(1));
+    assert_eq!(json_out.status.code(), Some(0));
     assert!(json_out.stderr.is_empty());
     let val = parse_json(&json_out);
     assert_eq!(val["schema_version"], 1);
-    assert_eq!(val["ok"], false);
-    let msg = val["error"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("stats") && msg.contains("CORE-METRICS-LEDGER"),
-        "{msg}"
-    );
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["data"]["window"]["days"], 7);
+    assert_eq!(val["data"]["deliveries"], 1);
+    assert_eq!(val["data"]["by_model"][0]["model"], "claude-opus");
+    assert_eq!(val["data"]["by_lane"][0]["lane"], "core");
+    assert_eq!(val["data"]["by_reviewer"][0]["model"], "gpt-5");
 
-    assert_eq!(human_out.status.code(), Some(1));
-    assert!(human_out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&human_out.stderr);
+    assert_eq!(human_out.status.code(), Some(0));
+    assert!(human_out.stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&human_out.stdout);
     assert!(
-        stderr.contains("error: ") && stderr.contains("not yet implemented"),
-        "{stderr}"
+        stdout.contains("delivery stats (last 14 days): 1 delivery"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("claude-opus"), "{stdout}");
+    assert!(stdout.contains("core"), "{stdout}");
+    assert!(stdout.contains("gpt-5"), "{stdout}");
+
+    assert_eq!(zero_out.status.code(), Some(1));
+    assert!(zero_out.stderr.is_empty());
+    let err = parse_json(&zero_out);
+    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["ok"], false);
+    assert!(
+        err["error"].as_str().is_some_and(|m| m.contains("days")),
+        "{err}"
     );
 }

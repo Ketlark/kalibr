@@ -1,6 +1,18 @@
 use crate::error::Error;
+use crate::git::{
+    IMPL_MODEL_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER,
+};
 
 use super::FailureReason;
+
+/// Review facts written as Git trailers on the delivery commit when a current accepted receipt
+/// was present during `review_check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReviewTrailers {
+    pub(super) impl_model: String,
+    pub(super) reviewer_model: String,
+    pub(super) review_rounds: u32,
+}
 
 /// Validate the Conventional Commit header (first line) of `message`:
 /// `<type>[(<scope>)][!]: <subject>` with a lowercase `<type>`, a non-empty scope without
@@ -58,18 +70,55 @@ pub fn find_trailer_injection(message: &str, trailer: &str) -> Option<usize> {
     let key = trailer.to_ascii_lowercase();
     message
         .lines()
-        .position(|line| {
-            let lower = line.trim_start().to_ascii_lowercase();
-            lower
-                .strip_prefix(&key)
-                .is_some_and(|rest| rest.trim_start().starts_with(':'))
-        })
+        .position(|line| line_starts_with_trailer_key(line, &key))
         .map(|index| index + 1)
 }
 
-/// The commit message: the validated user text, then the delivery trailer appended by kalibr.
-pub(super) fn build_commit_message(message: &str, trailer: &str, work_item: &str) -> String {
-    format!("{}\n\n{trailer}: {work_item}\n", message.trim_end())
+/// 1-based line number and matched key of the first line of `message` starting with `trailer:`
+/// or any of the reserved review trailer keys (`Impl-Model:`, `Reviewer-Model:`, `Review-Rounds:`).
+pub(super) fn find_reserved_trailer_injection<'a>(
+    message: &str,
+    trailer: &'a str,
+) -> Option<(usize, &'a str)> {
+    let keys: [(&'a str, String); 4] = [
+        (trailer, trailer.to_ascii_lowercase()),
+        (REVIEW_TRAILERS[0], REVIEW_TRAILERS[0].to_ascii_lowercase()),
+        (REVIEW_TRAILERS[1], REVIEW_TRAILERS[1].to_ascii_lowercase()),
+        (REVIEW_TRAILERS[2], REVIEW_TRAILERS[2].to_ascii_lowercase()),
+    ];
+    for (index, line) in message.lines().enumerate() {
+        for (display, lower_key) in &keys {
+            if line_starts_with_trailer_key(line, lower_key) {
+                return Some((index + 1, *display));
+            }
+        }
+    }
+    None
+}
+
+fn line_starts_with_trailer_key(line: &str, lower_key: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower
+        .strip_prefix(lower_key)
+        .is_some_and(|rest| rest.trim_start().starts_with(':'))
+}
+
+/// The commit message: the validated user text, then the delivery trailer (and optional review
+/// trailers when a current accepted receipt was present) appended by kalibr.
+pub(super) fn build_commit_message(
+    message: &str,
+    trailer: &str,
+    work_item: &str,
+    review: Option<&ReviewTrailers>,
+) -> String {
+    let mut out = format!("{}\n\n{trailer}: {work_item}\n", message.trim_end());
+    if let Some(review) = review {
+        out.push_str(&format!(
+            "{IMPL_MODEL_TRAILER}: {}\n{REVIEWER_MODEL_TRAILER}: {}\n{REVIEW_ROUNDS_TRAILER}: {}\n",
+            review.impl_model, review.reviewer_model, review.review_rounds
+        ));
+    }
+    out
 }
 
 /// Check `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)` of the

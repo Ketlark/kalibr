@@ -5,7 +5,8 @@ use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
 use crate::review::{WorkTreeSnapshot, check_review_policy_in};
 
 use super::validate::{
-    Failure, build_commit_message, ensure, list_names, submodule_message, verify_delivery_commit,
+    Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
+    verify_delivery_commit,
 };
 use super::{FailureReason as R, Run, StepResult, short};
 
@@ -172,6 +173,11 @@ impl Run {
             },
         )?;
         self.review_status = Some(report.status);
+        self.review_trailers = report.current_accepted_receipt().map(|r| ReviewTrailers {
+            impl_model: r.impl_model.clone(),
+            reviewer_model: r.reviewer_model.clone(),
+            review_rounds: r.rounds,
+        });
         let status = report.status.as_str();
         ensure(report.status.is_satisfied(), R::ReviewNotSatisfied, || {
             let matched = report.matched_paths.len();
@@ -195,7 +201,12 @@ impl Run {
         let hooks_dir =
             ScratchDir::create().map_err(|e| Failure::new(R::CommitFailed, e.to_string()))?;
         let hooks = format!("core.hooksPath={}", hooks_dir.path().display());
-        let message = build_commit_message(&self.message, &self.config.trailer, &self.work_item);
+        let message = build_commit_message(
+            &self.message,
+            &self.config.trailer,
+            &self.work_item,
+            self.review_trailers.as_ref(),
+        );
         let item = self.item_path.clone();
         let attempt = [
             vec!["add", "-A"],

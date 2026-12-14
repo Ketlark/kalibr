@@ -5,6 +5,13 @@ All notable changes to `kalibr` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Git-native delivery stats (`kalibr stats [--days N] [--json]`)**: computes per-model (`null` for unrecorded), per-lane, and per-reviewer delivery metrics (deliveries, review counts, first-round accepts, median review rounds, prod/test line churn, and `test_to_prod_ratio`) directly from non-merge delivery commits reachable from `HEAD`, `--numstat` path classification, and the deleted work-item fiche (`<commit>^:<work_items_dir>/<ID>.md`, falling back to `"unknown"`). No ledger file is written; `metrics_file` remains accepted and serialized in `config --json` for v1 compatibility but is unused.
+- **Review trailers on delivery commits**: `kalibr finish` appends `Impl-Model`, `Reviewer-Model`, and `Review-Rounds` after `<trailer>: <ID>` whenever `review_check` sees a current receipt with verdict `accept` (whether the review was required or not), and refuses user messages containing those trailer keys in `pre_flight` (`trailer_in_message`).
+- **MCP `delivery_stats` tool**: read-only `delivery_stats {days?}` tool added at the end of `tools/list` in `kalibr mcp`.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

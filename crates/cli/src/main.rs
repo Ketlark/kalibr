@@ -4,6 +4,7 @@ mod gate_cmd;
 mod mcp;
 mod output;
 mod review_cmd;
+mod stats_cmd;
 mod update;
 mod work_items_cmd;
 
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use kalibr_core::config::{ProjectConfig, upsert_agents_md};
 use kalibr_core::error::Error;
+use kalibr_core::metrics::DEFAULT_STATS_DAYS;
 use kalibr_core::work_item::NewWorkItemInput;
 
 use crate::output::{Envelope, output_failed, wants_json, write_err_line, write_json, write_line};
@@ -102,10 +104,10 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show empirical delivery metrics (throughput, per-model success/speed, review verdicts, diff ratio).
-    #[command(hide = true)]
+    /// Show empirical delivery stats from Git trailers and numstat.
     Stats {
-        #[arg(long, default_value_t = 14)]
+        /// Lookback window in days.
+        #[arg(long, default_value_t = DEFAULT_STATS_DAYS)]
         days: u32,
     },
     /// Check for a newer kalibr release or run the installed updater.
@@ -297,7 +299,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
         } => Ok(finish_cmd::finish(
             &cli.repo, cli.json, id, message, *dry_run,
         )?),
-        Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER").into()),
+        Command::Stats { days } => Ok(stats_cmd::stats(&cli.repo, cli.json, *days)?),
         Command::Update { check } => Ok(update::update(cli.json, *check)?),
         Command::Mcp => match mcp::serve(&cli.repo) {
             Ok(()) => Ok(ExitCode::SUCCESS),
@@ -306,12 +308,5 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
                 Ok(ExitCode::FAILURE)
             }
         },
-    }
-}
-
-fn not_implemented(command: &str, work_item: &str) -> Error {
-    Error::NotImplemented {
-        command: command.to_string(),
-        work_item: work_item.to_string(),
     }
 }
