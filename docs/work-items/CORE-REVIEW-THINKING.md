@@ -14,6 +14,10 @@ The same model at `low` and at `high` thinking are two different configurations,
 - `review record` takes optional `--impl-thinking <level>` and `--reviewer-thinking <level>`, and so does the MCP `review_record` tool (`impl_thinking?`, `reviewer_thinking?`). A level is a lower-case token matching `^[a-z0-9][a-z0-9._-]{0,31}$`, for example `low`, `medium`, `high`, `xhigh`, `max` or `minimal`. kalibr does not map levels across providers. The levels are stored in the receipt, and the receipt history keeps them.
 - With a current accepted receipt, `finish` writes `Impl-Thinking: <level>` and/or `Reviewer-Thinking: <level>` after the review trailers, only for the levels that were given. The pre-flight injection guard refuses both keys.
 - **Identity validation.** Model ids and thinking levels with control characters (line breaks included) are refused, both when a receipt is recorded and when one is loaded, so a crafted value cannot forge or duplicate a trailer. This item moves here from `CORE-METRICS-HARDENING`.
+- **Receipt follow-ups from the `CORE-REVIEW-HISTORY` review (`14cb393`).**
+  - Two `review record` runs on the same item are last-writer-wins, so one new round can be lost. Refuse a competing writer with the smallest standard mechanism, for example an exclusive create of a sibling lock file that is removed on drop, with a hint on how to clear a stale one. Do not build a lock registry.
+  - Add a test that recording over a corrupt receipt fails with `InvalidReceipt` and keeps the corrupt receipt's bytes.
+  - `docs/architecture.md` says loading a receipt returns `InvalidInput`; it returns `InvalidReceipt`. Fix the doc.
 - **Read side.** `DeliveryRecord` gains `impl_thinking` and `reviewer_thinking`, both optional. `stats` and `retro` group the implementer by `(impl_model, impl_thinking)`, and the reviewer by `(reviewer_model, reviewer_thinking)`. A missing level is `null`. Neither report has been released yet, so this regrouping happens before the 0.2.0 contract freezes.
 
 ## Non-goals
