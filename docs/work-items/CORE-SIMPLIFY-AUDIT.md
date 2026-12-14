@@ -2,7 +2,7 @@
 id = "CORE-SIMPLIFY-AUDIT"
 title = "Targeted simplification pass on heavy slices without weakening invariants"
 priority = "p2"
-rank = 65
+rank = 80
 lane = "core"
 depends_on = ["CORE-FINISH-SIMPLIFY"]
 source = ["AGENTS.md", "docs/work-items/CORE-FINISH-SIMPLIFY.md"]

@@ -2,7 +2,7 @@
 id = "CORE-FRONTMATTER-DELIMITER"
 title = "Parse work-item frontmatter delimiters without splitting multiline TOML strings"
 priority = "p2"
-rank = 78
+rank = 85
 lane = "core"
 depends_on = []
 source = ["crates/core/src/work_item/parse.rs", "docs/testing-strategy.md §5.3"]

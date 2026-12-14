@@ -2,7 +2,7 @@
 id = "CORE-RETRO-SIGNALS"
 title = "Empirical delivery steering and self-improvement diagnostics (`kalibr retro`)"
 priority = "p2"
-rank = 70
+rank = 75
 lane = "core"
 depends_on = ["CORE-METRICS-LEDGER"]
 source = ["AGENTS.md", "docs/architecture.md §1"]
