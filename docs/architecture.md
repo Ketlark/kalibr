@@ -245,6 +245,7 @@ Free-form Markdown description, acceptance criteria, and objective metrics.
 ```
 
 Rules:
+- Frontmatter starts with a `+++` line (after an optional UTF-8 BOM; CRLF line endings are normalized to LF) and closes at the first subsequent `+++` line (checked across up to 64 candidate `+++` lines) whose preceding text parses as valid TOML (falling back to the first `+++` line when no candidate is valid TOML), so bare `+++` lines inside TOML multiline strings (`"""` / `'''`) are skipped while `+++` lines in the Markdown body remain in the body.
 - Filename stem must match `id` (`<ID>.md`).
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
 - An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`.

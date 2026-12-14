@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::work_item::{WorkItemError, WorkItemMeta};
 
 const FRONTMATTER_DELIMITER: &str = "+++";
+const MAX_DELIMITER_CANDIDATES: usize = 64;
 
 /// Render a relative path with `/` separators regardless of the host platform.
 pub fn portable_path(path: &Path) -> String {
@@ -43,40 +44,57 @@ pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)>
     let text = text.replace("\r\n", "\n");
 
     let mut lines = text.split_inclusive('\n');
-    match lines.next() {
-        Some(first) if first.trim_end() == FRONTMATTER_DELIMITER => {}
+    let first_len = match lines.next() {
+        Some(first) if first.trim_end() == FRONTMATTER_DELIMITER => first.len(),
         _ => {
             return Err(invalid("missing frontmatter: file must start with a `+++` line").into());
         }
-    }
+    };
 
-    let mut toml_src = String::new();
-    let mut closed = false;
-    let mut body = String::new();
-    for line in lines.by_ref() {
-        if line.trim_end() == FRONTMATTER_DELIMITER {
-            closed = true;
-            break;
-        }
-        toml_src.push_str(line);
-    }
-    if !closed {
+    let Some((toml_src, body)) = split_frontmatter(&text[first_len..]) else {
         return Err(invalid("unterminated frontmatter: missing closing `+++` line").into());
-    }
-    for line in lines {
-        body.push_str(line);
-    }
+    };
 
-    let meta: WorkItemMeta =
-        toml::from_str(&toml_src).map_err(|source| WorkItemError::Invalid {
-            path: path.to_path_buf(),
-            message: format!("invalid frontmatter: {}", source.message()),
-        })?;
+    let meta: WorkItemMeta = toml::from_str(toml_src).map_err(|source| WorkItemError::Invalid {
+        path: path.to_path_buf(),
+        message: format!("invalid frontmatter: {}", source.message()),
+    })?;
     if meta.id.trim().is_empty() {
         return Err(invalid("`id` must not be empty").into());
     }
 
     Ok((meta, body.trim_start_matches('\n').to_string()))
+}
+
+fn split_frontmatter(rest: &str) -> Option<(&str, &str)> {
+    let mut candidates = Vec::new();
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let next_offset = offset + line.len();
+        if line.trim_end() == FRONTMATTER_DELIMITER {
+            candidates.push((offset, next_offset));
+            if candidates.len() >= MAX_DELIMITER_CANDIDATES {
+                break;
+            }
+        }
+        offset = next_offset;
+    }
+
+    let &(first_start, first_end) = candidates.first()?;
+    let (start, end) = if candidates.len() == 1 {
+        (first_start, first_end)
+    } else {
+        // Skip `+++` lines inside multiline TOML strings by taking the first candidate whose
+        // preceding text is syntactically valid TOML; fall back to the first `+++` line on
+        // genuinely malformed frontmatter so its error message stays unchanged.
+        candidates
+            .iter()
+            .copied()
+            .find(|&(start, _)| toml::from_str::<toml::Table>(&rest[..start]).is_ok())
+            .unwrap_or((first_start, first_end))
+    };
+
+    Some((&rest[..start], &rest[end..]))
 }
 
 #[cfg(test)]
@@ -177,10 +195,17 @@ mod tests {
             "plain",
             "🦀 unicode café",
             "line1\nline2",
+            "line1\n+++\nline2",
             "quotes \"and\" \\backslashes\\",
             "\u{feff}bom-inside",
         ];
-        let bodies = ["", "\n\nBody\n", "Body with +++\nline2", "🦀\r\ntail"];
+        let bodies = [
+            "",
+            "\n\nBody\n",
+            "Body with +++\nline2",
+            "Body with\n+++\nline2",
+            "🦀\r\ntail",
+        ];
 
         for (idx, &priority) in priorities.iter().enumerate() {
             for special in special_strings {
@@ -252,5 +277,60 @@ mod tests {
                 "unexpected result for {malformed:?}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn parses_multiline_toml_string_containing_delimiter_line() {
+        let doc =
+            "+++\nid = \"A\"\ntitle = \"\"\"\nline1\n+++\nline2\"\"\"\npriority = \"p0\"\n+++\n";
+        let Ok((meta, body)) = parse_work_item(&path(), doc) else {
+            panic!("expected counterexample with +++ inside multiline string to parse");
+        };
+        assert_eq!(meta.id, "A");
+        assert_eq!(meta.title, "line1\n+++\nline2");
+        assert_eq!(meta.priority, Priority::P0);
+        assert_eq!(body, "");
+
+        let Ok(toml_src) = toml::to_string(&meta) else {
+            panic!("expected WorkItemMeta to serialize");
+        };
+        let round_trip_doc = format!("+++\n{toml_src}+++\n");
+        let Ok((round_trip_meta, round_trip_body)) = parse_work_item(&path(), &round_trip_doc)
+        else {
+            panic!("expected round-trip counterexample to parse: {round_trip_doc:?}");
+        };
+        assert_eq!(round_trip_meta, meta);
+        assert_eq!(round_trip_body, "");
+    }
+
+    #[test]
+    fn handles_literal_multiline_strings_body_delimiters_and_malformed_frontmatter() {
+        // Literal multiline string (`'''`) containing `+++`, plus a `+++` line in the body.
+        let literal_doc = "+++\nid = \"A\"\ntitle = '''\nline1\n+++\nline2'''\npriority = \"p0\"\n+++\n\nBody\n+++\nTail\n";
+        let Ok((meta, body)) = parse_work_item(&path(), literal_doc) else {
+            panic!("expected literal multiline string with +++ to parse");
+        };
+        assert_eq!(meta.title, "line1\n+++\nline2");
+        assert_eq!(body, "Body\n+++\nTail\n");
+
+        // Valid TOML syntax with `+++` in multiline string but missing required `priority`
+        // reports the missing field rather than splitting on the inner `+++`.
+        let missing_field = parse_work_item(
+            &path(),
+            "+++\nid = \"A\"\ntitle = \"\"\"\nline1\n+++\nline2\"\"\"\n+++\n",
+        );
+        assert!(matches!(
+            missing_field,
+            Err(Error::WorkItem(WorkItemError::Invalid { ref message, .. }))
+                if message.contains("invalid frontmatter") && message.contains("priority")
+        ));
+
+        // Genuinely malformed TOML with `+++` in the body keeps the original error behavior.
+        let malformed_with_body_delim = parse_work_item(&path(), "+++\nid = = \n+++\nBody\n+++\n");
+        assert!(matches!(
+            malformed_with_body_delim,
+            Err(Error::WorkItem(WorkItemError::Invalid { ref message, .. }))
+                if message.contains("invalid frontmatter")
+        ));
     }
 }
