@@ -32,11 +32,11 @@ impl From<CliPriority> for Priority {
 }
 
 #[derive(Debug, Serialize)]
-struct ReadyData {
-    items: Vec<WorkItem>,
+pub(crate) struct ReadyData {
+    pub(crate) items: Vec<WorkItem>,
 }
 
-fn load_board(repo: &Path) -> Result<Board> {
+pub(crate) fn load_board(repo: &Path) -> Result<Board> {
     // Repository identity first: a non-repo directory reports the Git error, not "run init".
     let top_level = ensure_worktree_root(repo)?;
     let config = ProjectConfig::load(repo)?;

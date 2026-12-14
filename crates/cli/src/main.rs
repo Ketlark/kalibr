@@ -1,6 +1,7 @@
 mod check_cmd;
 mod finish_cmd;
 mod gate_cmd;
+mod mcp;
 mod output;
 mod review_cmd;
 mod work_items_cmd;
@@ -100,7 +101,7 @@ enum Command {
         #[arg(long, default_value_t = 14)]
         days: u32,
     },
-    /// Start the synchronous JSON-RPC stdio MCP server for AI coding agents.
+    /// Start the synchronous JSON-RPC stdio MCP server for AI coding agents (serves `--repo`).
     Mcp,
 }
 
@@ -243,7 +244,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             dry_run,
         } => finish_cmd::finish(&cli.repo, cli.json, id, message, *dry_run),
         Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),
-        Command::Mcp => Err(not_implemented("mcp", "CLI-MCP-SERVER")),
+        Command::Mcp => match mcp::serve(&cli.repo) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(err) => {
+                let _ = write_err_line(&format!("error: mcp server stopped: {err}"));
+                Ok(ExitCode::FAILURE)
+            }
+        },
     }
 }
 

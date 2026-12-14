@@ -1,4 +1,4 @@
-//! Wiring tests for `init`, `config`, stubbed commands (`stats`, `mcp`), and human-mode errors.
+//! Wiring tests for `init`, `config`, the stubbed `stats` command, and human-mode errors.
 
 mod common;
 
@@ -143,48 +143,36 @@ fn config_human_json_and_missing_error_on_stderr() {
 }
 
 #[test]
-fn stubbed_commands_emit_not_implemented_envelopes_and_stderr_errors() {
+fn stubbed_stats_emits_not_implemented_envelope_and_stderr_error() {
     let dir = TempDir::new("cli-stubs");
-    let (stats_json, mcp_json, stats_human, mcp_human) = std::thread::scope(|s| {
-        let sj = s.spawn(|| kalibr(&dir, &["--json", "stats", "--days", "7"]));
-        let mj = s.spawn(|| kalibr(&dir, &["--json", "mcp"]));
-        let sh = s.spawn(|| kalibr(&dir, &["stats"]));
-        let mh = s.spawn(|| kalibr(&dir, &["mcp"]));
-        let Ok(sj) = sj.join() else {
+    let (json_out, human_out) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&dir, &["--json", "stats", "--days", "7"]));
+        let h = s.spawn(|| kalibr(&dir, &["stats"]));
+        let Ok(j) = j.join() else {
             panic!("stats json worker panicked");
         };
-        let Ok(mj) = mj.join() else {
-            panic!("mcp json worker panicked");
-        };
-        let Ok(sh) = sh.join() else {
+        let Ok(h) = h.join() else {
             panic!("stats human worker panicked");
         };
-        let Ok(mh) = mh.join() else {
-            panic!("mcp human worker panicked");
-        };
-        (sj, mj, sh, mh)
+        (j, h)
     });
 
-    for (out, cmd, wi) in [
-        (stats_json, "stats", "CORE-METRICS-LEDGER"),
-        (mcp_json, "mcp", "CLI-MCP-SERVER"),
-    ] {
-        assert_eq!(out.status.code(), Some(1), "{cmd}");
-        assert!(out.stderr.is_empty(), "{cmd}");
-        let val = parse_json(&out);
-        assert_eq!(val["schema_version"], 1, "{cmd}");
-        assert_eq!(val["ok"], false, "{cmd}");
-        let msg = val["error"].as_str().unwrap_or_default();
-        assert!(msg.contains(cmd) && msg.contains(wi), "{cmd}: {msg}");
-    }
+    assert_eq!(json_out.status.code(), Some(1));
+    assert!(json_out.stderr.is_empty());
+    let val = parse_json(&json_out);
+    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["ok"], false);
+    let msg = val["error"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("stats") && msg.contains("CORE-METRICS-LEDGER"),
+        "{msg}"
+    );
 
-    for (out, cmd) in [(stats_human, "stats"), (mcp_human, "mcp")] {
-        assert_eq!(out.status.code(), Some(1), "{cmd}");
-        assert!(out.stdout.is_empty(), "{cmd}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("error: ") && stderr.contains("not yet implemented"),
-            "{cmd}: {stderr}"
-        );
-    }
+    assert_eq!(human_out.status.code(), Some(1));
+    assert!(human_out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&human_out.stderr);
+    assert!(
+        stderr.contains("error: ") && stderr.contains("not yet implemented"),
+        "{stderr}"
+    );
 }

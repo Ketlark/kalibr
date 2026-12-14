@@ -56,7 +56,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr check` | Read-only repository and backlog linter | ✅ available |
 | `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
 | `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
-| `kalibr mcp` | Synchronous JSON-RPC stdio MCP server | 🚧 `CLI-MCP-SERVER` |
+| `kalibr mcp` | Synchronous JSON-RPC stdio MCP server: the delivery loop as 8 tools | ✅ available |
 | Paseo plugin | Native board, finish button and stats in Paseo | 🚧 `ADAPTER-PASEO-PLUGIN` |
 
 🚧 commands are already wired in the CLI and return a structured `not yet implemented` error naming the work item that tracks them. 🗺️ commands are specified in the backlog but not wired yet.
@@ -240,7 +240,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   stats [--days <N>]      (planned) Delivery metrics
-  mcp                     (planned) stdio MCP server
+  mcp                     Serve the delivery loop as MCP tools over stdio (see `For AI agents`)
 ```
 
 For `ready`, `board` and `show`, `--repo` must point at the top level of a Git worktree (linked worktrees are supported).
@@ -331,7 +331,43 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 
 - [`adapters/skill/SKILL.md`](adapters/skill/SKILL.md): portable skill describing the delivery loop for any agent harness.
 - [`AGENTS.md`](AGENTS.md): invariants and style rules for agents contributing to kalibr itself.
-- `kalibr mcp` (planned): the same operations as MCP tools (`list_ready_items`, `show_item`, `run_gate`, `finish_item`, `delivery_stats`).
+- `kalibr mcp`: the same operations as MCP tools, see below.
+
+### MCP server
+
+`kalibr mcp` is a synchronous stdio [MCP](https://modelcontextprotocol.io) server (newline-delimited JSON-RPC 2.0, no network, no async runtime). It serves the repository given by `--repo` (default: the directory the host starts it in) and exposes the delivery loop as tools, so an agent never has to shell out:
+
+| Tool | Same payload as | Use |
+| --- | --- | --- |
+| `list_ready_items` | `ready --json` | pick the next item |
+| `board` | `board --json` | the whole backlog |
+| `show_item {id}` | `show --json` | read the spec before implementing |
+| `check` | `check --json` | lint the contract and backlog |
+| `run_gate {base?}` | `gate --json` | verify your work (output captured) |
+| `review_status {id, base?}` | `review status --json` | is a cross-family review still needed? |
+| `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}` | `review record --json` | record the reviewer's verdict |
+| `finish_item {id, message, dry_run?}` | `finish --json` | deliver; normally called by the host/orchestrator, not the implementing agent (`dry_run` previews `commit_paths`) |
+
+Every result carries the command's `data` as `structuredContent` (and the same JSON as a text block). A failure is a result with `isError: true` and never ends the session: a failing gate or a failed `finish` step returns its report (with `recovery_hint`), any other error returns the CLI's `ok: false` envelope. Configure it in your host:
+
+```sh
+# Claude Code (--scope project writes .mcp.json, shared with the team)
+claude mcp add --scope project kalibr -- kalibr mcp
+```
+
+```toml
+# Codex: ~/.codex/config.toml
+[mcp_servers.kalibr]
+command = "kalibr"
+args = ["mcp"]
+```
+
+```json
+// Paseo and any host taking a command + args (e.g. .mcp.json)
+{ "mcpServers": { "kalibr": { "command": "kalibr", "args": ["mcp"] } } }
+```
+
+If the host does not start the server inside the repository, pass it: `"args": ["--repo", "/path/to/repo", "mcp"]`. See [`docs/architecture.md`](docs/architecture.md#mcp-server-kalibr-mcp) for the protocol details.
 
 ## Architecture
 
@@ -362,7 +398,7 @@ Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/ar
 The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
 
 1. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
-2. **Reach**: the stdio MCP server and the Paseo plugin (`CLI-MCP-SERVER`, `ADAPTER-PASEO-PLUGIN`).
+2. **Reach**: the Paseo plugin (`ADAPTER-PASEO-PLUGIN`); the stdio MCP server already ships.
 
 ## Contributing
 

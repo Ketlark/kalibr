@@ -355,6 +355,50 @@ Exit codes under `--json`:
 
 Because a gate can itself exit `2`, consumers must not infer a usage error from the exit code alone: parse stdout as one complete envelope first and branch on `ok` (for `gate`, success is `data.passed`); only when stdout is empty or not a complete JSON object, read stderr.
 
+### MCP server (`kalibr mcp`)
+
+A synchronous, newline-delimited JSON-RPC 2.0 server over `stdin`/`stdout` (`crates/cli/src/mcp/`: `rpc.rs` pure framing and dispatch, `tools.rs` registry and argument parsing, `exec.rs` the mapping to `kalibr-core`, `mod.rs` the blocking loop). It serves `--repo` (default: the working directory) and adds no business logic: each tool calls the same `kalibr-core` function as the matching `--json` command and returns that command's `data` unchanged, so the payloads of the commands above are the tool payloads. `--json` is ignored. EOF on `stdin` ends the session with exit `0`.
+
+**Protocol.** Targets MCP revision **2025-11-25** (the `initialize` handshake era; `2025-06-18` and `2024-11-05` are answered with the client's own version, any other version, `2025-03-26` included because it requires batches, with `2025-11-25`). The `2026-07-28` revision (stateless, no `initialize`) is not implemented: its `server/discover` probe gets `-32601`, which that revision defines as the signal to fall back to `initialize`. Methods: `initialize` (`capabilities: {tools: {}}`, `serverInfo: {name: "kalibr", version}`), `notifications/initialized` and every other notification (no reply), `ping`, `tools/list`, `tools/call`. No resources, prompts, sampling, progress or logging. The server is stateless after `initialize` and does not enforce call ordering. Batches are rejected. Request IDs are strings or integers (a fractional number or `null` is `-32600`), and an object without a string `method` is `-32600`, not a notification.
+
+**Streams.** `stdout` carries only JSON-RPC lines, one response per request, flushed after each. The gate and `finish` run with captured output and a null `stdin` (`GateOutput::Capture`), never inheriting the protocol streams. Diagnostics go to `stderr`; a failed `stdout` write ends the session with exit `1`.
+
+**Tools.** `list_ready_items`, `board`, `show_item {id}`, `check`, `run_gate {base?}`, `review_status {id, base?}`, `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}`, `finish_item {id, message, dry_run?}`. Each has an `inputSchema` (`additionalProperties: false`), a description saying when to call it, and `readOnlyHint` / `openWorldHint` annotations. `tools/list` order is fixed. No `delivery_stats` until `CORE-METRICS-LEDGER`. Responses carry no workflow hints.
+
+**Results and error mapping.** A tool result is `{content: [{type: "text", text: <json>}], structuredContent: <json>, isError}`, where the JSON is the `data` of the matching command.
+
+| Situation | Response |
+| --- | --- |
+| Not JSON (or not UTF-8) | JSON-RPC `-32700`, `id: null` |
+| Not a single request object (arrays/batches, wrong `jsonrpc`, bad `id`, no `method`) | `-32600` |
+| Unknown method | `-32601` |
+| Bad `initialize` / `tools/call` envelope (missing `protocolVersion`, `name`, non-object `arguments`) or unknown tool | `-32602` |
+| Arguments that violate the tool's schema (missing/unknown/mistyped field) | tool result, `isError: true`, payload `{schema_version: 1, ok: false, error}` naming the field (the spec files input validation under tool execution errors so the model can retry) |
+| `kalibr_core::Error` (not initialized, unknown item, not a worktree, ...) | tool result, `isError: true`, the CLI's `ok: false` envelope |
+| Computed failure: gate `passed: false`, `finish` `success: false`, `check` `ok: false` | tool result, `isError: true`, the report as `--json` prints it (`recovery_hint` included) |
+| `review_status` / `review_record` | `isError: false` whatever the status: it is data, enforced by `finish` |
+
+No error ends the session; only EOF or a broken `stdout` does. Optional arguments reject an explicit `null` (so `dry_run: null` is an invalid-arguments result, never a real run); `rounds` is declared as an integer in `1..=4294967295`.
+
+**Client configuration.** The server needs the repository: hosts normally start it in the project directory; otherwise pass `--repo <path>` before `mcp`.
+
+```sh
+# Claude Code (--scope project writes .mcp.json, shared with the team)
+claude mcp add --scope project kalibr -- kalibr mcp
+```
+
+```toml
+# Codex: ~/.codex/config.toml
+[mcp_servers.kalibr]
+command = "kalibr"
+args = ["mcp"]
+```
+
+```json
+// Paseo, and any host taking a command + args (e.g. .mcp.json)
+{ "mcpServers": { "kalibr": { "command": "kalibr", "args": ["mcp"] } } }
+```
+
 ## 5. Non-goals
 
 - Not a coding agent or LLM proxy.
