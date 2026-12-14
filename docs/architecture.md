@@ -369,13 +369,11 @@ Release packaging and installation are managed by `cargo-dist` (`dist` `0.34.0`,
 
 ### Observed behaviour
 
-> [!NOTE]
-> **TODO (RC spike — `v0.1.0-rc.1` / `v0.1.0-rc.2`)**: populate after publishing the release candidates and running `.github/workflows/release-verify.yml` across all three OS families.
+Measured on GitHub-hosted runners with `v0.1.0-rc.1` and `v0.1.0-rc.2` (`release-verify.yml`, runs `49325569715` and `49326750696`, 2026-12-14):
 
-- **Install location & receipt path per OS**:
-  - Linux (`ubuntu-latest`): *TODO*
-  - macOS (`macos-latest`): *TODO*
-  - Windows (`windows-latest`): *TODO*
-- **Updater behaviour on Windows** (replacing `kalibr.exe` and `kalibr-update.exe` while running, exit code, output): *TODO*
-- **Checksum verification** (confirming `.sh` rejects a corrupted archive, whether `.ps1` verifies or skips checksums in practice, and `sha256sum -c` / PowerShell `Get-FileHash` against `sha256.sum`): *TODO*
-- **Known limitations / findings for `CLI-SELF-UPDATE`**: *TODO*
+- **Release**: each tag produced a prerelease with 20 assets (five archives with `.sha256`, `sha256.sum`, the source archive, both installers and five updater binaries). `workflow_run.head_branch` carries the tag name, so the verification starts by itself after a release.
+- **Install location**: `~/.cargo/bin/kalibr` and `~/.cargo/bin/kalibr-update` on Linux and macOS, `%USERPROFILE%\.cargo\bin\kalibr.exe` and `kalibr-update.exe` on Windows (`install-path = "CARGO_HOME"`).
+- **Fresh install**: both installers worked on ubuntu, macOS and Windows; `kalibr init` and `kalibr check` passed in a scratch repository.
+- **Upgrade**: `kalibr-update --tag v0.1.0-rc.2` on an `rc.1` install ended with `kalibr 0.1.0-rc.2` on the three OS families. On Windows the updater replaced `kalibr.exe` while no `kalibr` process was running; replacement while `kalibr.exe` itself is running was **not** exercised.
+- **Not tested**: rejection of a corrupted archive. From the installer sources (see above) only the shell installer verifies the archive, and only when `sha256sum` is present.
+- **For `CLI-SELF-UPDATE`**: the updater ignores prereleases unless given `--tag` or `--prerelease`, so `kalibr self-update` passes the version it resolved with `--tag`; it must start the updater and exit rather than keep `kalibr.exe` open on Windows.
