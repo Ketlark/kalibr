@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { MCP_SERVER_NAME, OPEN_DEADLINE_MS, WORKFLOW_SECTION, mcpInjectionEnabled, withKalibr } from "./agent-open.ts";
-import { PROBE_TIMEOUT_MS, isKalibrRepo } from "./kalibr.ts";
+import { PROBE_TIMEOUT_MS, isKalibrRepo, kalibrBin } from "./kalibr.ts";
 
 function request(over: Partial<PluginSessionOpenRequest> = {}): PluginSessionOpenRequest {
   return {
@@ -118,4 +118,28 @@ test("WORKFLOW_SECTION is the text of kalibr_agents_section() in crates/core/src
     .join("");
   const unmarked = text.replace(/<!-- kalibr:(start|end) -->\n?/g, "").trim();
   assert.equal(WORKFLOW_SECTION, unmarked);
+});
+
+test("injects kalibr for codex and gemini providers according to their capabilities and KALIBR_BIN", async () => {
+  const customBin = kalibrBin({ KALIBR_BIN: "/opt/bin/kalibr" });
+  for (const provider of ["codex", "gemini"]) {
+    const full = await withKalibr(request({ provider }), { bin: customBin, injectMcp: true }, yes);
+    assert.deepEqual(full?.mcpServers, {
+      [MCP_SERVER_NAME]: { type: "stdio", command: "/opt/bin/kalibr", args: ["mcp", "--repo", "/w/repo"] },
+    });
+    assert.deepEqual(full?.appendSystemPrompt, [WORKFLOW_SECTION]);
+
+    const mcpOnly = await withKalibr(
+      request({
+        provider,
+        capabilities: { tools: true, disabledTools: [], appendSystemPrompt: false, mcpServers: true },
+      }),
+      { bin: customBin, injectMcp: true },
+      yes,
+    );
+    assert.deepEqual(mcpOnly?.mcpServers, {
+      [MCP_SERVER_NAME]: { type: "stdio", command: "/opt/bin/kalibr", args: ["mcp", "--repo", "/w/repo"] },
+    });
+    assert.equal(mcpOnly?.appendSystemPrompt, undefined);
+  }
 });

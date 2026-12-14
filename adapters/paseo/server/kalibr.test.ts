@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { createFinishJobs } from "./jobs.ts";
 import {
   type Deps,
   type Exec,
+  FINISH_KILL_GRACE_MS,
+  FINISH_TIMEOUT_MS,
   type Workspace,
+  defaultExec,
   isKalibrRepo,
   kalibrBin,
   loadContext,
@@ -212,4 +219,105 @@ test("runFinish rejects a report for another work item or another kind of run", 
   assert.match(asDry.error ?? "", /unexpected finish report/);
   const dryAnswer = fakeExec(() => envelope(report({ dry_run: true })));
   assert.equal((await runFinish(deps(dryAnswer.exec, repo), { ...finishInput, dryRun: false })).report, null);
+});
+
+test("runFinish requests SIGTERM with a SIGKILL grace period and honours custom bin", async () => {
+  const seenCommands: string[] = [];
+  const calls: Call[] = [];
+  const exec: Exec = async (command, args, options) => {
+    seenCommands.push(command);
+    calls.push({ args, cwd: options.cwd, options });
+    return { stdout: envelope(report({ dry_run: false })), stderr: "" };
+  };
+  await runFinish(
+    { exec, workspace: async () => repo, bin: "/custom/kalibr" },
+    { ...finishInput, dryRun: false },
+  );
+  assert.deepEqual(seenCommands, ["/custom/kalibr"]);
+  assert.equal(calls[0]?.options.timeout, FINISH_TIMEOUT_MS);
+  assert.equal(calls[0]?.options.killSignal, "SIGTERM");
+  assert.equal(calls[0]?.options.killGraceMs, FINISH_KILL_GRACE_MS);
+});
+
+test("defaultExec escalates a SIGTERM timeout to SIGKILL on a real child that ignores SIGTERM", async () => {
+  const script = [
+    "process.on('SIGTERM', () => { process.stderr.write('ignored-sigterm\\n'); });",
+    "setInterval(() => {}, 1000);",
+  ].join(" ");
+  let caught: Record<string, unknown> | null = null;
+  const started = Date.now();
+  try {
+    await defaultExec(process.execPath, ["-e", script], {
+      timeout: 200,
+      killSignal: "SIGTERM",
+      killGraceMs: 40,
+    });
+  } catch (error) {
+    caught = error as Record<string, unknown>;
+  }
+  assert.ok(caught, "timed-out child must reject");
+  assert.equal(caught.timedOut, true);
+  assert.equal(caught.signal, "SIGKILL");
+  assert.match(String(caught.stderr ?? ""), /ignored-sigterm/);
+  assert.ok(Date.now() - started < 1_000);
+});
+
+test("defaultExec settles immediately without waiting for SIGKILL grace when child exits on SIGTERM", async () => {
+  const script = [
+    "process.on('SIGTERM', () => { process.exit(0); });",
+    "setInterval(() => {}, 1000);",
+  ].join(" ");
+  let caught: Record<string, unknown> | null = null;
+  const started = Date.now();
+  try {
+    await defaultExec(process.execPath, ["-e", script], {
+      timeout: 200,
+      killSignal: "SIGTERM",
+      killGraceMs: 3_000,
+    });
+  } catch (error) {
+    caught = error as Record<string, unknown>;
+  }
+  assert.ok(caught);
+  assert.equal(caught.timedOut, true);
+  assert.equal(caught.signal, "SIGTERM");
+  assert.ok(Date.now() - started < 1_000, "must not wait for the 3s SIGKILL grace");
+});
+
+test("a finish job settles with an error when a real child ignores SIGTERM past timeout", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kalibr-paseo-sigkill-"));
+  const fakeBin = join(dir, "fake-kalibr");
+  writeFileSync(
+    fakeBin,
+    `#!/bin/sh\nexec "${process.execPath}" -e "process.on('SIGTERM', () => { process.stderr.write('ignored-sigterm\\\\n'); }); setInterval(() => {}, 1000);"\n`,
+  );
+  chmodSync(fakeBin, 0o755);
+
+  try {
+    const jobs = createFinishJobs(1);
+    let resolveDone!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const started = jobs.start({ ...finishInput, dryRun: false }, (req) =>
+      runFinish(
+        { exec: defaultExec, workspace: async () => ({ directory: dir, metadata: {} }), bin: fakeBin },
+        req,
+        { timeoutMs: 200, killGraceMs: 40 },
+      ).finally(resolveDone),
+    );
+    assert.deepEqual(started, { runId: 1, error: null });
+    assert.equal(jobs.status("w1").state, "running");
+
+    await finished;
+    await new Promise<void>((r) => setImmediate(r));
+
+    const done = jobs.status("w1");
+    assert.equal(done.state, "done");
+    assert.equal(done.result?.report, null);
+    assert.match(done.result?.error ?? "", /timed out.*SIGKILL/);
+    assert.match(done.result?.error ?? "", /ignored-sigterm/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

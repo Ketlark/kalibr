@@ -65,3 +65,106 @@ export function settle(active: ActiveRun, status: FinishStatus): Settled {
 export const POLL_MS = 1_000;
 /** Consecutive failed polls before the panel gives up waiting (the run itself may still be going). */
 export const MAX_POLL_FAILURES = 3;
+
+export interface ContextSnapshot {
+  workItem: string | null;
+  ready: { id: string }[];
+}
+
+/**
+ * Picks the selected work item after a real `finish` run settles and context has been reloaded.
+ * When the run delivered its item, that item is never kept selected (even if stale workspace
+ * metadata still names it), falling back to the remaining ready list.
+ */
+export function workItemAfterRealRun(
+  loaded: ContextSnapshot,
+  settled: { workItem: string; delivered: boolean },
+): string | null {
+  if (settled.delivered) {
+    const metadataItem = loaded.workItem === settled.workItem ? null : loaded.workItem;
+    return initialWorkItem(metadataItem, loaded.ready);
+  }
+  if (loaded.workItem === settled.workItem || loaded.ready.some((item) => item.id === settled.workItem)) {
+    return settled.workItem;
+  }
+  return initialWorkItem(loaded.workItem, loaded.ready);
+}
+
+export interface RestoredPanelState {
+  workItem: string | null;
+  message: string;
+  active: ActiveRun | null;
+  preview: Preview | null;
+  delivery: FinishReportView | null;
+  error: string | null;
+}
+
+/**
+ * Restores panel state from the daemon's stored job status when the panel opens or reloads.
+ * Keeps the last result whatever its kind: running job, completed preview, delivery report, or
+ * report-less failure.
+ */
+export function restoreStatus(loaded: ContextSnapshot, status: FinishStatus): RestoredPanelState {
+  if (status.request !== null) {
+    if (status.state === "running" && status.runId !== null) {
+      return {
+        workItem: status.request.workItem,
+        message: status.request.message,
+        active: {
+          runId: status.runId,
+          dryRun: status.request.dryRun,
+          workItem: status.request.workItem,
+          message: status.request.message,
+        },
+        preview: null,
+        delivery: null,
+        error: null,
+      };
+    }
+    if (status.state === "done" && status.result !== null) {
+      if (status.result.report === null) {
+        return {
+          workItem: status.request.workItem,
+          message: status.request.message,
+          active: null,
+          preview: null,
+          delivery: null,
+          error: status.result.error ?? "kalibr returned no report",
+        };
+      }
+      if (status.request.dryRun) {
+        return {
+          workItem: status.request.workItem,
+          message: status.request.message,
+          active: null,
+          preview: {
+            workItem: status.request.workItem,
+            message: status.request.message,
+            report: status.result.report,
+          },
+          delivery: null,
+          error: null,
+        };
+      }
+      const delivered = status.result.report.success;
+      return {
+        workItem: delivered
+          ? workItemAfterRealRun(loaded, { workItem: status.request.workItem, delivered: true })
+          : status.request.workItem,
+        message: delivered ? "" : status.request.message,
+        active: null,
+        preview: null,
+        delivery: status.result.report,
+        error: null,
+      };
+    }
+  }
+  return {
+    workItem: initialWorkItem(loaded.workItem, loaded.ready),
+    message: "",
+    active: null,
+    preview: null,
+    delivery: null,
+    error: null,
+  };
+}

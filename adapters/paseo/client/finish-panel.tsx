@@ -1,5 +1,5 @@
 import { type PluginWorkspacePanelProps, useRpc } from "@getpaseo/plugin/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { contextRpc, finishStartRpc, finishStatusRpc, type FinishReportView } from "../shared/contracts";
 import {
@@ -9,9 +9,10 @@ import {
   type Preview,
   canDeliver,
   canPreview,
-  initialWorkItem,
   previewBlocker,
+  restoreStatus,
   settle,
+  workItemAfterRealRun,
 } from "./flow";
 
 type Context = {
@@ -40,6 +41,7 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
   const [preview, setPreview] = useState<Preview | null>(null);
   const [delivery, setDelivery] = useState<FinishReportView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const startingRef = useRef(false);
   const busy = loading || starting || active !== null;
 
   const load = useCallback(async () => {
@@ -48,24 +50,16 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
     try {
       const loaded = await loadContext({ workspaceId });
       setContext(loaded);
-      setWorkItem((current) => current ?? initialWorkItem(loaded.workItem, loaded.ready));
       if (loaded.available) {
-        // A run may be in flight (panel reopened) or have just delivered: never lose that.
+        // Restore whatever the daemon holds: an in-flight job, preview, delivery, or failure.
         const status = await finishStatus({ workspaceId });
-        if (status.request !== null) {
-          if (status.state === "running" && status.runId !== null) {
-            setWorkItem(status.request.workItem);
-            setMessage(status.request.message);
-            setActive({
-              runId: status.runId,
-              dryRun: status.request.dryRun,
-              workItem: status.request.workItem,
-              message: status.request.message,
-            });
-          } else if (status.state === "done" && !status.request.dryRun && status.result?.report) {
-            setDelivery(status.result.report);
-          }
-        }
+        const restored = restoreStatus(loaded, status);
+        setWorkItem(restored.workItem);
+        setMessage(restored.message);
+        setActive(restored.active);
+        setPreview(restored.preview);
+        setDelivery(restored.delivery);
+        setError(restored.error);
       }
     } catch (failure) {
       setError(describe(failure));
@@ -95,7 +89,21 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
           timer = setTimeout(() => void tick(), POLL_MS);
           return;
         }
+        // Reload context before clearing `active` so a real run never leaves the delivered item
+        // listed/selected and clearing `active` does not trigger effect cleanup mid-reload.
+        let nextContext: Context | null = null;
+        if (outcome.kind === "settled" && !active.dryRun) {
+          try {
+            nextContext = await loadContext({ workspaceId });
+          } catch {
+            // Keep the settled delivery or error visible even if refreshing context fails.
+          }
+          if (cancelled) return;
+        }
         setActive(null);
+        if (nextContext !== null) {
+          setContext(nextContext);
+        }
         if (outcome.kind === "lost") {
           setError("Lost track of the run (plugin reloaded or replaced). Check `git log` before retrying.");
         } else if (outcome.result.report === null) {
@@ -105,6 +113,11 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
         } else {
           setPreview(null);
           setDelivery(outcome.result.report);
+          const delivered = outcome.result.report.success;
+          if (delivered) setMessage("");
+          if (nextContext !== null) {
+            setWorkItem(workItemAfterRealRun(nextContext, { workItem: active.workItem, delivered }));
+          }
         }
       } catch (failure) {
         if (cancelled) return;
@@ -122,11 +135,12 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, finishStatus, workspaceId]);
+  }, [active, finishStatus, loadContext, workspaceId]);
 
   const run = useCallback(
     async (dryRun: boolean) => {
-      if (workItem === null || busy) return;
+      if (workItem === null || busy || startingRef.current) return;
+      startingRef.current = true;
       setStarting(true);
       setError(null);
       setDelivery(null);
@@ -138,6 +152,7 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
       } catch (failure) {
         setError(describe(failure));
       } finally {
+        startingRef.current = false;
         setStarting(false);
       }
     },
@@ -162,7 +177,13 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
         borderRadius: 6,
         padding: 8,
       },
-      button: { borderWidth: 1, borderColor: c.foregroundMuted, borderRadius: 6, padding: 10 },
+      button: {
+        borderWidth: 1,
+        borderColor: c.foregroundMuted,
+        borderRadius: 6,
+        paddingHorizontal: 10,
+        paddingVertical: layout.compact ? 12 : 10,
+      },
     };
   }, [theme, layout.compact]);
 
@@ -222,7 +243,7 @@ export function FinishPanel({ workspaceId, theme, layout }: PluginWorkspacePanel
 
   return (
     <View style={s.root}>
-      <ScrollView contentContainerStyle={s.screen}>
+      <ScrollView contentContainerStyle={s.screen} keyboardShouldPersistTaps="handled">
         <Text style={s.title}>Finish work item (kalibr)</Text>
         {loading && context === null ? <Text style={s.muted}>Asking kalibr…</Text> : null}
         {context !== null && !context.available ? (

@@ -1,5 +1,5 @@
 import type { FinishReportView, FinishRequest, FinishView } from "../shared/contracts";
-import { execCommand } from "@getpaseo/plugin/server";
+import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 
 // The only place the plugin talks to the `kalibr` binary. Everything it learns comes from the
 // `Envelope<T>` JSON contract (schema_version 1); the repository itself is never read here.
@@ -16,6 +16,8 @@ export interface ExecOptions {
   maxBuffer?: number;
   signal?: AbortSignal;
   killSignal?: NodeJS.Signals;
+  /** Grace period after `killSignal` before escalating to `SIGKILL` (when `killSignal !== "SIGKILL"`). */
+  killGraceMs?: number;
 }
 export type Exec = (
   command: string,
@@ -23,7 +25,157 @@ export type Exec = (
   options: ExecOptions,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-export const defaultExec: Exec = (command, args, options) => execCommand(command, args, options);
+const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+const STDIO_DRAIN_AFTER_KILL_MS = 100;
+
+function abortError(): Error {
+  const err = new Error("aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+/**
+ * Runs a command via `spawnProcess` and escalates `SIGTERM` timeouts/aborts to `SIGKILL` after a
+ * grace period so a child ignoring `SIGTERM` cannot hang indefinitely.
+ */
+export const defaultExec: Exec = (command, args, options) => {
+  if (options.signal?.aborted) {
+    return Promise.reject(abortError());
+  }
+  return new Promise((resolve, reject) => {
+    let child: ReturnType<typeof spawnProcess>;
+    try {
+      child = spawnProcess(command, args, {
+        cwd: options.cwd,
+        stdio: "pipe",
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    let terminating = false;
+    let timedOut = false;
+    let aborted = false;
+    let overflowed = false;
+    let killedSignal: NodeJS.Signals | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearTimers = () => {
+      clearTimeout(timeoutTimer);
+      clearTimeout(graceTimer);
+      clearTimeout(drainTimer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      fn();
+    };
+
+    const terminateWithEscalation = (initialSignal: NodeJS.Signals) => {
+      if (settled || terminating) return;
+      terminating = true;
+      killedSignal = initialSignal;
+      void terminateProcess(child, initialSignal).catch(() => {});
+      if (initialSignal !== "SIGKILL") {
+        const graceMs = options.killGraceMs ?? FINISH_KILL_GRACE_MS;
+        graceTimer = setTimeout(() => {
+          killedSignal = "SIGKILL";
+          void terminateProcess(child, "SIGKILL").catch(() => {});
+        }, graceMs);
+        graceTimer.unref?.();
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      terminateWithEscalation(options.killSignal ?? "SIGTERM");
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    if (options.timeout !== undefined && options.timeout > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateWithEscalation(options.killSignal ?? "SIGTERM");
+      }, options.timeout);
+      timeoutTimer.unref?.();
+    }
+
+    const collect = (target: Buffer[], chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBuffer) {
+        overflowed = true;
+        killedSignal = "SIGKILL";
+        void terminateProcess(child, "SIGKILL").catch(() => {});
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        return;
+      }
+      target.push(buf);
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => collect(stdoutChunks, chunk));
+    child.stderr?.on("data", (chunk: Buffer | string) => collect(stderrChunks, chunk));
+
+    child.once("error", (error) => {
+      finish(() => {
+        const err = Object.assign(error, {
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        });
+        reject(err);
+      });
+    });
+
+    child.once("exit", () => {
+      // A grandchild holding stdio open after SIGKILL would otherwise block `close` forever.
+      if (timedOut || aborted || overflowed) {
+        drainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }, STDIO_DRAIN_AFTER_KILL_MS);
+        drainTimer.unref?.();
+      }
+    });
+
+    child.once("close", (code, signal) => {
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (code === 0 && !timedOut && !aborted && !overflowed) {
+        finish(() => resolve({ stdout, stderr }));
+        return;
+      }
+      const effectiveSignal = signal ?? killedSignal;
+      const reason = timedOut
+        ? `${command} timed out after ${options.timeout} ms (${effectiveSignal ?? "killed"})`
+        : aborted
+          ? `${command} aborted (${effectiveSignal ?? "killed"})`
+          : overflowed
+            ? `${command} exceeded maxBuffer (${maxBuffer} bytes)`
+            : `${command} exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+      const err = Object.assign(new Error(reason), {
+        code,
+        signal: effectiveSignal,
+        killed: timedOut || aborted || overflowed,
+        timedOut,
+        stdout,
+        stderr,
+      });
+      finish(() => reject(err));
+    });
+  });
+};
 
 export type Envelope =
   | { ok: true; data: unknown }
@@ -65,6 +217,7 @@ export function parseEnvelope(stdout: string): Envelope | Unavailable {
 
 interface ExecFailure {
   code?: unknown;
+  timedOut?: unknown;
   stdout?: unknown;
   stderr?: unknown;
   message?: unknown;
@@ -95,20 +248,25 @@ export async function runKalibr(
   }
   const stderr = typeof failure.stderr === "string" ? failure.stderr.trim() : "";
   const message = typeof failure.message === "string" ? failure.message : "";
+  if (failure.timedOut === true && message) {
+    return { unavailable: stderr ? `${message}: ${stderr}` : message };
+  }
   return { unavailable: stderr || message || parsed.unavailable };
 }
 
 export const PROBE_TIMEOUT_MS = 5_000;
 export const FINISH_TIMEOUT_MS = 30 * 60 * 1_000;
+export const FINISH_KILL_GRACE_MS = 5_000;
 
 /** `kalibr config --json` succeeding is how the plugin asks "is this a kalibr repository?". */
 export async function isKalibrRepo(
   exec: Exec,
   cwd: string,
   signal?: AbortSignal,
+  bin: string = kalibrBin(),
 ): Promise<{ ok: true } | { ok: false; problem: string }> {
   // SIGKILL: the default SIGTERM can be ignored, and a probe must not outlive its deadline.
-  const result = await runKalibr(exec, ["config"], { cwd, timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL", signal });
+  const result = await runKalibr(exec, ["config"], { cwd, timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL", signal }, bin);
   if ("unavailable" in result) return { ok: false, problem: result.unavailable };
   return result.ok ? { ok: true } : { ok: false, problem: result.error };
 }
@@ -124,6 +282,8 @@ export interface Deps {
   exec: Exec;
   /** Resolves a workspace id to its directory and plugin metadata (host-side, never from the client). */
   workspace(workspaceId: string): Promise<Workspace | null>;
+  /** Overrides `kalibrBin()` when set (used by tests). */
+  bin?: string;
 }
 
 export interface ContextView {
@@ -220,13 +380,18 @@ export async function loadContext(deps: Deps, workspaceId: string): Promise<Cont
   try {
     const workspace = await deps.workspace(workspaceId);
     if (workspace === null) return inert("workspace not found or has no directory");
-    const probe = await isKalibrRepo(deps.exec, workspace.directory);
+    const probe = await isKalibrRepo(deps.exec, workspace.directory, undefined, deps.bin);
     if (!probe.ok) return inert(probe.problem);
-    const ready = await runKalibr(deps.exec, ["ready"], {
-      cwd: workspace.directory,
-      timeout: PROBE_TIMEOUT_MS,
-      killSignal: "SIGKILL",
-    });
+    const ready = await runKalibr(
+      deps.exec,
+      ["ready"],
+      {
+        cwd: workspace.directory,
+        timeout: PROBE_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      },
+      deps.bin,
+    );
     return {
       available: true,
       problem: null,
@@ -240,9 +405,15 @@ export async function loadContext(deps: Deps, workspaceId: string): Promise<Cont
   }
 }
 
+export interface FinishTiming {
+  timeoutMs?: number;
+  killGraceMs?: number;
+}
+
 export async function runFinish(
   deps: Deps,
   input: FinishRequest,
+  timing: FinishTiming = {},
 ): Promise<FinishView> {
   const fail = (error: string): FinishView => ({ report: null, error });
   try {
@@ -254,10 +425,17 @@ export async function runFinish(
     if (workspace === null) return fail("workspace not found or has no directory");
     // `--` keeps an ID that starts with `-` from being read as an option.
     const args = ["finish", ...(input.dryRun ? ["--dry-run"] : []), "-m", message, "--", workItem];
-    const result = await runKalibr(deps.exec, args, {
-      cwd: workspace.directory,
-      timeout: FINISH_TIMEOUT_MS,
-    });
+    const result = await runKalibr(
+      deps.exec,
+      args,
+      {
+        cwd: workspace.directory,
+        timeout: timing.timeoutMs ?? FINISH_TIMEOUT_MS,
+        killSignal: "SIGTERM",
+        killGraceMs: timing.killGraceMs ?? FINISH_KILL_GRACE_MS,
+      },
+      deps.bin,
+    );
     if ("unavailable" in result) return fail(result.unavailable);
     if (!result.ok) return fail(result.error);
     const report = finishReportView(result.data, { workItem, dryRun: input.dryRun });

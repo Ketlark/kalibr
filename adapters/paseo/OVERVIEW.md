@@ -14,4 +14,4 @@ Thin adapter for kalibr, a Git-native delivery engine. The plugin never reads th
 ## Data and limits
 
 - Runs `kalibr` on the daemon machine, in the workspace directory. No network access, no accounts, no tokens.
-- A real `finish` executes the repository's configured quality gate, which can take minutes (the dry run skips it). The daemon runs it as a background job that the panel polls; one run per workspace at a time, kept in memory only, with a 30 minute limit.
+- A real `finish` executes the repository's configured quality gate, which can take minutes (the dry run skips it). The daemon runs it as a background job that the panel polls; one run per workspace at a time, kept in memory only, with a 30 minute limit (`SIGTERM`, escalating to `SIGKILL` after 5 s).
