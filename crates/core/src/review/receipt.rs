@@ -63,11 +63,8 @@ pub(super) fn check_receipt_fields(
 }
 
 pub(super) fn validate_work_item_file_name(id: &str) -> Result<()> {
-    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', '\0']) {
-        return Err(ReviewError::InvalidInput {
-            message: format!("work item id `{id}` cannot be used as a receipt file name"),
-        }
-        .into());
+    if let Some(message) = crate::git::work_item_id_problem(id) {
+        return Err(ReviewError::InvalidInput { message }.into());
     }
     Ok(())
 }

@@ -221,8 +221,11 @@ required_on  = ["crates/core/**"]       # paths where cross-family review is man
 ```text
 kalibr [--repo <PATH>] [--json] <COMMAND>
 
-  init [--force]          Scaffold .delivery.toml and the work-items directory
+  init [--force] [--agents]
+                          Scaffold .delivery.toml and the work-items directory (and AGENTS.md with --agents)
   config                  Print the parsed delivery contract
+  new <ID> --title <T> [--priority <P>] [--rank <N>] [--lane <L>] [--depends-on <ID>...]
+                          Scaffold a new work item under <work_items_dir>
   ready                   Open items whose dependencies are all delivered
   board                   All open items, delivered IDs and dependency cycles
   show <ID>               One open work item

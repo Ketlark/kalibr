@@ -1,12 +1,154 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::config::CONFIG_FILE_NAME;
+use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
-use crate::git::{git_output, head_exists, is_valid_trailer_token};
+use crate::git::{
+    check_existing_ancestors, ensure_worktree_root, git_output, head_exists,
+    is_valid_trailer_token, refuse_symlink_file, work_item_id_problem,
+};
 use crate::work_item::parse::parse_work_item;
-use crate::work_item::{WorkItemError, WorkItemMeta};
+use crate::work_item::{Board, Priority, WorkItem, WorkItemError, WorkItemMeta};
+
+/// Parameters for scaffolding a new work item with [`create_work_item`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkItemInput {
+    pub id: String,
+    pub title: String,
+    pub priority: Priority,
+    pub rank: u32,
+    pub lane: String,
+    pub depends_on: Vec<String>,
+}
+
+/// Scaffold `<work_items_dir>/<ID>.md` with TOML-serialized frontmatter and return the
+/// resulting [`WorkItem`] as seen by [`Board`].
+pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<WorkItem> {
+    let top_level = ensure_worktree_root(repo_root)?;
+    let config = ProjectConfig::load(repo_root)?;
+
+    let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
+    let rel_path = relative_dir.join(format!("{}.md", input.id));
+    if let Some(message) = work_item_id_problem(&input.id) {
+        return Err(WorkItemError::Invalid {
+            path: rel_path,
+            message,
+        }
+        .into());
+    }
+    for dep in &input.depends_on {
+        if let Some(message) = work_item_id_problem(dep) {
+            return Err(WorkItemError::Invalid {
+                path: rel_path,
+                message: format!("invalid `depends_on` id `{dep}`: {message}"),
+            }
+            .into());
+        }
+    }
+    if input.title.contains(['\n', '\r']) {
+        return Err(WorkItemError::Invalid {
+            path: rel_path,
+            message: "`title` must not contain line breaks".to_string(),
+        }
+        .into());
+    }
+    if input.title.trim().is_empty() {
+        return Err(WorkItemError::Invalid {
+            path: rel_path,
+            message: "`title` must not be empty".to_string(),
+        }
+        .into());
+    }
+
+    let meta = WorkItemMeta {
+        id: input.id.clone(),
+        title: input.title,
+        priority: input.priority,
+        rank: input.rank,
+        lane: input.lane,
+        depends_on: input.depends_on,
+        source: Vec::new(),
+    };
+    let mut toml_src = toml::to_string(&meta).map_err(|source| WorkItemError::Invalid {
+        path: rel_path.clone(),
+        message: format!("failed to serialize frontmatter: {source}"),
+    })?;
+    if !toml_src.ends_with('\n') {
+        toml_src.push('\n');
+    }
+    let doc = format!("+++\n{toml_src}+++\n\n## Acceptance criteria\n");
+    let (parsed_meta, _) = parse_work_item(&rel_path, &doc)?;
+    if parsed_meta != meta {
+        return Err(WorkItemError::Invalid {
+            path: rel_path,
+            message: "serialized work item failed round-trip validation".to_string(),
+        }
+        .into());
+    }
+
+    check_existing_ancestors(repo_root, &top_level, &relative_dir)?;
+    let dir = repo_root.join(&relative_dir);
+    fs::create_dir_all(&dir).map_err(|source| Error::WriteFile {
+        path: dir.clone(),
+        source,
+    })?;
+    let resolved_dir = fs::canonicalize(&dir).map_err(|source| Error::ReadFile {
+        path: dir.clone(),
+        source,
+    })?;
+    if !resolved_dir.starts_with(&top_level) {
+        return Err(Error::InvalidConfig {
+            path: repo_root.join(CONFIG_FILE_NAME),
+            message: format!(
+                "`work_items_dir` resolves to `{}`, outside the repository (`{}`)",
+                resolved_dir.display(),
+                top_level.display()
+            ),
+        });
+    }
+
+    let abs_path = repo_root.join(&rel_path);
+    refuse_symlink_file(&abs_path)?;
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&abs_path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            return Err(WorkItemError::AlreadyExists {
+                id: input.id,
+                path: rel_path,
+            }
+            .into());
+        }
+        Err(source) => {
+            return Err(Error::WriteFile {
+                path: abs_path,
+                source,
+            });
+        }
+    };
+    if let Err(source) = file.write_all(doc.as_bytes()) {
+        let _ = fs::remove_file(&abs_path);
+        return Err(Error::WriteFile {
+            path: abs_path,
+            source,
+        });
+    }
+    drop(file);
+
+    match Board::load_with_top_level(repo_root, &top_level, &config).and_then(|b| b.get(&input.id))
+    {
+        Ok(item) => Ok(item),
+        Err(err) => {
+            let _ = fs::remove_file(&abs_path);
+            Err(err)
+        }
+    }
+}
 
 /// IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD`.
 /// Empty on an unborn `HEAD`. `trailer` must match `^[A-Za-z0-9][A-Za-z0-9-]*$`.
@@ -29,47 +171,6 @@ pub fn delivered_ids(repo_root: &Path, trailer: &str) -> Result<BTreeSet<String>
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect())
-}
-
-/// For a missing work-items directory, every existing ancestor must be a real path or a
-/// symlink that resolves inside the repository: a dangling or escaping symlink is a
-/// misconfiguration, not an empty backlog.
-fn check_existing_ancestors(repo_root: &Path, top_level: &Path, relative_dir: &Path) -> Result<()> {
-    let mut prefix = PathBuf::new();
-    for component in relative_dir.components() {
-        prefix.push(component);
-        let path = repo_root.join(&prefix);
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => return Err(Error::ReadFile { path, source }),
-        };
-        if !meta.file_type().is_symlink() {
-            if !meta.is_dir() {
-                return Err(Error::ReadFile {
-                    path,
-                    source: std::io::Error::from(std::io::ErrorKind::NotADirectory),
-                });
-            }
-            continue;
-        }
-        let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {
-            path: path.clone(),
-            source,
-        })?;
-        if !resolved.starts_with(top_level) {
-            return Err(Error::InvalidConfig {
-                path: repo_root.join(CONFIG_FILE_NAME),
-                message: format!(
-                    "`work_items_dir` component `{}` resolves to `{}`, outside the repository (`{}`)",
-                    prefix.display(),
-                    resolved.display(),
-                    top_level.display()
-                ),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// List `*.md` files directly under `dir`, sorted. A missing directory is an empty

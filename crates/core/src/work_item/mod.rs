@@ -10,12 +10,15 @@ use thiserror::Error;
 
 pub use board::Board;
 pub use parse::{parse_work_item, portable_path, work_items_dir_problem};
-pub use store::delivered_ids;
+pub use store::{NewWorkItemInput, create_work_item, delivered_ids};
 
 #[derive(Debug, Error)]
 pub enum WorkItemError {
     #[error("invalid work item {path}: {message}")]
     Invalid { path: PathBuf, message: String },
+
+    #[error("work item `{id}` already exists at {path}")]
+    AlreadyExists { id: String, path: PathBuf },
 
     #[error("duplicate work item id `{id}` in {first} and {second}")]
     Duplicate {

@@ -8,6 +8,12 @@ pub use process::{
     scrub_git_env,
 };
 pub(crate) use repo::parse_worktrees;
-pub use repo::{GitPaths, ensure_git_repo, ensure_worktree_root, git_paths, head_exists};
+pub use repo::{
+    BaseBranchFacts, GitPaths, ensure_git_repo, ensure_worktree_root, git_paths, head_exists,
+    query_base_branch_facts,
+};
 pub use rules::{ScratchDir, ensure_temp_dir_outside_worktree, is_valid_trailer_token};
-pub(crate) use rules::{shell_quote, validate_base_ref};
+pub(crate) use rules::{
+    check_existing_ancestors, refuse_symlink_file, shell_quote, validate_base_ref,
+    work_item_id_problem,
+};

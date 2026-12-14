@@ -2,7 +2,66 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::git::process::git_output;
+use crate::git::process::{git_output, git_run};
+
+/// Read-only Git facts used to detect `base_branch` during `kalibr init`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BaseBranchFacts {
+    /// Target ref of `refs/remotes/origin/HEAD` (e.g. `refs/remotes/origin/main`), if symbolic.
+    pub origin_head_ref: Option<String>,
+    /// Short names of local branches under `refs/heads/`.
+    pub local_branches: Vec<String>,
+    /// Short name of the currently checked-out branch (`HEAD`), if not detached.
+    pub current_branch: Option<String>,
+}
+
+/// Gather [`BaseBranchFacts`] for `repo_root`. Returns default (empty) facts when `repo_root`
+/// is not inside a Git repository so `kalibr init` works in uninitialized directories too.
+pub fn query_base_branch_facts(repo_root: &Path) -> BaseBranchFacts {
+    if ensure_git_repo(repo_root).is_err() {
+        return BaseBranchFacts::default();
+    }
+
+    let origin_head_ref = git_run(
+        repo_root,
+        &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+        &[],
+    )
+    .ok()
+    .filter(crate::git::GitRun::success)
+    .map(|run| run.stdout.trim().to_string())
+    .filter(|s| !s.is_empty());
+
+    let local_branches = git_output(
+        repo_root,
+        &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+    )
+    .map(|out| {
+        out.lines()
+            .filter_map(|line| line.trim().strip_prefix("refs/heads/"))
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default();
+
+    let current_branch = git_run(repo_root, &["symbolic-ref", "-q", "HEAD"], &[])
+        .ok()
+        .filter(crate::git::GitRun::success)
+        .and_then(|run| {
+            run.stdout
+                .trim()
+                .strip_prefix("refs/heads/")
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+
+    BaseBranchFacts {
+        origin_head_ref,
+        local_branches,
+        current_branch,
+    }
+}
 
 /// Fails with `Error::Git` unless `repo_root` is inside a Git repository.
 pub fn ensure_git_repo(repo_root: &Path) -> Result<()> {

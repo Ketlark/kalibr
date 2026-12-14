@@ -1,7 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
 
 /// `true` iff `trailer` matches `^[A-Za-z0-9][A-Za-z0-9-]*$`.
@@ -9,6 +11,127 @@ pub fn is_valid_trailer_token(trailer: &str) -> bool {
     let mut chars = trailer.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Why `id` is unusable as a work-item ID / file stem, or `None` when valid.
+/// Enforced identically on every OS: rejects empty/whitespace-padded IDs, trailing dots,
+/// path separators, `:`, control chars, non-single-normal-component paths, and Windows
+/// reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+pub(crate) fn work_item_id_problem(id: &str) -> Option<String> {
+    if id.trim().is_empty() {
+        return Some("work item `id` must not be empty".to_string());
+    }
+    if id.trim() != id {
+        return Some(format!(
+            "work item `id` `{id}` must not have leading or trailing whitespace"
+        ));
+    }
+    if id.ends_with('.') {
+        return Some(format!("work item id `{id}` must not end with a dot"));
+    }
+    if id.contains(['/', '\\', '\0', '\r', '\n', ':']) {
+        return Some(format!("work item id `{id}` cannot be used as a file name"));
+    }
+    let mut components = Path::new(id).components();
+    if !matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Some(format!("work item id `{id}` cannot be used as a file name"));
+    }
+    let stem = id.split('.').next().unwrap_or(id);
+    if is_windows_reserved_device_name(stem) {
+        return Some(format!("work item id `{id}` uses a reserved device name"));
+    }
+    None
+}
+
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Refuse writing through an existing symlink (including a dangling symlink).
+pub(crate) fn refuse_symlink_file(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::InvalidConfig {
+            path: path.to_path_buf(),
+            message: "refusing to write through a symlink".to_string(),
+        }),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::ReadFile {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Verify that every existing ancestor component of `relative_dir` under `repo_root` is a
+/// directory (not a file) and does not resolve via symlink outside `top_level`.
+pub(crate) fn check_existing_ancestors(
+    repo_root: &Path,
+    top_level: &Path,
+    relative_dir: &Path,
+) -> Result<()> {
+    let mut prefix = PathBuf::new();
+    for component in relative_dir.components() {
+        prefix.push(component);
+        let path = repo_root.join(&prefix);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(source) if source.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(Error::ReadFile { path, source }),
+        };
+        if !meta.file_type().is_symlink() {
+            if !meta.is_dir() {
+                return Err(Error::ReadFile {
+                    path,
+                    source: std::io::Error::from(ErrorKind::NotADirectory),
+                });
+            }
+            continue;
+        }
+        let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {
+            path: path.clone(),
+            source,
+        })?;
+        if !resolved.starts_with(top_level) {
+            return Err(Error::InvalidConfig {
+                path: repo_root.join(CONFIG_FILE_NAME),
+                message: format!(
+                    "`work_items_dir` component `{}` resolves to `{}`, outside the repository (`{}`)",
+                    prefix.display(),
+                    resolved.display(),
+                    top_level.display()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Invalid base-ref syntax detected by [`validate_base_ref`].
@@ -162,6 +285,50 @@ mod tests {
             "Wörk",
         ] {
             assert!(!is_valid_trailer_token(bad), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn work_item_id_problem_enforces_portable_and_windows_device_rules() {
+        for ok in [
+            "CORE-1",
+            "CLI-INIT-ONBOARDING",
+            "a.b",
+            "item_2",
+            "CONSOLE",
+            "COM10",
+            "LPT0",
+        ] {
+            assert_eq!(work_item_id_problem(ok), None, "{ok:?} must be accepted");
+        }
+        for bad in [
+            "",
+            "   ",
+            " FEAT",
+            "FEAT ",
+            "FEAT.",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "a\nb",
+            "C:FEAT",
+            "foo:bar",
+            "CON",
+            "con",
+            "prn.md",
+            "Aux.txt",
+            "NUL",
+            "com1",
+            "COM9.md",
+            "lpt1",
+            "LPT9.extra.md",
+        ] {
+            assert!(
+                work_item_id_problem(bad).is_some(),
+                "{bad:?} must be rejected"
+            );
         }
     }
 

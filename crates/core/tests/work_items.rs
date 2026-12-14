@@ -7,7 +7,10 @@ use common::{TempDir, TempRepo, git_command};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
 use kalibr_core::git::{ensure_git_repo, ensure_worktree_root, head_exists};
-use kalibr_core::work_item::{Board, WorkItem, WorkItemError, WorkItemState, delivered_ids};
+use kalibr_core::work_item::{
+    Board, NewWorkItemInput, Priority, WorkItem, WorkItemError, WorkItemState, create_work_item,
+    delivered_ids, parse_work_item,
+};
 
 fn write_work_item(repo: &TempRepo, id: &str, priority: &str, rank: u32, deps: &[&str]) {
     let deps_list = deps
@@ -490,6 +493,172 @@ fn linked_worktree_is_a_valid_root() {
     }
 }
 
+#[test]
+fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.commit_empty("feat: deliver BASE-0\n\nWork-Item: BASE-0");
+
+    let created = create_work_item(
+        repo.root(),
+        NewWorkItemInput {
+            id: "FEAT-1".to_string(),
+            title: "Handle \"quotes\" & +++ delimiters".to_string(),
+            priority: Priority::P1,
+            rank: 20,
+            lane: "core".to_string(),
+            depends_on: vec!["BASE-0".to_string()],
+        },
+    );
+    let item = match created {
+        Ok(item) => item,
+        Err(err) => panic!("expected create_work_item to succeed: {err}"),
+    };
+    assert_eq!(item.state, WorkItemState::Ready);
+    assert_eq!(item.path, Path::new("docs/work-items/FEAT-1.md"));
+
+    let raw = fs::read_to_string(repo.root().join("docs/work-items/FEAT-1.md")).unwrap_or_default();
+    let (parsed_meta, parsed_body) = match parse_work_item(&item.path, &raw) {
+        Ok(res) => res,
+        Err(err) => panic!("expected created file to parse: {err}"),
+    };
+    assert_eq!(parsed_meta, item.meta);
+    assert_eq!(parsed_body, item.body);
+
+    // Existing file is refused with AlreadyExists.
+    let dup = create_work_item(
+        repo.root(),
+        NewWorkItemInput {
+            id: "FEAT-1".to_string(),
+            title: "Duplicate".to_string(),
+            priority: Priority::P1,
+            rank: 0,
+            lane: "feature".to_string(),
+            depends_on: Vec::new(),
+        },
+    );
+    assert!(matches!(
+        dup,
+        Err(Error::WorkItem(WorkItemError::AlreadyExists { ref id, .. })) if id == "FEAT-1"
+    ));
+
+    // Invalid IDs (including drive-relative & Windows device names) and invalid depends_on / titles.
+    for bad_id in [
+        "", "  ", ".", "..", "a/b", "a\\b", "a\nb", "C:FEAT", "CON", "con.md", "NUL", "FEAT.",
+        "FEAT ",
+    ] {
+        let res = create_work_item(
+            repo.root(),
+            NewWorkItemInput {
+                id: bad_id.to_string(),
+                title: "Valid title".to_string(),
+                priority: Priority::P1,
+                rank: 0,
+                lane: "feature".to_string(),
+                depends_on: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(res, Err(Error::WorkItem(WorkItemError::Invalid { .. }))),
+            "bad id {bad_id:?} must fail, got {res:?}"
+        );
+    }
+    let bad_dep = create_work_item(
+        repo.root(),
+        NewWorkItemInput {
+            id: "FEAT-DEP".to_string(),
+            title: "Valid title".to_string(),
+            priority: Priority::P1,
+            rank: 0,
+            lane: "feature".to_string(),
+            depends_on: vec!["C:BAD".to_string()],
+        },
+    );
+    assert!(
+        matches!(bad_dep, Err(Error::WorkItem(WorkItemError::Invalid { .. }))),
+        "bad depends_on must fail, got {bad_dep:?}"
+    );
+    assert!(!repo.root().join("docs/work-items/FEAT-DEP.md").exists());
+
+    for bad_title in ["", "   ", "line1\nline2", "line1\r\nline2"] {
+        let res = create_work_item(
+            repo.root(),
+            NewWorkItemInput {
+                id: "FEAT-BAD".to_string(),
+                title: bad_title.to_string(),
+                priority: Priority::P1,
+                rank: 0,
+                lane: "feature".to_string(),
+                depends_on: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(res, Err(Error::WorkItem(WorkItemError::Invalid { .. }))),
+            "bad title {bad_title:?} must fail, got {res:?}"
+        );
+    }
+
+    // If Board::load fails after the new file was created, the new file is removed.
+    repo.write("docs/work-items/BROKEN.md", "not valid frontmatter\n");
+    let post_fail = create_work_item(
+        repo.root(),
+        NewWorkItemInput {
+            id: "FEAT-CLEAN".to_string(),
+            title: "Should be cleaned up".to_string(),
+            priority: Priority::P1,
+            rank: 0,
+            lane: "feature".to_string(),
+            depends_on: Vec::new(),
+        },
+    );
+    assert!(
+        matches!(
+            post_fail,
+            Err(Error::WorkItem(WorkItemError::Invalid { .. }))
+        ),
+        "expected broken backlog to fail post-create load, got {post_fail:?}"
+    );
+    assert!(
+        !repo.root().join("docs/work-items/FEAT-CLEAN.md").exists(),
+        "newly created file must be removed when post-create Board::load fails"
+    );
+}
+
+#[test]
+fn init_in_queries_git_origin_head_and_detects_manifest_gate() {
+    let repo = TempRepo::new();
+    repo.commit_empty("chore: root");
+    repo.git(&["checkout", "-q", "-b", "develop"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-ref", "refs/remotes/origin/develop", &head]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/develop",
+    ]);
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+
+    let report = match ProjectConfig::init_in(repo.root(), false) {
+        Ok(report) => report,
+        Err(err) => panic!("init_in failed: {err}"),
+    };
+    assert_eq!(report.base_branch, "develop");
+    assert_eq!(report.gate.as_deref(), Some("cargo test"));
+
+    let cfg = ProjectConfig::load(repo.root());
+    assert!(cfg.is_ok(), "load failed: {cfg:?}");
+    if let Ok(cfg) = cfg {
+        assert_eq!(cfg.base_branch, "develop");
+        assert_eq!(
+            cfg.gate.as_ref().map(|g| g.command.as_str()),
+            Some("cargo test")
+        );
+    }
+}
+
 #[cfg(unix)]
 mod symlinks {
     use std::os::unix::fs::symlink;
@@ -606,5 +775,60 @@ mod symlinks {
         assert!(fs::remove_dir(repo.root().join("docs/work-items")).is_ok());
         assert!(symlink("store", repo.root().join("docs/work-items")).is_ok());
         assert_eq!(ids(&board(&repo).items), vec!["A"]);
+    }
+
+    #[test]
+    fn create_work_item_refuses_escaping_ancestors_and_symlinked_destination() {
+        let repo = TempRepo::new();
+        repo.write_config("");
+        repo.commit_empty("chore: init");
+
+        // Escaping `docs` ancestor symlink is refused before writing outside the repo.
+        let outside_docs = repo.base().join("outside-docs");
+        assert!(fs::create_dir_all(&outside_docs).is_ok());
+        assert!(symlink(&outside_docs, repo.root().join("docs")).is_ok());
+        let res = create_work_item(
+            repo.root(),
+            NewWorkItemInput {
+                id: "FEAT-ESC".to_string(),
+                title: "Escape".to_string(),
+                priority: Priority::P1,
+                rank: 0,
+                lane: "feature".to_string(),
+                depends_on: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(res, Err(Error::InvalidConfig { .. })),
+            "expected InvalidConfig for escaping ancestor, got {res:?}"
+        );
+        assert!(!outside_docs.join("work-items").exists());
+
+        // Symlinked destination file `<work_items_dir>/<ID>.md` is refused.
+        assert!(fs::remove_file(repo.root().join("docs")).is_ok());
+        assert!(fs::create_dir_all(repo.root().join("docs/work-items")).is_ok());
+        let outside_item = repo.base().join("outside-item.md");
+        assert!(fs::write(&outside_item, "keep me\n").is_ok());
+        let item_link = repo.root().join("docs/work-items/FEAT-SYM.md");
+        assert!(symlink(&outside_item, &item_link).is_ok());
+        let res = create_work_item(
+            repo.root(),
+            NewWorkItemInput {
+                id: "FEAT-SYM".to_string(),
+                title: "Symlink".to_string(),
+                priority: Priority::P1,
+                rank: 0,
+                lane: "feature".to_string(),
+                depends_on: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(res, Err(Error::InvalidConfig { ref path, .. }) if path == &item_link),
+            "expected InvalidConfig for symlinked work item destination, got {res:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_item).ok().as_deref(),
+            Some("keep me\n")
+        );
     }
 }

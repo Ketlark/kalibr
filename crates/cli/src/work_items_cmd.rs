@@ -3,10 +3,33 @@ use std::path::Path;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::git::ensure_worktree_root;
-use kalibr_core::work_item::{Board, WorkItem, WorkItemState};
+use kalibr_core::work_item::{
+    Board, NewWorkItemInput, Priority, WorkItem, WorkItemState, create_work_item,
+};
 use serde::Serialize;
 
 use crate::output::{Envelope, write_json, write_line};
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum CliPriority {
+    P0,
+    P1,
+    P2,
+    Later,
+    Waiting,
+}
+
+impl From<CliPriority> for Priority {
+    fn from(value: CliPriority) -> Self {
+        match value {
+            CliPriority::P0 => Self::P0,
+            CliPriority::P1 => Self::P1,
+            CliPriority::P2 => Self::P2,
+            CliPriority::Later => Self::Later,
+            CliPriority::Waiting => Self::Waiting,
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct ReadyData {
@@ -18,6 +41,18 @@ fn load_board(repo: &Path) -> Result<Board> {
     let top_level = ensure_worktree_root(repo)?;
     let config = ProjectConfig::load(repo)?;
     Board::load_with_top_level(repo, &top_level, &config)
+}
+
+/// `kalibr new <ID> --title <t> ...`: scaffold a new work item and print it.
+pub fn new_item(repo: &Path, json: bool, input: NewWorkItemInput) -> Result<()> {
+    let item = create_work_item(repo, input)?;
+    if json {
+        let _ = write_json(&Envelope::ok(&item));
+        return Ok(());
+    }
+    let _ = write_line(&format!("created {}", item.path.display()));
+    let _ = write_line(&item_line(&item));
+    Ok(())
 }
 
 /// `kalibr ready`: open items whose dependencies are all delivered.

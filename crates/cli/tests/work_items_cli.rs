@@ -288,3 +288,72 @@ fn subdirectory_with_its_own_config_is_rejected() {
         "{message}"
     );
 }
+
+#[test]
+fn new_creates_item_matches_show_shape_and_refuses_invalid_inputs() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.commit_empty("chore: init");
+
+    // JSON creation with optional flags
+    let out = kalibr(
+        &repo,
+        &[
+            "--json",
+            "new",
+            "FEAT-A",
+            "--title",
+            "Add feature \"A\"",
+            "--priority",
+            "p2",
+            "--rank",
+            "15",
+            "--lane",
+            "cli",
+            "--depends-on",
+            "BASE-1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "new failed: {:?}", out.stderr);
+    let created = parse_json(&out);
+    assert_eq!(created["schema_version"], 1);
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["data"]["meta"]["id"], "FEAT-A");
+    assert_eq!(created["data"]["meta"]["title"], "Add feature \"A\"");
+    assert_eq!(created["data"]["meta"]["priority"], "p2");
+    assert_eq!(created["data"]["meta"]["rank"], 15);
+    assert_eq!(created["data"]["meta"]["lane"], "cli");
+    assert_eq!(
+        created["data"]["meta"]["depends_on"],
+        serde_json::json!(["BASE-1"])
+    );
+    assert_eq!(created["data"]["state"], "blocked");
+    assert_eq!(created["data"]["path"], "docs/work-items/FEAT-A.md");
+
+    // `show` returns the exact same payload
+    let shown = json(&repo, &["--json", "show", "FEAT-A"]);
+    assert_eq!(created["data"], shown["data"]);
+
+    // Human mode creation
+    let human_out = kalibr(&repo, &["new", "FEAT-B", "--title", "Second item"]);
+    assert_eq!(human_out.status.code(), Some(0));
+    let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+    assert!(human_stdout.contains("created "), "{human_stdout}");
+    assert!(
+        human_stdout.contains("FEAT-B [p1/0] ready Second item"),
+        "{human_stdout}"
+    );
+
+    // Refuses existing file, invalid ID, and multiline title
+    for bad_args in [
+        vec!["--json", "new", "FEAT-A", "--title", "Duplicate"],
+        vec!["--json", "new", "..", "--title", "Traversal"],
+        vec!["--json", "new", "a/b", "--title", "Slash"],
+        vec!["--json", "new", "FEAT-C", "--title", "line1\nline2"],
+    ] {
+        let err_out = kalibr(&repo, &bad_args);
+        assert_eq!(err_out.status.code(), Some(1), "{bad_args:?}");
+        let err_json = parse_json(&err_out);
+        assert_eq!(err_json["ok"], false, "{bad_args:?}: {err_json}");
+    }
+}

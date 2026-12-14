@@ -296,10 +296,21 @@ fn check_show_contract(envelope: &Value) -> Result<(), String> {
 
 fn check_init_contract(envelope: &Value) -> Result<(), String> {
     let data = check_ok_envelope("init", envelope)?;
-    let obj = check_exact_keys("init.data", data, &["config_path", "work_items_path"])?;
+    let obj = check_exact_keys(
+        "init.data",
+        data,
+        &["base_branch", "config_path", "gate", "work_items_path"],
+    )?;
     require_str("init.data", obj, "config_path")?;
     require_str("init.data", obj, "work_items_path")?;
+    require_str("init.data", obj, "base_branch")?;
+    require_nullable_str("init.data", obj, "gate")?;
     Ok(())
+}
+
+fn check_new_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("new", envelope)?;
+    check_work_item_contract("new.data", data)
 }
 
 fn check_check_contract(envelope: &Value) -> Result<(), String> {
@@ -801,6 +812,14 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     if let Err(msg) = check_review_contract("review status", &st_json, true) {
         panic!("{msg}");
     }
+
+    let new_args = ["--json", "new", "NEW-1", "--title", "Contract new item"];
+    let new_out = kalibr(&repo, &new_args);
+    assert!(new_out.status.success(), "new failed");
+    let new_json = parse_json(&new_out, &new_args);
+    if let Err(msg) = check_new_contract(&new_json) {
+        panic!("{msg}");
+    }
 }
 
 #[test]
@@ -970,6 +989,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         "data": {
             "config_path": ".delivery.toml",
             "work_items_path": "docs/work-items",
+            "base_branch": "main",
+            "gate": null,
             "extra": true
         }
     });

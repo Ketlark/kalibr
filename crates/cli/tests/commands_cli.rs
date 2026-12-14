@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 
-use common::{TempDir, kalibr, parse_json};
+use common::{TempDir, TempRepo, kalibr, parse_json};
 
 #[test]
 fn init_fresh_existing_error_force_and_json() {
@@ -16,6 +16,10 @@ fn init_fresh_existing_error_force_and_json() {
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("initialized "), "{stdout}");
+    assert!(stdout.contains("next steps:"), "{stdout}");
+    assert!(stdout.contains("kalibr new"), "{stdout}");
+    assert!(stdout.contains("kalibr ready"), "{stdout}");
+    assert!(stdout.contains("[gate].command"), "{stdout}");
     assert!(dir.path().join(".delivery.toml").is_file());
     assert!(dir.path().join("docs/work-items").is_dir());
 
@@ -50,8 +54,48 @@ fn init_fresh_existing_error_force_and_json() {
     assert_eq!(val["ok"], true);
     assert!(val["data"]["config_path"].is_string(), "{val}");
     assert!(val["data"]["work_items_path"].is_string(), "{val}");
+    assert_eq!(val["data"]["base_branch"], "main");
+    assert_eq!(val["data"]["gate"], serde_json::Value::Null);
     let contents = fs::read_to_string(dir.path().join(".delivery.toml")).unwrap_or_default();
     assert!(contents.contains("base_branch = \"main\""), "{contents}");
+}
+
+#[test]
+fn init_detects_gate_and_base_and_agents_is_idempotent() {
+    let repo = TempRepo::new();
+    repo.git(&["checkout", "-q", "-b", "trunk"]);
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    repo.write("AGENTS.md", "# Existing Rules\nKeep it minimal.\n");
+
+    let out = kalibr(&repo, &["--json", "init", "--agents"]);
+    assert_eq!(out.status.code(), Some(0));
+    let val = parse_json(&out);
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["data"]["base_branch"], "trunk");
+    assert_eq!(val["data"]["gate"], "cargo test");
+
+    let agents_path = repo.root().join("AGENTS.md");
+    let after_first = fs::read(&agents_path).unwrap_or_default();
+    let after_first_str = String::from_utf8_lossy(&after_first);
+    assert!(after_first_str.starts_with("# Existing Rules\nKeep it minimal.\n"));
+    assert!(after_first_str.contains("<!-- kalibr:start -->"));
+    assert!(after_first_str.contains("kalibr finish <ID>"));
+
+    // Running `init --agents` without `--force` fails without modifying AGENTS.md.
+    let no_force = kalibr(&repo, &["init", "--agents"]);
+    assert_eq!(no_force.status.code(), Some(1));
+
+    // Running `init --agents --force` twice yields byte-identical AGENTS.md and human next steps.
+    let forced = kalibr(&repo, &["init", "--agents", "--force"]);
+    assert_eq!(forced.status.code(), Some(0));
+    let human = String::from_utf8_lossy(&forced.stdout);
+    assert!(human.contains("next steps:"), "{human}");
+    assert!(!human.contains("[gate].command"), "{human}");
+    let after_second = fs::read(&agents_path).unwrap_or_default();
+    assert_eq!(after_first, after_second);
 }
 
 #[test]

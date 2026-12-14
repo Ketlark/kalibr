@@ -8,7 +8,7 @@
   - a minimal **shared kernel**: `git/{mod,process,repo,rules}.rs` (single `git` spawn core and env scrubbing, shared read-only repo queries, shared ref/quoting/scratch-dir helpers), `config.rs`, and `error.rs` (root `Error` holding shared infra/config variants and wrapping slice errors via `#[error(transparent)]`);
   - cohesive **feature slice directories**: `work_item/` (`WorkItemError`), `gate/` (`GateError`), `review/` (`ReviewError`), `check/`, `finish/`, and `metrics/`, each re-exporting its public API from `mod.rs` with private or `pub(crate)` internal submodules.
 - **`crates/cli` (`kalibr`)**: thin executable exposing:
-  - human and `--json` CLI subcommands (`init`, `config`, `ready`, `board`, `show`, `gate`, `finish`, `stats`);
+  - human and `--json` CLI subcommands (`init`, `config`, `new`, `ready`, `board`, `show`, `gate`, `finish`, `check`, `stats`);
   - `kalibr mcp`, a synchronous JSON-RPC 2.0 `stdio` MCP server backed directly by `kalibr-core`.
 - **`adapters/`**: thin integration skins that never reimplement core logic:
   - `adapters/paseo/`: Paseo plugin calling `kalibr ... --json` via `execCommand` and rendering native Paseo UI surfaces.
@@ -46,7 +46,7 @@ required_on = ["crates/core/**"]
 
 ### Initialization (`kalibr init`)
 
-`kalibr init [--force] [--json]` scaffolds `.delivery.toml` and `<work_items_dir>` (default `docs/work-items`). Fails if `.delivery.toml` already exists unless `--force` is passed. In `--json` mode, `data` is `{ "config_path": "<path>", "work_items_path": "<path>" }`.
+`kalibr init [--force] [--agents] [--json]` scaffolds `.delivery.toml` (detecting `base_branch` from `refs/remotes/origin/HEAD`, local `main`/`master`, or the current branch, and writing an active `[gate]` when `Cargo.toml`, `package.json` with a `test` script, `go.mod`, or `pyproject.toml` with a `[tool.pytest` table is found; `metrics_file` is omitted from the generated template though still accepted) and `<work_items_dir>` (default `docs/work-items`). Fails if `.delivery.toml` already exists unless `--force` is passed. With `--agents`, creates or idempotently updates a marker-delimited kalibr section (`<!-- kalibr:start -->` / `<!-- kalibr:end -->`) in `AGENTS.md` without modifying text outside the markers. In `--json` mode, `data` is `{ "config_path": "<path>", "work_items_path": "<path>", "base_branch": "<branch>", "gate": "<command>" | null }`.
 
 ### Gate execution & JSON payload
 
@@ -237,9 +237,11 @@ Rules:
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
 - An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`.
 
-### JSON payloads: ready / board / show
+### JSON payloads: new / ready / board / show
 
-All three use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `data` is:
+All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `data` is:
+
+- `kalibr new <ID> --title <t> [--priority p0|p1|p2|later|waiting] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, or a title containing a line break.
 
 - `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"`, ordered by `(priority, rank, id)`.
 - `kalibr board --json` → `{ "items": [WorkItem, ...], "delivered": [ID, ...], "cycles": [[ID, ...], ...] }`:

@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use kalibr_core::config::ProjectConfig;
+use kalibr_core::config::{ProjectConfig, upsert_agents_md};
 use kalibr_core::error::{Error, Result};
+use kalibr_core::work_item::NewWorkItemInput;
 
 use crate::output::{Envelope, output_failed, wants_json, write_err_line, write_json, write_line};
 
@@ -40,11 +41,33 @@ enum Command {
         /// Overwrite an existing `.delivery.toml`.
         #[arg(long)]
         force: bool,
+        /// Write or update the kalibr workflow section in `AGENTS.md`.
+        #[arg(long)]
+        agents: bool,
     },
     /// Show the parsed project delivery contract (`.delivery.toml`).
     Config,
     /// Run read-only repository health and delivery contract checks.
     Check,
+    /// Scaffold a new work item Markdown file under `<work_items_dir>`.
+    New {
+        id: String,
+        /// Short work-item title (single line).
+        #[arg(long)]
+        title: String,
+        /// Work-item priority.
+        #[arg(long, value_enum, default_value_t = work_items_cmd::CliPriority::P1)]
+        priority: work_items_cmd::CliPriority,
+        /// Ordering rank within the same priority (lower comes first).
+        #[arg(long, default_value_t = 0)]
+        rank: u32,
+        /// Workstream / lane name.
+        #[arg(long, default_value = "feature")]
+        lane: String,
+        /// Work-item ID this item depends on (repeat for multiple dependencies).
+        #[arg(long = "depends-on")]
+        depends_on: Vec<String>,
+    },
     /// List ready work items (dependencies satisfied, not yet delivered).
     Ready,
     /// Show the full work-item board grouped by priority and state.
@@ -129,8 +152,13 @@ fn usage_error(err: &clap::Error) -> ExitCode {
 
 fn run(cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
-        Command::Init { force } => {
+        Command::Init { force, agents } => {
             let report = ProjectConfig::init_in(&cli.repo, *force)?;
+            let agents_path = if *agents {
+                Some(upsert_agents_md(&cli.repo)?)
+            } else {
+                None
+            };
             if cli.json {
                 let _ = write_json(&Envelope::ok(&report));
             } else {
@@ -139,6 +167,33 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     report.config_path.display(),
                     report.work_items_path.display()
                 ));
+                if let Some(path) = agents_path {
+                    let _ = write_line(&format!("updated {}", path.display()));
+                }
+                let _ = write_line(&format!("base_branch: {}", report.base_branch));
+                match &report.gate {
+                    Some(cmd) => {
+                        let _ = write_line(&format!("gate: {cmd}"));
+                    }
+                    None => {
+                        let _ = write_line("gate: none detected");
+                    }
+                }
+                let _ = write_line("");
+                let _ = write_line("next steps:");
+                let mut step = 1;
+                if report.gate.is_none() {
+                    let _ = write_line(&format!(
+                        "  {step}. set `[gate].command` in {} (required before `kalibr finish`)",
+                        report.config_path.display()
+                    ));
+                    step += 1;
+                }
+                let _ = write_line(&format!(
+                    "  {step}. create a work item: kalibr new <ID> --title \"<title>\""
+                ));
+                step += 1;
+                let _ = write_line(&format!("  {step}. inspect ready work: kalibr ready"));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -155,6 +210,26 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Check => check_cmd::check(&cli.repo, cli.json),
+        Command::New {
+            id,
+            title,
+            priority,
+            rank,
+            lane,
+            depends_on,
+        } => work_items_cmd::new_item(
+            &cli.repo,
+            cli.json,
+            NewWorkItemInput {
+                id: id.clone(),
+                title: title.clone(),
+                priority: (*priority).into(),
+                rank: *rank,
+                lane: lane.clone(),
+                depends_on: depends_on.clone(),
+            },
+        )
+        .map(|()| ExitCode::SUCCESS),
         Command::Ready => work_items_cmd::ready(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Board => work_items_cmd::board(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Show { id } => {
