@@ -1,6 +1,6 @@
-//! Real-Git scenarios for `finish`: one test per boundary (merge on a feature branch, on the
-//! base, with the base in a linked worktree; pr mode; dry run; every refusal; the gate, review
-//! and commit-hook boundaries; a base that moves mid-run). Pure decisions (header validation,
+//! Real-Git scenarios for `finish`: one test per boundary (merge on a feature branch with an
+//! uncommitted implementation, on the base, with the base in a linked worktree; pr mode; dry
+//! run; every refusal; the gate, review and commit boundaries; a base that moves mid-run). Pure decisions (header validation,
 //! trailer detection, hint text, JSON names) live in `crates/core/src/finish/tests.rs`.
 
 use std::fs;
@@ -165,9 +165,55 @@ fn assert_refused(repo: &TempRepo, report: &FinishReport, reason: FailureReason)
     assert!(repo.root().join(ITEM).exists());
 }
 
-/// The finish commit has one parent, only the item removed, the header unchanged and the
-/// trailer exactly `[ID]`.
-fn assert_finish_commit(repo: &TempRepo, dir: &Path, commit: &str, parent: &str) {
+/// The uncommitted implementation of [`dirty`], as `git diff-tree --name-status` lines of the
+/// delivery commit (the item removal included), in Git's path order.
+const DIRTY_CHANGES: [&str; 5] = [
+    "D\tdocs/f.md",
+    "A\tdocs/new.md",
+    "A\tdocs/staged.md",
+    "D\tdocs/work-items/FEAT-1.md",
+    "M\tdocs/x.md",
+];
+const ITEM_ONLY: [&str; 1] = ["D\tdocs/work-items/FEAT-1.md"];
+
+/// An uncommitted implementation: a modified, a deleted, an untracked and a (consistently)
+/// staged file.
+fn dirty(repo: &TempRepo, dir: &Path) {
+    assert!(fs::write(dir.join("docs/x.md"), "edited\n").is_ok());
+    assert!(fs::remove_file(dir.join("docs/f.md")).is_ok());
+    assert!(fs::write(dir.join("docs/new.md"), "new\n").is_ok());
+    assert!(fs::write(dir.join("docs/staged.md"), "staged\n").is_ok());
+    repo.git_in(dir, &["add", "docs/staged.md"]);
+}
+
+/// `git reset -q --mixed <old HEAD> && git checkout -- <item>`: the undo of every hint. It
+/// must keep the implementation in the working tree, which `git reset --keep` would not.
+fn undo_command(tip: &str) -> String {
+    format!("git reset -q --mixed {tip} && git --literal-pathspecs checkout -- {ITEM}")
+}
+
+fn assert_undo_hint(report: &FinishReport, tip: &str) {
+    let hint = report.recovery_hint.clone().unwrap_or_default();
+    assert!(hint.contains(&undo_command(tip)), "{hint}");
+    assert!(!hint.contains("--keep"), "{hint}");
+}
+
+/// The finish commit has one parent, exactly `changes` against it, the header unchanged and
+/// the trailer exactly `[ID]`, and `commit_paths` announced those changes.
+fn assert_finish_commit(
+    repo: &TempRepo,
+    dir: &Path,
+    report: &FinishReport,
+    parent: &str,
+    changes: &[&str],
+) {
+    let commit = report.commit.clone().unwrap_or_default();
+    let commit = commit.as_str();
+    let paths: Vec<&str> = changes
+        .iter()
+        .filter_map(|c| c.split('\t').nth(1))
+        .collect();
+    assert_eq!(report.commit_paths, paths);
     let shown = repo.git_in(
         dir,
         &[
@@ -179,7 +225,7 @@ fn assert_finish_commit(repo: &TempRepo, dir: &Path, commit: &str, parent: &str)
     );
     assert_eq!(shown, format!("{parent}\n{MESSAGE}\n{ID}"));
     let diff = repo.git_in(dir, &["diff-tree", "-r", "--name-status", parent, commit]);
-    assert_eq!(diff, format!("D\t{ITEM}"));
+    assert_eq!(diff, changes.join("\n"));
 }
 
 fn assert_delivered(root: &Path) {
@@ -242,6 +288,7 @@ fn install_hook(repo: &TempRepo, name: &str, script: &str) {
 fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
+    dirty(&repo, root);
     let (main_before, tip) = (
         repo.git(&["rev-parse", "main"]),
         repo.git(&["rev-parse", "HEAD"]),
@@ -267,7 +314,7 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
     );
     assert_eq!(repo.git(&["rev-parse", "main"]), commit);
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
-    assert_finish_commit(&repo, root, &commit, &tip);
+    assert_finish_commit(&repo, root, &report, &tip, &DIRTY_CHANGES);
     assert_eq!(
         repo.git(&["log", "-1", "--format=%b", "--no-notes"])
             .lines()
@@ -275,6 +322,10 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
         Some("Why this matters.")
     );
     assert!(!root.join(ITEM).exists());
+    assert_eq!(
+        fs::read_to_string(root.join("docs/x.md")).unwrap_or_default(),
+        "edited\n"
+    );
     assert!(repo.git(&["status", "--porcelain"]).is_empty());
     assert_delivered(root);
 }
@@ -294,7 +345,7 @@ fn merge_on_the_base_branch_is_already_integrated_by_the_commit() {
     assert_eq!(merge.method, MergeMethod::CurrentBranch);
     assert_eq!(merge.previous_base.as_deref(), Some(before.as_str()));
     assert_eq!(repo.git(&["rev-parse", "main"]), merge.commit);
-    assert_finish_commit(&repo, root, &merge.commit, &before);
+    assert_finish_commit(&repo, root, &report, &before, &ITEM_ONLY);
     assert_delivered(root);
 }
 
@@ -310,7 +361,7 @@ fn merge_fast_forwards_the_base_checked_out_in_another_worktree() {
         panic!("no merge payload in {report:?}");
     };
     assert_eq!(merge.method, MergeMethod::WorktreeSync);
-    assert_finish_commit(&repo, &wt, &merge.commit, &tip);
+    assert_finish_commit(&repo, &wt, &report, &tip, &ITEM_ONLY);
     // The base worktree itself moved: HEAD, index and files (the item is gone), still clean.
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), merge.commit);
     assert!(!repo.root().join(ITEM).exists());
@@ -343,12 +394,12 @@ fn a_dirty_base_worktree_is_not_touched_and_the_commit_stays_on_the_branch() {
     // names the exact commands to finish by hand or to undo it.
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git_in(&wt, &["rev-parse", "HEAD"]), commit);
-    let hint = report.recovery_hint.unwrap_or_default();
+    let hint = report.recovery_hint.clone().unwrap_or_default();
     assert!(
         hint.contains(&format!("--no-overwrite-ignore {commit}")),
         "{hint}"
     );
-    assert!(hint.contains(&format!("git reset --keep {tip}")), "{hint}");
+    assert_undo_hint(&report, &tip);
 }
 
 #[test]
@@ -372,7 +423,7 @@ fn an_ignored_file_in_the_base_worktree_is_never_overwritten() {
     assert_eq!(repo.git(&["rev-parse", "main"]), main_before);
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git_in(&wt, &["rev-parse", "HEAD"]), commit);
-    let hint = report.recovery_hint.unwrap_or_default();
+    let hint = report.recovery_hint.clone().unwrap_or_default();
     assert!(hint.contains("--no-overwrite-ignore"), "{hint}");
 }
 
@@ -381,6 +432,7 @@ fn an_ignored_file_in_the_base_worktree_is_never_overwritten() {
 #[cfg(unix)]
 fn assert_ref_moved(repo: &TempRepo, dir: &Path, gate: &str) {
     let config = with_gate(&load_config(dir), gate);
+    let tip = repo.git_in(dir, &["rev-parse", "HEAD"]);
 
     let report = run_with(dir, &config, ID, MESSAGE, false);
 
@@ -392,12 +444,7 @@ fn assert_ref_moved(repo: &TempRepo, dir: &Path, gate: &str) {
         commit,
         "the moved base is theirs"
     );
-    assert!(
-        report
-            .recovery_hint
-            .unwrap_or_default()
-            .contains("git reset --keep")
-    );
+    assert_undo_hint(&report, &tip);
 }
 
 #[cfg(unix)]
@@ -451,6 +498,7 @@ fn pr_repo() -> (TempDir, TempRepo) {
 #[test]
 fn pr_mode_pushes_the_commit_and_leaves_the_local_base_alone() {
     let (remote, repo) = pr_repo();
+    dirty(&repo, repo.root());
     let (main_before, tip) = (
         repo.git(&["rev-parse", "main"]),
         repo.git(&["rev-parse", "HEAD"]),
@@ -470,15 +518,16 @@ fn pr_mode_pushes_the_commit_and_leaves_the_local_base_alone() {
             commit: commit.clone(),
         }))
     );
-    assert_finish_commit(&repo, repo.root(), &commit, &tip);
+    assert_finish_commit(&repo, repo.root(), &report, &tip, &DIRTY_CHANGES);
     assert_eq!(remote_ref(&remote, "refs/heads/feature"), commit);
     assert_eq!(repo.git(&["rev-parse", "main"]), main_before);
 }
 
 #[test]
-fn a_rejected_push_keeps_the_commit_and_the_hint_recovers_a_clean_tree() {
+fn a_rejected_push_keeps_the_commit_and_the_hint_restores_the_uncommitted_work() {
     let (remote, repo) = pr_repo();
     let root = repo.root();
+    dirty(&repo, root);
     let tip = repo.git(&["rev-parse", "HEAD"]);
     // The remote's `feature` diverged: the push is refused.
     let theirs = repo.git(&[
@@ -504,18 +553,23 @@ fn a_rejected_push_keeps_the_commit_and_the_hint_recovers_a_clean_tree() {
     assert_eq!(remote_ref(&remote, "refs/heads/feature"), theirs);
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
-    let hint = report.recovery_hint.unwrap_or_default();
+    let hint = report.recovery_hint.clone().unwrap_or_default();
     assert!(
         hint.contains(&format!("git push origin {commit}:refs/heads/feature")),
         "{hint}"
     );
     assert!(!hint.contains("--force"), "{hint}");
-    // The undo command in the hint restores the branch, the item file and a clean tree.
-    assert!(hint.contains(&format!("git reset --keep {tip}")), "{hint}");
-    repo.git(&["reset", "--keep", &tip]);
+    // The undo command in the hint moves the branch back and restores the item file, and
+    // the implementation is still in the working tree (`git reset --keep` would drop it).
+    assert_undo_hint(&report, &tip);
+    repo.git(&["reset", "-q", "--mixed", &tip]);
+    repo.git(&["--literal-pathspecs", "checkout", "--", ITEM]);
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
     assert!(root.join(ITEM).exists());
-    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        " D docs/f.md\n M docs/x.md\n?? docs/new.md\n?? docs/staged.md"
+    );
 }
 
 #[test]
@@ -537,10 +591,14 @@ fn pr_mode_refuses_the_base_branch_and_a_missing_remote_before_anything_runs() {
 fn a_dry_run_runs_only_preflight_and_the_review_and_changes_nothing() {
     // The gate would fail: a dry run must not execute it.
     let repo = feature_repo(&config_toml("merge", "exit 1", ""));
+    dirty(&repo, repo.root());
     let before = state(&repo, repo.root());
     let reflog = repo.git(&["reflog", "show", "--all"]);
+    let index = fs::read(repo.root().join(".git/index")).unwrap_or_default();
 
     let report = run_in(repo.root(), true);
+    // Read before any `git status` of the assertions below can refresh it.
+    let index_after = fs::read(repo.root().join(".git/index")).ok();
 
     assert!(report.success && report.dry_run, "{report:?}");
     assert_eq!(
@@ -558,9 +616,17 @@ fn a_dry_run_runs_only_preflight_and_the_review_and_changes_nothing() {
         (true, true)
     );
     assert_eq!(report.review_status, Some(ReviewStatus::NotRequired));
+    // The exact paths the delivery commit will change are announced.
+    let paths: Vec<&str> = DIRTY_CHANGES
+        .iter()
+        .filter_map(|c| c.split('\t').nth(1))
+        .collect();
+    assert_eq!(report.commit_paths, paths);
     assert_eq!(state(&repo, repo.root()), before);
     assert_eq!(repo.git(&["reflog", "show", "--all"]), reflog);
     assert!(repo.root().join(ITEM).exists());
+    // Not even a stat refresh: the real index file is byte for byte the same.
+    assert_eq!(index_after, Some(index));
 }
 
 // ----- PreFlight refusals ---------------------------------------------------------------
@@ -634,21 +700,11 @@ fn head_and_base_refusals_run_nothing() {
 }
 
 #[test]
-fn a_dirty_tree_an_operation_in_progress_and_a_stale_branch_are_refused() {
+fn an_operation_in_progress_and_a_stale_branch_are_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
     let git_dir = root.join(".git");
     let tip = repo.git(&["rev-parse", "HEAD"]);
-
-    repo.write("docs/untracked.md", "x\n");
-    assert_refused(&repo, &run_in(root, false), FailureReason::DirtyWorkingTree);
-    repo.git(&["add", "docs/untracked.md"]);
-    assert_refused(&repo, &run_in(root, false), FailureReason::DirtyWorkingTree);
-    repo.git(&["reset", "-q", "--hard"]);
-    assert!(
-        fs::remove_file(root.join("docs/untracked.md")).is_ok()
-            || !root.join("docs/untracked.md").exists()
-    );
 
     // A Git operation in progress is reported even though the tree is clean.
     assert!(fs::write(git_dir.join("MERGE_HEAD"), format!("{tip}\n")).is_ok());
@@ -685,6 +741,203 @@ fn a_dirty_tree_an_operation_in_progress_and_a_stale_branch_are_refused() {
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
 }
 
+/// A refusal of an uncommitted tree: exact reason, and refs, index and files untouched.
+fn assert_refused_unchanged(repo: &TempRepo, id: &str, reason: FailureReason) -> FinishReport {
+    let before = state(repo, repo.root());
+    let report = run_with(repo.root(), &load_config(repo.root()), id, MESSAGE, false);
+    assert_failed(&report, FinishStep::PreFlight, reason);
+    assert!(
+        report.gate.is_none() && report.commit.is_none(),
+        "{report:?}"
+    );
+    assert_eq!(state(repo, repo.root()), before);
+    // Following a refusal hint literally must never discard uncommitted content.
+    let hint = report.recovery_hint.clone().unwrap_or_default();
+    for destructive in [
+        "git checkout",
+        "git reset",
+        "git restore",
+        "git clean",
+        "--hard",
+    ] {
+        assert!(!hint.contains(destructive), "{reason:?}: {hint}");
+    }
+    report
+}
+
+#[test]
+fn unmerged_index_entries_are_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.git(&["branch", "other", "main"]);
+    repo.git(&["checkout", "-q", "other"]);
+    repo.write("docs/x.md", "theirs\n");
+    repo.commit_all("feat(core): theirs");
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.write("docs/x.md", "ours\n");
+    repo.commit_all("feat(core): ours");
+    assert!(!repo.try_git(&["merge", "-q", "other"]).status.success());
+    // The conflict stays in the index, but no operation marker is left to be refused first.
+    assert!(fs::remove_file(repo.root().join(".git/MERGE_HEAD")).is_ok());
+
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::UnmergedIndex);
+
+    assert!(report.message.contains("docs/x.md"), "{}", report.message);
+}
+
+#[test]
+fn assume_unchanged_and_skip_worktree_entries_are_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        repo.git(&["update-index", flag, "docs/x.md"]);
+        let report = assert_refused_unchanged(&repo, ID, FailureReason::HiddenIndexState);
+        assert!(report.message.contains("docs/x.md"), "{}", report.message);
+        let undo = flag.replace("--", "--no-");
+        repo.git(&["update-index", &undo, "docs/x.md"]);
+    }
+}
+
+#[test]
+fn a_work_item_that_is_untracked_or_differs_from_head_is_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    // Untracked and ignored: the snapshot does not see the file, but there is nothing to
+    // delete from `HEAD` (it would pass a dry run and fail at `git rm`).
+    repo.write(".gitignore", ".env\ndocs/work-items/FEAT-2.md\n");
+    repo.write_item("FEAT-2", "", "Not committed\n");
+    let report = assert_refused_unchanged(&repo, "FEAT-2", FailureReason::WorkItemModified);
+    assert!(report.message.contains("FEAT-2.md"), "{}", report.message);
+
+    // Edited and staged: it differs from `HEAD` in the index and in the working tree.
+    repo.write(".gitignore", ".env\n");
+    repo.write_item(ID, "", "Edited body\n");
+    repo.git(&["add", ITEM]);
+    assert_refused_unchanged(&repo, ID, FailureReason::WorkItemModified);
+}
+
+#[test]
+fn a_staged_version_that_differs_from_the_working_tree_is_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.write("docs/x.md", "staged\n");
+    repo.git(&["add", "docs/x.md"]);
+    repo.write("docs/x.md", "worktree\n");
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::PartiallyStaged);
+    assert!(report.message.contains("docs/x.md"), "{}", report.message);
+
+    // A staged deletion whose file is still there: `git add -A` would stage it again.
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.git(&["rm", "-q", "--cached", "docs/x.md"]);
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::PartiallyStaged);
+    assert!(report.message.contains("docs/x.md"), "{}", report.message);
+}
+
+#[test]
+fn uncommitted_changes_on_the_base_branch_are_refused() {
+    let repo = base_repo(&config_toml("merge", "exit 0", ""));
+    // An unstaged edit and a staged new file alike.
+    repo.write("docs/x.md", "edited\n");
+    repo.write("docs/new.md", "new\n");
+    repo.git(&["add", "docs/new.md"]);
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::DirtyWorkingTree);
+    assert!(report.message.contains("docs/x.md"), "{}", report.message);
+    let hint = report.recovery_hint.clone().unwrap_or_default();
+    assert!(hint.contains("git switch -c <branch>"), "{hint}");
+}
+
+/// A clean filter that strips an appended line makes the edited item look equal to `HEAD`:
+/// finish would delete the file together with the draft.
+#[cfg(unix)]
+#[test]
+fn a_work_item_with_a_clean_filter_is_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.git(&["config", "filter.strip.clean", "grep -v '^draft'"]);
+    repo.write(
+        ".git/info/attributes",
+        "docs/work-items/*.md filter=strip\n",
+    );
+    let body = fs::read_to_string(repo.root().join(ITEM)).unwrap_or_default();
+    repo.write(ITEM, &format!("{body}draft: not committed\n"));
+
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::WorkItemModified);
+
+    assert!(report.message.contains("filter"), "{}", report.message);
+    assert!(
+        fs::read_to_string(repo.root().join(ITEM)).is_ok_and(|c| c.contains("draft:")),
+        "the draft is still there"
+    );
+}
+
+/// `base_repo` with a submodule `sub` (`ignore = all`) on branch `feature`, plus the first
+/// commit of the submodule.
+fn submodule_repo(required_on: &str) -> (TempRepo, String) {
+    let sub = TempRepo::new();
+    let first = sub.commit_empty("sub: first");
+    let repo = base_repo(&config_toml("merge", "exit 0", required_on));
+    let url = sub.root().to_string_lossy().into_owned();
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "sub",
+    ]);
+    repo.git(&["config", "-f", ".gitmodules", "submodule.sub.ignore", "all"]);
+    repo.commit_all("chore: add the submodule");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    (repo, first)
+}
+
+/// A force-added gitlink advance under `ignore = all` is part of the delivery commit, so the
+/// review must see it and `commit_paths` must name it.
+#[test]
+fn a_gitlink_advance_under_ignore_all_is_reviewed_and_listed() {
+    let (repo, _) = submodule_repo("\"sub\"");
+    repo.commit_empty_in(&repo.root().join("sub"), "sub: advance");
+    repo.git(&["add", "-f", "sub"]);
+
+    let report = run_in(repo.root(), true);
+
+    assert_failed(
+        &report,
+        FinishStep::ReviewCheck,
+        FailureReason::ReviewNotSatisfied,
+    );
+    assert_eq!(report.review_status, Some(ReviewStatus::Required));
+    assert_eq!(report.commit_paths, ["docs/work-items/FEAT-1.md", "sub"]);
+}
+
+/// Gitlink B is staged but the submodule is checked out at another revision: the gate would
+/// run on those files while `git add -A` commits B. Refused before the gate runs, and caught
+/// when the gate itself moves the submodule.
+#[test]
+fn a_submodule_that_is_not_at_its_staged_revision_is_refused() {
+    let (repo, first) = submodule_repo("");
+    let sub = repo.root().join("sub");
+    let staged = repo.commit_empty_in(&sub, "sub: staged revision");
+    repo.git(&["add", "-f", "sub"]);
+    repo.git_in(&sub, &["checkout", "-q", "--detach", &first]);
+
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::HiddenIndexState);
+
+    assert!(
+        report.message.contains("submodule sub") && report.message.contains("commit or sync"),
+        "{}",
+        report.message
+    );
+
+    // In sync, it is delivered... unless the gate moves the submodule.
+    repo.git_in(&sub, &["checkout", "-q", "--detach", &staged]);
+    let gate = format!("git -C sub checkout -q --detach {first}");
+    let config = with_gate(&load_config(repo.root()), &gate);
+    let report = run_with(repo.root(), &config, ID, MESSAGE, false);
+    assert_failed(&report, FinishStep::Gate, FailureReason::GateSideEffects);
+    assert!(
+        report.message.contains("submodule sub"),
+        "{}",
+        report.message
+    );
+}
+
 // ----- Gate -----------------------------------------------------------------------------
 
 #[test]
@@ -704,61 +957,78 @@ fn a_failing_gate_stops_before_the_review_and_the_commit() {
     assert_eq!(state(&repo, repo.root()), before);
 }
 
-#[test]
-fn a_gate_that_changes_the_repository_is_named_even_when_it_fails() {
+/// Run `gate` on a tree with an uncommitted implementation and expect `reason` at the gate
+/// step, the message naming every item of `named`.
+fn assert_gate_catches(gate: &str, reason: FailureReason, named: &[&str]) {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
-    let config = load_config(root);
+    dirty(&repo, root);
+    let config = with_gate(&load_config(root), gate);
 
-    // A passing gate that leaves a file behind.
-    let report = run_with(
-        root,
-        &with_gate(&config, "echo x > junk.txt"),
-        ID,
-        MESSAGE,
-        false,
-    );
-    assert_failed(&report, FinishStep::Gate, FailureReason::GateSideEffects);
-    assert!(report.message.contains("junk.txt"), "{}", report.message);
-    assert!(report.commit.is_none() && report.gate.as_ref().is_some_and(|g| g.passed));
-    assert!(fs::remove_file(root.join("junk.txt")).is_ok());
+    let report = run_with(root, &config, ID, MESSAGE, false);
 
-    // A failing gate that does too: the failure wins, the side effect is still reported.
-    let report = run_with(
-        root,
-        &with_gate(&config, "echo x > junk.txt && exit 1"),
-        ID,
-        MESSAGE,
-        false,
-    );
-    assert_failed(&report, FinishStep::Gate, FailureReason::GateFailed);
+    assert_failed(&report, FinishStep::Gate, reason);
+    for name in named {
+        assert!(report.message.contains(name), "{gate}: {}", report.message);
+    }
     assert!(
-        report.message.contains("also changed") && report.message.contains("junk.txt"),
-        "{}",
-        report.message
+        report.commit.is_none() && report.gate.is_some(),
+        "{report:?}"
     );
-    assert!(fs::remove_file(root.join("junk.txt")).is_ok());
+}
 
-    // A gate that commits leaves a clean tree but moves HEAD.
-    let report = run_with(
-        root,
-        &with_gate(&config, "git commit -q --allow-empty -m sneaky"),
-        ID,
-        MESSAGE,
-        false,
+/// A worktree edit and a change that is only staged. The snapshot is seeded from the real
+/// index, so a force-added ignored file (which the working tree alone would not show) is part
+/// of the candidate tree and is named too.
+#[test]
+fn a_gate_that_edits_or_stages_files_is_caught() {
+    assert_gate_catches(
+        "echo x >> docs/x.md && echo s > .env && git add -f .env",
+        FailureReason::GateSideEffects,
+        &["docs/x.md", ".env"],
     );
-    assert_failed(&report, FinishStep::Gate, FailureReason::GateSideEffects);
-    assert!(report.message.contains("HEAD moved"), "{}", report.message);
+}
+
+/// A gate that commits moves HEAD and one that merges leaves an operation marker: neither
+/// changes the candidate tree.
+#[test]
+fn a_gate_that_moves_head_or_starts_an_operation_is_caught() {
+    assert_gate_catches(
+        "git commit -q --allow-empty -m sneaky && echo x > .git/MERGE_HEAD",
+        FailureReason::GateSideEffects,
+        &["HEAD moved", "operation", "MERGE_HEAD"],
+    );
+}
+
+/// Staging other content and restoring the file leaves the candidate tree alone, but
+/// `git add -A` would replace what the gate staged.
+#[cfg(unix)]
+#[test]
+fn a_gate_that_stages_other_content_and_restores_the_file_is_caught() {
+    assert_gate_catches(
+        "echo staged-by-gate > docs/x.md && git add docs/x.md && echo edited > docs/x.md",
+        FailureReason::GateSideEffects,
+        &["staged content differs", "docs/x.md"],
+    );
+}
+
+/// A failing gate that also changes the repository: the failure wins, the change is reported.
+#[test]
+fn a_failing_gate_that_also_changes_the_repository_reports_both() {
+    assert_gate_catches(
+        "echo x > junk.txt && exit 1",
+        FailureReason::GateFailed,
+        &["exit 1", "also changed", "junk.txt"],
+    );
 }
 
 // ----- ReviewCheck ----------------------------------------------------------------------
 
-/// `feature` changes a path the review policy covers.
+/// `feature` has an *uncommitted* change to a path the review policy covers.
 fn review_repo() -> TempRepo {
     let repo = base_repo(&config_toml("merge", "exit 0", "\"crates/core/**\""));
     repo.git(&["checkout", "-q", "-b", "feature"]);
     repo.write("crates/core/a.rs", "changed\n");
-    repo.commit_all("feat(core): touch the contract");
     repo
 }
 
@@ -827,7 +1097,6 @@ fn a_review_of_an_older_tree_is_stale() {
         ReviewStatus::Approved
     );
     repo.write("crates/core/a.rs", "changed again\n");
-    repo.commit_all("feat(core): one more change");
     assert_review_refused(&repo, ReviewStatus::Stale);
 }
 
@@ -835,12 +1104,14 @@ fn a_review_of_an_older_tree_is_stale() {
 
 #[cfg(unix)]
 #[test]
-fn a_failing_git_commit_restores_the_item_file_and_changes_nothing() {
+fn a_failing_git_commit_resets_the_index_and_keeps_every_change_in_the_working_tree() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
-    // `git commit` fails after `git rm` staged the removal: signing with a program that fails.
+    dirty(&repo, repo.root());
+    // `git commit` fails after `git add -A` and `git rm` staged everything: signing with a
+    // program that fails.
     repo.git(&["config", "commit.gpgsign", "true"]);
     repo.git(&["config", "gpg.program", "false"]);
-    let before = state(&repo, repo.root());
+    let tip = repo.git(&["rev-parse", "HEAD"]);
 
     let report = run_in(repo.root(), false);
 
@@ -851,11 +1122,57 @@ fn a_failing_git_commit_restores_the_item_file_and_changes_nothing() {
         report.message
     );
     assert!(report.commit.is_none() && report.integration.is_none());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+    // The index is back at HEAD (the staged file is now untracked) and every content change
+    // is still in the working tree, the item file included.
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        " D docs/f.md\n M docs/x.md\n?? docs/new.md\n?? docs/staged.md"
+    );
     assert!(repo.root().join(ITEM).exists());
     assert_eq!(
-        state(&repo, repo.root()),
-        before,
-        "nothing staged, nothing deleted"
+        fs::read_to_string(repo.root().join("docs/staged.md")).unwrap_or_default(),
+        "staged\n"
+    );
+}
+
+/// A clean filter that only misbehaves outside the review snapshot (which runs with a private
+/// `GIT_INDEX_FILE`): the tree `git add -A` commits is not the one that was reviewed.
+#[cfg(unix)]
+#[test]
+fn a_delivery_commit_with_another_tree_than_the_reviewed_one_is_kept_and_the_hint_undoes_it() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.git(&[
+        "config",
+        "filter.tag.clean",
+        "(cat; test -n \"$GIT_INDEX_FILE\" || echo real)",
+    ]);
+    repo.write(".git/info/attributes", "docs/new.md filter=tag\n");
+    repo.write("docs/new.md", "new\n");
+    let (tip, main_before) = (
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "main"]),
+    );
+
+    let report = run_in(repo.root(), false);
+
+    assert_failed(&report, FinishStep::Commit, FailureReason::CommitFailed);
+    assert!(report.message.contains("tree"), "{}", report.message);
+    // The commit is kept on the branch and nothing was integrated.
+    let commit = report.commit.clone().unwrap_or_default();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
+    assert_eq!(repo.git(&["rev-parse", "main"]), main_before);
+    assert!(report.integration.is_none());
+    assert_undo_hint(&report, &tip);
+
+    // The hint's commands move the branch back and keep the implementation.
+    repo.git(&["reset", "-q", "--mixed", &tip]);
+    repo.git(&["--literal-pathspecs", "checkout", "--", ITEM]);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+    assert!(repo.root().join(ITEM).exists());
+    assert_eq!(
+        fs::read_to_string(repo.root().join("docs/new.md")).unwrap_or_default(),
+        "new\n"
     );
 }
 
@@ -888,7 +1205,7 @@ fn no_hook_runs_during_the_delivery_commit() {
     assert!(report.success, "{report:?}");
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git(&["rev-parse", "main"]), commit);
-    assert_finish_commit(&repo, root, &commit, &before);
+    assert_finish_commit(&repo, root, &report, &before, &ITEM_ONLY);
     assert_eq!(repo.git(&["show", "HEAD:docs/x.md"]), "doc");
     assert_eq!(
         fs::read_to_string(root.join("docs/x.md")).unwrap_or_default(),

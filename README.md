@@ -52,7 +52,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr show <ID>` | One work item with metadata and body | ✅ available |
 | `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
 | `kalibr review record\|status` | Deterministic cross-family review state machine | ✅ available |
-| `kalibr finish <ID> -m <msg>` | Atomic close: gate, review check, remove item, trailer commit, then fast-forward the base (`merge`) or push the branch (`pr`) | ✅ available |
+| `kalibr finish <ID> -m <msg>` | Atomic close of an uncommitted implementation: gate, review check, then **one commit** (implementation + item removal + trailer), then fast-forward the base (`merge`) or push the branch (`pr`) | ✅ available |
 | `kalibr check` | Read-only repository and backlog linter | ✅ available |
 | `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
 | `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
@@ -156,10 +156,12 @@ git add -A && git commit -m "chore: add delivery contract and backlog"
 kalibr ready                     # what can be picked up right now
 kalibr show API-PAGINATION       # full spec for the implementer
 git switch -c api-pagination     # implement on a branch, never on the base
-# ... implement and commit ...
+# ... implement, but do not commit: finish commits for you ...
 kalibr gate                      # run the repo gate (human mode streams output)
 
-# Deliver: gate, review check, remove the item, trailer commit, fast-forward main
+# Preview, then deliver: gate, review check, then ONE commit holding the implementation,
+# the removal of the item and the trailer, fast-forwarded onto main
+kalibr finish API-PAGINATION -m "feat(api): cursor pagination on orders" --dry-run
 kalibr finish API-PAGINATION -m "feat(api): cursor pagination on orders"
 kalibr board                     # API-PAGINATION now appears under DELIVERED
 ```
@@ -236,7 +238,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   review status <ID> [--base <REF>]
                           Evaluate the review policy for the current diff
   finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
-                          Atomic close: gate, review check, trailer commit, merge or push
+                          Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   stats [--days <N>]      (planned) Delivery metrics
   mcp                     (planned) stdio MCP server
 ```
@@ -283,7 +285,7 @@ Example, `kalibr --json gate`:
 | `config` | the parsed `.delivery.toml` |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
-| `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration }` |
+| `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration, commit_paths }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 
@@ -315,7 +317,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
    - `blocked` after `block`: stop and escalate to a human;
    - `stale`: the diff changed after the review; review again;
    - `same_family_violation` or `unknown_family`: get the review from a recognised, different model family.
-7. Commit your work on the branch, then close with `kalibr finish <ID> -m "<type>(<scope>): <subject>" --json` (`--dry-run` first to see the plan). It re-runs the gate and the review check, removes the item, adds the trailer and fast-forwards the base (`merge`) or pushes the branch (`pr`), using plain `git rm`, `commit`, `merge --ff-only`, `update-ref` and `push`. If `data.success` is `false`, read `data.reason`, `data.message` and `data.recovery_hint`: fix and re-run. If `integrate` failed, nothing is rolled back: the delivery commit stays on your branch and the hint gives the exact commands to finish it by hand or undo it. Never close by hand otherwise.
+7. Implement, **do not commit**, then close with `kalibr finish <ID> -m "<type>(<scope>): <subject>" --json` (`--dry-run` first: `data.commit_paths` lists exactly what the commit will change). It runs the gate and the review check on your uncommitted working tree, then makes **one** commit holding the implementation, the removal of the item and the trailer, and fast-forwards the base (`merge`) or pushes the branch (`pr`), using plain `git add -A`, `rm`, `commit`, `merge --ff-only`, `update-ref` and `push`. It refuses states `git add -A` cannot commit faithfully (unmerged paths, `assume-unchanged`/`skip-worktree` entries, a path staged differently from the working tree, an edited or untracked work-item file, uncommitted changes on the base branch): read `data.reason` and fix it. If `data.success` is `false`, read `data.reason`, `data.message` and `data.recovery_hint`: fix and re-run. If `integrate` failed, nothing is rolled back: the delivery commit stays on your branch and the hint gives the exact commands to finish it by hand or undo it (`git reset -q --mixed <old HEAD> && git checkout -- <item>`, which keeps your changes in the working tree). Never close by hand otherwise.
 
 **Parse rules.**
 

@@ -1,0 +1,225 @@
+use crate::config::FinishMode;
+use crate::git::git_paths;
+use crate::review::WorkTreeSnapshot;
+use crate::work_item::{Board, portable_path};
+
+use super::validate::{
+    Failure, ensure, find_trailer_injection, index_problems, list_names, submodule_changes,
+    submodule_message, validate_commit_message,
+};
+use super::{FailureReason as R, Run, StepResult, short};
+
+/// Files whose presence means a Git operation is in progress (`git rev-parse --git-path`).
+const OPERATION_MARKERS: [&str; 5] = [
+    "MERGE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+];
+
+impl Run {
+    pub(super) fn pre_flight(&mut self) -> StepResult {
+        validate_commit_message(&self.message)
+            .map_err(|problem| Failure::new(R::InvalidMessage, problem))?;
+        let trailer = &self.config.trailer;
+        if let Some(line) = find_trailer_injection(&self.message, trailer) {
+            let why = format!("line {line} of the message starts with `{trailer}:`");
+            return Err(Failure::new(R::TrailerInMessage, why));
+        }
+        ensure(self.config.gate.is_some(), R::GateNotConfigured, || {
+            "no `[gate]` configured: finish refuses to close an item without running it".into()
+        })?;
+
+        let (head_ref, head_oid) = self.head_state()?;
+        ensure(
+            head_ref.starts_with("refs/heads/"),
+            R::HeadUnavailable,
+            || "HEAD is detached: finish needs a branch".into(),
+        )?;
+        (self.head_ref, self.head_oid) = (head_ref, head_oid);
+        self.base_ref = format!("refs/heads/{}", self.config.base_branch);
+        let base = self.git(&["show-ref", "--verify", "--hash", &self.base_ref])?;
+        ensure(base.success(), R::BaseNotLocalBranch, || {
+            let name = &self.config.base_branch;
+            format!("`base_branch = \"{name}\"` is not a local branch")
+        })?;
+        self.base_oid = base.stdout.trim().to_string();
+        let pr_on_base =
+            self.config.finish_mode == FinishMode::Pr && self.head_ref == self.base_ref;
+        ensure(!pr_on_base, R::OnBaseBranch, || {
+            format!("pr mode: `{}` is the base branch", short(&self.head_ref))
+        })?;
+
+        if let Some(marker) = self.operation_in_progress()? {
+            let why = format!("a Git operation is in progress in this worktree ({marker})");
+            return Err(Failure::new(R::OperationInProgress, why));
+        }
+        self.check_index()?;
+        let submodules = self.submodule_changes()?;
+        if !submodules.is_empty() {
+            return Err(Failure::new(R::HiddenIndexState, submodule_message(&submodules))
+                .with_hint("commit the submodule's changes and stage its new revision (`git add <path>`), then finish again; nothing was changed"));
+        }
+        let load = Board::load_with_top_level(&self.top, &self.top, &self.config)
+            .and_then(|board| board.get(&self.work_item).map(|item| (board, item)));
+        let (board, item) =
+            load.map_err(|e| Failure::new(R::WorkItemUnavailable, e.to_string()))?;
+        self.item_path = portable_path(&item.path);
+        self.board = Some(board);
+        self.check_item_file()?;
+
+        // finish never rewrites history: the base must already be part of this branch.
+        let ancestry = self.git(&[
+            "merge-base",
+            "--is-ancestor",
+            &self.base_oid,
+            &self.head_oid,
+        ])?;
+        match ancestry.code {
+            Some(0) => {}
+            Some(1) => {
+                let why = format!(
+                    "`{}` does not contain `{}` ({}): the base moved ahead of this branch",
+                    short(&self.head_ref),
+                    short(&self.base_ref),
+                    self.base_oid
+                );
+                return Err(Failure::new(R::BehindBase, why));
+            }
+            _ => return Err(Failure::new(R::GitError, ancestry.diagnostic())),
+        }
+        if self.config.finish_mode == FinishMode::Pr {
+            self.resolve_remote()?;
+        }
+        self.capture_candidate()?;
+        Ok(format!(
+            "branch `{}` at {} contains `{}`; the delivery commit changes {} path(s)",
+            short(&self.head_ref),
+            self.head_oid,
+            short(&self.base_ref),
+            self.commit_paths.len()
+        ))
+    }
+
+    /// The marker of a Git operation in progress in this worktree, if any.
+    pub(super) fn operation_in_progress(&self) -> Result<Option<&'static str>, Failure> {
+        let mut args = vec!["rev-parse"];
+        for marker in OPERATION_MARKERS {
+            args.extend(["--git-path", marker]);
+        }
+        let paths = self.git_ok(&args)?;
+        let busy = paths
+            .lines()
+            .zip(OPERATION_MARKERS)
+            .find(|(path, _)| self.top.join(path).exists());
+        Ok(busy.map(|(_, marker)| marker))
+    }
+
+    /// No unresolved conflict and no index entry that hides the working tree from Git.
+    fn check_index(&self) -> Result<(), Failure> {
+        let problems = index_problems(&self.git_ok(&["ls-files", "-v", "-z"])?);
+        ensure(problems.unmerged.is_empty(), R::UnmergedIndex, || {
+            format!(
+                "the index has unmerged paths: {}",
+                list_names(&problems.unmerged)
+            )
+        })?;
+        ensure(problems.hidden.is_empty(), R::HiddenIndexState, || {
+            let list = list_names(&problems.hidden);
+            format!(
+                "`assume-unchanged` or `skip-worktree` (sparse checkout) entries hide changes from the gate and the review: {list}"
+            )
+        })
+    }
+
+    /// Submodules whose checked-out commit or content differs from the index, see
+    /// [`submodule_changes`]. Not even a stat refresh of the index happens.
+    pub(super) fn submodule_changes(&self) -> Result<Vec<String>, Failure> {
+        let raw = self.git_ok(&["diff-files", "--raw", "-z", "--ignore-submodules=none"])?;
+        Ok(submodule_changes(&raw))
+    }
+
+    /// The item is deleted *as committed*: it must be in `HEAD` (an ignored untracked file
+    /// would pass the snapshot) and no clean filter may make an edit look unmodified.
+    fn check_item_file(&self) -> Result<(), Failure> {
+        let item = &self.item_path;
+        let tracked = self.git(&["rev-parse", "--verify", "--quiet", &format!("HEAD:{item}")])?;
+        ensure(tracked.success(), R::WorkItemModified, || {
+            format!("`{item}` is not tracked in HEAD: commit it first")
+        })?;
+        let attr = self.git_ok(&["check-attr", "filter", "--", item])?;
+        let filter = attr.trim().rsplit(": ").next().unwrap_or_default();
+        ensure(
+            matches!(filter, "unspecified" | "unset"),
+            R::WorkItemModified,
+            || {
+                format!(
+                    "`{item}` has a `filter` attribute (`{filter}`): finish cannot prove that a clean filter leaves the item as committed"
+                )
+            },
+        )
+    }
+
+    /// Snapshot the working tree: the candidate the gate, the review and the commit must agree
+    /// on. Refuses what `git add -A` would not commit faithfully, and pins the tree and the
+    /// paths of the delivery commit.
+    fn capture_candidate(&mut self) -> Result<(), Failure> {
+        let git = |e: crate::error::Error| Failure::git(&e);
+        let paths = git_paths(&self.top).map_err(git)?;
+        let candidate = WorkTreeSnapshot::capture(&self.top, &paths).map_err(git)?;
+
+        let restaged = candidate.restaged_paths(&self.head_oid).map_err(git)?;
+        ensure(restaged.is_empty(), R::PartiallyStaged, || {
+            format!(
+                "staged content differs from the working tree, and `git add -A` would drop the staged version: {}",
+                list_names(&restaged)
+            )
+        })?;
+        let mut changed = candidate.changed_paths(&self.head_oid).map_err(git)?;
+        ensure(
+            !changed.contains(&self.item_path),
+            R::WorkItemModified,
+            || {
+                format!(
+                    "`{}` is untracked or differs from HEAD: finish deletes it as committed",
+                    self.item_path
+                )
+            },
+        )?;
+        let on_base = self.head_ref == self.base_ref;
+        ensure(!on_base || changed.is_empty(), R::DirtyWorkingTree, || {
+            format!(
+                "uncommitted changes on the base branch `{}`: {}",
+                short(&self.base_ref),
+                list_names(&changed)
+            )
+        })?;
+
+        self.candidate_tree = candidate.tree().to_string();
+        self.expected_tree = candidate.without(&self.item_path).map_err(git)?;
+        changed.push(self.item_path.clone());
+        changed.sort();
+        self.commit_paths = changed;
+        self.candidate = Some(candidate);
+        Ok(())
+    }
+
+    /// `branch.<name>.remote`, else `origin`; it must have a push URL.
+    fn resolve_remote(&mut self) -> Result<(), Failure> {
+        let key = format!("branch.{}.remote", short(&self.head_ref));
+        let configured = self.git(&["config", "--get", &key])?;
+        let name = configured.stdout.trim();
+        let name = if configured.success() && !name.is_empty() {
+            name
+        } else {
+            "origin"
+        };
+        let url = self.git(&["remote", "get-url", "--push", name])?;
+        ensure(url.success(), R::RemoteUnavailable, || {
+            format!("remote `{name}` is not usable: {}", url.diagnostic())
+        })?;
+        self.remote = name.to_string();
+        Ok(())
+    }
+}

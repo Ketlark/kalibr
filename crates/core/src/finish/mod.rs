@@ -3,10 +3,13 @@
 //! The pipeline is `PreFlight → Gate → ReviewCheck → Commit → Integrate` and always ends in a
 //! structured [`FinishReport`]; once the machine has started, a failure is a computed result.
 //!
+//! - The *candidate tree* is the review snapshot of the working tree. The delivery commit must be
+//!   exactly the candidate minus the work-item file, so an uncommitted implementation ships in
+//!   the same commit as the item removal and the trailer.
 //! - Every step before `Commit` leaves refs, index and working tree alone (the gate is checked:
-//!   the tree must still be clean and `HEAD` unmoved afterwards).
-//! - `Commit` is porcelain: `git rm` + `git commit`, so the user's hooks and settings apply;
-//!   the delivery trailer is then verified on the new `HEAD`.
+//!   the candidate tree must be identical and `HEAD` unmoved afterwards).
+//! - `Commit` is porcelain: `git add -A`, `git rm`, `git commit` with all hooks disabled; the new
+//!   commit (parent, tree, trailer) is then verified.
 //! - `Integrate` is one standard Git command: `merge --ff-only` in the worktree that holds the
 //!   base, a guarded `update-ref`, or a `push`. Nothing is rolled back or rewritten when it
 //!   fails: the delivery commit stays on the feature branch and the hint says how to finish or
@@ -14,6 +17,8 @@
 //! - finish never rewrites history: the base must already be an ancestor of `HEAD`. States it
 //!   does not handle are refused in `PreFlight`, never emulated.
 
+mod integrate;
+mod preflight;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -27,7 +32,7 @@ use crate::config::{CONFIG_FILE_NAME, FinishMode, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::gate::{GateOutput, GateReport};
 use crate::git::{ensure_worktree_root, is_valid_trailer_token};
-use crate::review::ReviewStatus;
+use crate::review::{ReviewStatus, WorkTreeSnapshot};
 use crate::work_item::{Board, work_items_dir_problem};
 
 use validate::{Failure, default_hint};
@@ -112,6 +117,15 @@ pub enum FailureReason {
     BaseNotLocalBranch,
     OnBaseBranch,
     OperationInProgress,
+    /// Unresolved conflicts in the index.
+    UnmergedIndex,
+    /// `assume-unchanged` or `skip-worktree` entries (also sparse checkout).
+    HiddenIndexState,
+    /// The work-item file is untracked or differs from `HEAD`.
+    WorkItemModified,
+    /// A path is staged with content that differs from the working tree.
+    PartiallyStaged,
+    /// Uncommitted changes on the base branch.
     DirtyWorkingTree,
     BehindBase,
     RemoteUnavailable,
@@ -192,6 +206,9 @@ pub struct FinishReport {
     /// on the feature branch); `null` before the commit and in a dry run.
     pub commit: Option<String>,
     pub integration: Option<Integration>,
+    /// Sorted, `/`-separated paths the delivery commit changes relative to the old `HEAD`
+    /// (the work-item file included); empty until `pre_flight` computed them.
+    pub commit_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,6 +266,12 @@ struct Run {
     base_ref: String,
     base_oid: String,
     remote: String,
+    /// The working tree as `PreFlight` saw it; the gate compares its own capture with it.
+    candidate: Option<WorkTreeSnapshot>,
+    candidate_tree: String,
+    /// `candidate_tree` minus the work item: what the delivery commit must hold.
+    expected_tree: String,
+    commit_paths: Vec<String>,
     // Progress.
     review_status: Option<ReviewStatus>,
     gate: Option<GateReport>,
@@ -279,6 +302,10 @@ impl Run {
             base_ref: text(),
             base_oid: text(),
             remote: text(),
+            candidate: None,
+            candidate_tree: text(),
+            expected_tree: text(),
+            commit_paths: Vec::new(),
             review_status: None,
             gate: None,
             commit: None,
@@ -333,9 +360,10 @@ impl Run {
                 .gate
                 .as_ref()
                 .map_or_else(String::new, |g| format!("run `{}`", g.command)),
-            (FinishStep::Commit, _) => {
-                format!("`git rm` the item, then `git commit` with `{trailer}`")
-            }
+            (FinishStep::Commit, _) => format!(
+                "`git add -A`, `git rm` the item, then `git commit` {} path(s) with `{trailer}`",
+                self.commit_paths.len()
+            ),
             (FinishStep::Integrate, FinishMode::Merge) => {
                 format!(
                     "fast-forward `{}` to the delivery commit",
@@ -388,6 +416,7 @@ impl Run {
             gate: self.gate,
             commit: if self.dry_run { None } else { self.commit },
             integration: self.integration,
+            commit_paths: self.commit_paths,
         }
     }
 }

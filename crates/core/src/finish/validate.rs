@@ -72,17 +72,31 @@ pub(super) fn build_commit_message(message: &str, trailer: &str, work_item: &str
     format!("{}\n\n{trailer}: {work_item}\n", message.trim_end())
 }
 
-/// Check `git log -1 --format=%H%n%(trailers:key=<trailer>,valueonly,unfold)`: the new `HEAD`
-/// must carry exactly one `<trailer>: <work_item>`. A `commit-msg` hook (or `commit.cleanup`, a
-/// template, ...) can rewrite what `git commit -m` was given, and "delivered" is proved by this
-/// trailer alone.
-pub(super) fn verify_trailer(
+/// Check `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)` of the
+/// new `HEAD`: it must be a single child of `old_head`, its tree must be exactly the reviewed
+/// candidate tree minus the work item (`expected_tree`), and it must carry exactly one
+/// `<trailer>: <work_item>`. A hook, `commit.cleanup` or a template could otherwise rewrite
+/// what the gate and the review saw, and "delivered" is proved by the trailer alone.
+pub(super) fn verify_delivery_commit(
     log: &str,
     trailer: &str,
     work_item: &str,
+    old_head: &str,
+    expected_tree: &str,
 ) -> std::result::Result<(), String> {
     let mut lines = log.lines();
-    let oid = lines.next().unwrap_or_default().trim();
+    let mut next = || lines.next().unwrap_or_default().trim();
+    let (oid, parents, tree) = (next(), next(), next());
+    if parents != old_head {
+        return Err(format!(
+            "the new commit {oid} has parents `{parents}`, expected only `{old_head}`"
+        ));
+    }
+    if tree != expected_tree {
+        return Err(format!(
+            "the tree of the new commit {oid} is {tree}, expected {expected_tree} (the reviewed working tree without the work item): a hook or commit setting changed the content"
+        ));
+    }
     let found: Vec<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
     if found == [work_item] {
         Ok(())
@@ -93,35 +107,73 @@ pub(super) fn verify_trailer(
     }
 }
 
-/// Check `git diff-tree -r -z --no-renames --name-status <old HEAD> <new commit>`: the delivery
-/// commit must differ from what the gate and the review saw by exactly the removal of the work
-/// item. A `pre-commit` hook that rewrites and stages files would otherwise smuggle in content
-/// nobody reviewed.
-pub(super) fn verify_deletion_only(diff: &str, item_path: &str) -> std::result::Result<(), String> {
-    if diff == format!("D\0{item_path}\0") {
-        return Ok(());
-    }
-    let changes = diff
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .collect::<Vec<_>>();
-    Err(format!(
-        "the delivery commit must only remove `{item_path}`, but it changes: {}: a commit hook modified the index",
-        changes.join(" ")
-    ))
+/// Paths of `git ls-files -v -z` that make an index unusable for a finish: unmerged entries
+/// (tag `M`) and entries Git is told to ignore (`assume-unchanged`: lowercase tag;
+/// `skip-worktree`, which sparse checkout also sets: tag `S`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct IndexProblems {
+    pub(super) unmerged: Vec<String>,
+    pub(super) hidden: Vec<String>,
 }
 
-/// The paths of `git status --porcelain` output, at most three of them.
-pub(super) fn list_paths(porcelain: &str) -> String {
-    let paths: Vec<&str> = porcelain
-        .lines()
-        .map(|line| line.get(3..).unwrap_or(line))
-        .collect();
+pub(super) fn index_problems(listing: &str) -> IndexProblems {
+    let mut problems = IndexProblems::default();
+    for entry in listing.split('\0').filter(|e| e.len() > 2) {
+        let Some((head, path)) = entry.split_at_checked(2) else {
+            continue;
+        };
+        let tag = head.bytes().next().unwrap_or_default();
+        if tag == b'M' {
+            problems.unmerged.push(path.to_string());
+        } else if tag.is_ascii_lowercase() || tag == b'S' {
+            problems.hidden.push(path.to_string());
+        }
+    }
+    problems
+}
+
+/// Submodule paths of `git diff-files --raw -z --ignore-submodules=none` (`:<old mode> <new
+/// mode> <old oid> <new oid> <status>\0<path>\0`): a gitlink (mode `160000`) whose checked-out
+/// commit or content differs from the index. `git add -A` would commit something other than
+/// what the gate ran on.
+pub(super) fn submodule_changes(raw: &str) -> Vec<String> {
+    let mut parts = raw.split('\0').filter(|part| !part.is_empty());
+    let mut paths = Vec::new();
+    while let (Some(meta), Some(path)) = (parts.next(), parts.next()) {
+        let mut fields = meta.trim_start_matches(':').split(' ');
+        if fields.by_ref().take(2).any(|mode| mode == "160000") {
+            paths.push(path.to_string());
+        }
+    }
+    paths
+}
+
+/// Why a finish refuses submodules that are out of sync.
+pub(super) fn submodule_message(paths: &[String]) -> String {
+    format!(
+        "submodule {} is not at its recorded commit or has local changes: commit or sync it first",
+        list_names(paths)
+    )
+}
+
+/// At most three of `paths`, then a count of the rest.
+pub(super) fn list_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
+    let paths: Vec<&str> = paths.into_iter().collect();
     let shown = paths.iter().take(3).copied().collect::<Vec<_>>().join(", ");
     match paths.len().saturating_sub(3) {
         0 => shown,
         more => format!("{shown} and {more} more"),
     }
+}
+
+/// [`list_paths`] of owned paths.
+pub(super) fn list_names(paths: &[String]) -> String {
+    list_paths(paths.iter().map(String::as_str))
+}
+
+/// The paths of `git status --porcelain` output, see [`list_paths`].
+pub(super) fn list_status_paths(porcelain: &str) -> String {
+    list_paths(porcelain.lines().map(|line| line.get(3..).unwrap_or(line)))
 }
 
 /// A failed step. The hint defaults to a generic one per reason; a failure that knows exact
@@ -184,8 +236,20 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         R::OperationInProgress => {
             "finish or abort the Git operation in progress (git rebase|merge|cherry-pick|revert --abort), then retry"
         }
+        R::UnmergedIndex => {
+            "resolve the conflicts and `git add` them (or abort the operation), then finish again"
+        }
+        R::HiddenIndexState => {
+            "clear the flags with `git update-index --no-assume-unchanged` / `--no-skip-worktree` (`git sparse-checkout disable`), then finish again"
+        }
+        R::WorkItemModified => {
+            "finish deletes the work item as committed: commit your edit of it first (or move the file aside), make sure it has no `filter` attribute, then finish again"
+        }
+        R::PartiallyStaged => {
+            "the staged version and the working-tree version of that path differ and finish would keep only the working-tree one: commit the staged version first (`git commit`) so that nothing is lost, then finish again"
+        }
         R::DirtyWorkingTree => {
-            "finish needs a completely clean tree: commit or stash every change, including work item edits"
+            "finish never commits uncommitted changes onto the base branch: `git switch -c <branch>` carries them to a new branch, then finish there"
         }
         R::BehindBase => {
             "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history"
@@ -198,7 +262,7 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
             "the gate could not be run: check `[gate].command` in .delivery.toml and retry"
         }
         R::GateSideEffects => {
-            "make the gate side-effect free, restore what it changed, then finish again"
+            "make the gate leave the working tree and HEAD alone, restore what it changed, then finish again"
         }
         R::ReviewNotSatisfied => {
             "get a cross-family review of this tree, record it (kalibr review record <ID> --impl <m> --reviewer <m> --verdict accept), then finish again"
@@ -207,7 +271,7 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
             "resolve the repository problem named in the message and retry; nothing was changed"
         }
         R::CommitFailed => {
-            "fix what git commit reported (hooks, identity, signing) and finish again; the item file was restored"
+            "fix what git reported (identity, signing, ...) and finish again; the index was reset to HEAD and the item file restored, every other change is still in the working tree"
         }
         R::RefMoved => {
             "the base moved while finish was running: rebase onto it, re-run the gate and the review, then finish again"

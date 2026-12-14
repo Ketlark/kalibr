@@ -476,8 +476,9 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-const FINISH_DATA_KEYS: [&str; 13] = [
+const FINISH_DATA_KEYS: [&str; 14] = [
     "commit",
+    "commit_paths",
     "dry_run",
     "failed_step",
     "gate",
@@ -493,7 +494,7 @@ const FINISH_DATA_KEYS: [&str; 13] = [
 ];
 
 #[cfg(unix)]
-fn check_finish_contract(envelope: &Value, success: bool) -> Result<(), String> {
+fn check_finish_contract(envelope: &Value, success: bool, committed: bool) -> Result<(), String> {
     let data = check_ok_envelope("finish", envelope)?;
     let obj = check_exact_keys("finish.data", data, &FINISH_DATA_KEYS)?;
     require_str("finish.data", obj, "work_item")?;
@@ -534,6 +535,24 @@ fn check_finish_contract(envelope: &Value, success: bool) -> Result<(), String> 
     }
     require_nullable_str("finish.data", obj, "review_status")?;
     require_nullable_str("finish.data", obj, "commit")?;
+    // `commit` names the delivery commit once it exists: also when `integrate` failed.
+    if obj.get("commit").is_some_and(Value::is_string) != committed {
+        return Err(breaking_change(format!(
+            "`finish.data.commit` must be {} here",
+            if committed { "a string" } else { "null" }
+        )));
+    }
+    // Additive key: the paths the delivery commit changes, the work item file included.
+    let paths = require_array("finish.data", obj, "commit_paths")?;
+    if paths.is_empty()
+        || !paths
+            .iter()
+            .all(|p| p.as_str().is_some_and(|p| !p.contains('\\')))
+    {
+        return Err(breaking_change(
+            "`finish.data.commit_paths` must be a non-empty array of `/`-separated strings",
+        ));
+    }
     if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
         check_gate_report("finish.data.gate", gate)?;
     }
@@ -582,30 +601,51 @@ fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn guard_3_finish_wire_contract_schema_v1_matches_cli_outputs() {
-    for (gate, success, code) in [("exit 0", true, 0), ("exit 1", false, 1)] {
+    // (gate, mode, success, delivery commit exists, exit code): a delivery, a failed gate and
+    // a failed integration (`pr` mode, the push goes nowhere) that keeps its commit.
+    let cases = [
+        ("exit 0", "merge", true, true, 0),
+        ("exit 1", "merge", false, false, 1),
+        ("exit 0", "pr", false, true, 1),
+    ];
+    for (gate, mode, success, committed, code) in cases {
         let repo = TempRepo::new();
         repo.write_config(&format!(
-            "base_branch = \"main\"\nfinish_mode = \"merge\"\n\n[gate]\ncommand = \"{gate}\"\n"
+            "base_branch = \"main\"\nfinish_mode = \"{mode}\"\n\n[gate]\ncommand = \"{gate}\"\n"
         ));
         repo.write_item("A", "rank = 1\n", "Body A\n");
         repo.commit_all("chore: base");
         repo.git(&["checkout", "-q", "-b", "feature"]);
         repo.write("docs/f.md", "feature\n");
         repo.commit_all("feat(core): work");
+        // Uncommitted implementation, delivered by finish itself.
+        repo.write("docs/wip.md", "wip\n");
+        if mode == "pr" {
+            repo.git(&[
+                "remote",
+                "add",
+                "origin",
+                "/nonexistent/kalibr-contract-remote",
+            ]);
+        }
 
         let args = ["--json", "finish", "A", "-m", "feat(core): deliver A"];
         let out = kalibr(&repo, &args);
 
-        assert_eq!(out.status.code(), Some(code), "{gate}");
+        assert_eq!(out.status.code(), Some(code), "{gate} {mode}");
         let value = parse_json(&out, &args);
-        if let Err(msg) = check_finish_contract(&value, success) {
-            panic!("{msg}");
+        if let Err(msg) = check_finish_contract(&value, success, committed) {
+            panic!("{gate} {mode}: {msg}");
         }
+        assert_eq!(
+            value["data"]["commit_paths"],
+            json!(["docs/wip.md", "docs/work-items/A.md"])
+        );
     }
 
     // Negative fixtures: an added key, a removed key and a wrongly typed failure object.
     let data = json!({
-        "commit": null, "dry_run": false, "failed_step": null, "gate": null,
+        "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
         "integration": null, "message": "m", "mode": "merge", "reason": null,
         "recovery_hint": null, "review_status": null, "success": true, "work_item": "A",
         "steps": []
@@ -613,7 +653,7 @@ fn guard_3_finish_wire_contract_schema_v1_matches_cli_outputs() {
     let envelope = |data: Value| json!({ "schema_version": 1, "ok": true, "data": data });
     let mut added = data.clone();
     added["extra"] = json!(1);
-    let res = check_finish_contract(&envelope(added), true);
+    let res = check_finish_contract(&envelope(added), true, false);
     assert!(
         matches!(&res, Err(msg) if msg.contains("added") && msg.contains("extra") && msg.contains("finish.data")),
         "{res:?}"
@@ -622,12 +662,12 @@ fn guard_3_finish_wire_contract_schema_v1_matches_cli_outputs() {
     if let Some(map) = removed.as_object_mut() {
         map.remove("recovery_hint");
     }
-    let res = check_finish_contract(&envelope(removed), true);
+    let res = check_finish_contract(&envelope(removed), true, false);
     assert!(
         matches!(&res, Err(msg) if msg.contains("removed") && msg.contains("recovery_hint")),
         "{res:?}"
     );
-    let res = check_finish_contract(&envelope(data), false);
+    let res = check_finish_contract(&envelope(data), false, false);
     assert!(
         matches!(&res, Err(msg) if msg.contains("success == false")),
         "{res:?}"

@@ -45,8 +45,9 @@ fn keys(value: &Value) -> Vec<&str> {
     keys
 }
 
-const DATA_KEYS: [&str; 13] = [
+const DATA_KEYS: [&str; 14] = [
     "commit",
+    "commit_paths",
     "dry_run",
     "failed_step",
     "gate",
@@ -64,6 +65,8 @@ const DATA_KEYS: [&str; 13] = [
 #[test]
 fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     let repo = feature_repo("merge", "exit 0");
+    // The implementation is not committed: finish delivers it in the same commit.
+    repo.write("docs/wip.md", "work in progress\n");
 
     // Repeated `-m` flags are paragraphs: the first is the header, the rest the body.
     let out = kalibr(
@@ -104,6 +107,15 @@ fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     }
     assert_eq!(data["review_status"], "not_required");
     assert_eq!(data["commit"], repo.git(&["rev-parse", "HEAD"]));
+    assert_eq!(
+        data["commit_paths"],
+        serde_json::json!(["docs/wip.md", "docs/work-items/FEAT-1.md"])
+    );
+    assert_eq!(
+        repo.git(&["diff-tree", "-r", "--name-only", "HEAD~1", "HEAD"]),
+        "docs/wip.md\ndocs/work-items/FEAT-1.md"
+    );
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
 
     let steps = data["steps"].as_array().map_or(&[][..], Vec::as_slice);
     assert_eq!(
@@ -195,6 +207,7 @@ fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode(
 fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
     // The gate would fail: a dry run must not execute it.
     let repo = feature_repo("merge", "exit 1");
+    repo.write("docs/wip.md", "work in progress\n");
     let head = repo.git(&["rev-parse", "HEAD"]);
 
     let out = kalibr(
@@ -216,6 +229,10 @@ fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
     );
     assert_eq!(data.get("gate"), Some(&Value::Null));
     assert_eq!(data.get("commit"), Some(&Value::Null));
+    assert_eq!(
+        data["commit_paths"],
+        serde_json::json!(["docs/wip.md", "docs/work-items/FEAT-1.md"])
+    );
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 }
 

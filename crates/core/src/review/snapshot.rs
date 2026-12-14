@@ -81,6 +81,8 @@ pub struct WorkTreeSnapshot {
     objects: PathBuf,
     alternates: String,
     config: Vec<String>,
+    /// A copy of the index as it was before `git add -A`: what is staged.
+    staged_index: PathBuf,
     tree: String,
     // Declared last: removed after nothing else needs it.
     _dir: ScratchDir,
@@ -132,6 +134,7 @@ impl WorkTreeSnapshot {
         config.extend(["-c".to_string(), "core.splitIndex=false".to_string()]);
         let mut snapshot = Self {
             repo_root: repo_root.to_path_buf(),
+            staged_index: dir.path().join("index.staged"),
             index,
             objects,
             alternates: alternate_entry(&paths.objects),
@@ -140,10 +143,27 @@ impl WorkTreeSnapshot {
             _dir: dir,
         };
         snapshot.normalize_index()?;
+        if snapshot.index.exists() {
+            fs::copy(&snapshot.index, &snapshot.staged_index).map_err(|source| {
+                Error::WriteFile {
+                    path: snapshot.staged_index.clone(),
+                    source,
+                }
+            })?;
+        }
         snapshot.run(&["add", "-A", "--", "."], None)?;
-        let tree = snapshot.run(&["write-tree"], None)?;
-        snapshot.tree = String::from_utf8_lossy(&tree).trim().to_string();
+        snapshot.tree = snapshot.write_tree()?;
         Ok(snapshot)
+    }
+
+    /// The snapshot tree: the working tree as `git add -A` would commit it.
+    pub fn tree(&self) -> &str {
+        &self.tree
+    }
+
+    fn write_tree(&self) -> Result<String> {
+        let tree = self.run(&["write-tree"], None)?;
+        Ok(String::from_utf8_lossy(&tree).trim().to_string())
     }
 
     /// Reject conflicts and sparse-directory entries, then clear the flags that would make
@@ -212,14 +232,24 @@ impl WorkTreeSnapshot {
     }
 
     fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+        self.run_with(&self.index, &self.alternates, args, stdin)
+    }
+
+    fn run_with(
+        &self,
+        index: &Path,
+        alternates: &str,
+        args: &[&str],
+        stdin: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
         run_git(
             &self.repo_root,
             &self.config,
             args,
             &[
-                ("GIT_INDEX_FILE", self.index.as_os_str()),
+                ("GIT_INDEX_FILE", index.as_os_str()),
                 ("GIT_OBJECT_DIRECTORY", self.objects.as_os_str()),
-                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.alternates.as_ref()),
+                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternates.as_ref()),
             ],
             stdin,
         )
@@ -228,19 +258,74 @@ impl WorkTreeSnapshot {
     /// Raw `git diff-tree -r -z --raw --no-renames --no-abbrev <commit> <tree>` output: for
     /// each changed path, `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
     pub fn diff_tree_raw(&self, commit: &str) -> Result<Vec<u8>> {
-        self.run(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--raw",
-                "--no-renames",
-                "--no-abbrev",
-                commit,
-                &self.tree,
-            ],
-            None,
-        )
+        self.diff_raw(&self.alternates, commit, &self.tree)
+    }
+
+    fn diff_raw(&self, alternates: &str, from: &str, to: &str) -> Result<Vec<u8>> {
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            // A submodule with `ignore = all` would otherwise hide a gitlink change.
+            "--ignore-submodules=none",
+            from,
+            to,
+        ];
+        self.run_with(&self.index, alternates, &args, None)
+    }
+
+    /// Sorted paths that differ between two trees of this snapshot (or `HEAD`).
+    fn diff_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        raw_diff_paths(&self.diff_raw(&self.alternates, from, to)?)
+    }
+
+    /// Paths whose content differs between the `earlier` snapshot and this one. The earlier
+    /// tree's objects live in its private directory, which is exposed read-only here.
+    pub fn changed_since(&self, earlier: &Self) -> Result<Vec<String>> {
+        let separator = if cfg!(windows) { ';' } else { ':' };
+        let alternates = format!(
+            "{}{separator}{}",
+            self.alternates,
+            alternate_entry(&earlier.objects)
+        );
+        raw_diff_paths(&self.diff_raw(&alternates, &earlier.tree, &self.tree)?)
+    }
+
+    /// Paths that are staged (they differ between `head` and the index) *and* whose working-tree
+    /// content differs from the staged one: `git add -A` would silently replace the staged
+    /// version, so a caller that commits with it must refuse them.
+    pub fn restaged_paths(&self, head: &str) -> Result<Vec<String>> {
+        // No index file when the repository has none yet: nothing is staged.
+        let staged = if self.staged_index.exists() {
+            let tree =
+                self.run_with(&self.staged_index, &self.alternates, &["write-tree"], None)?;
+            String::from_utf8_lossy(&tree).trim().to_string()
+        } else {
+            return Ok(Vec::new());
+        };
+        if staged == self.tree {
+            return Ok(Vec::new());
+        }
+        let unstaged = self.diff_paths(&staged, &self.tree)?;
+        let mut paths = self.diff_paths(head, &staged)?;
+        paths.retain(|path| unstaged.contains(path));
+        Ok(paths)
+    }
+
+    /// Sorted paths that differ between `head` and the snapshot tree.
+    pub fn changed_paths(&self, head: &str) -> Result<Vec<String>> {
+        self.diff_paths(head, &self.tree)
+    }
+
+    /// The snapshot tree minus `path`: what a commit of the snapshot holds once the file is
+    /// removed. The path is dropped from the private index, so call it last;
+    /// [`WorkTreeSnapshot::tree`] is unchanged.
+    pub fn without(&self, path: &str) -> Result<String> {
+        self.run(&["update-index", "--force-remove", "--", path], None)?;
+        self.write_tree()
     }
 
     /// Blob id of `bytes` (`git hash-object --stdin`; nothing is written).

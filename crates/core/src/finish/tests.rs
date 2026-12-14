@@ -47,6 +47,10 @@ fn reasons_and_methods_serialize_in_snake_case() {
         (R::BaseNotLocalBranch, "base_not_local_branch"),
         (R::OnBaseBranch, "on_base_branch"),
         (R::OperationInProgress, "operation_in_progress"),
+        (R::UnmergedIndex, "unmerged_index"),
+        (R::HiddenIndexState, "hidden_index_state"),
+        (R::WorkItemModified, "work_item_modified"),
+        (R::PartiallyStaged, "partially_staged"),
         (R::DirtyWorkingTree, "dirty_working_tree"),
         (R::BehindBase, "behind_base"),
         (R::RemoteUnavailable, "remote_unavailable"),
@@ -180,50 +184,82 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
     );
 }
 
+const OLD: &str = "1111111";
+const TREE: &str = "2222222";
+
+fn verify(log: &str) -> std::result::Result<(), String> {
+    verify_delivery_commit(log, "Work-Item", "FEAT-1", OLD, TREE)
+}
+
 #[test]
-fn the_new_head_must_carry_exactly_the_work_item_trailer() {
-    let ok = "abc123\nFEAT-1\n";
-    assert_eq!(verify_trailer(ok, "Work-Item", "FEAT-1"), Ok(()));
-    for (log, found) in [
-        ("abc123\n", "[]"),
-        ("abc123\nFEAT-2\n", "[\"FEAT-2\"]"),
-        ("abc123\nFEAT-1\nFEAT-2\n", "[\"FEAT-1\", \"FEAT-2\"]"),
+fn the_delivery_commit_must_have_the_old_head_the_expected_tree_and_exactly_the_trailer() {
+    assert_eq!(verify(&format!("abc123\n{OLD}\n{TREE}\nFEAT-1\n")), Ok(()));
+    // One violated condition per case: the message names it.
+    for (log, expected) in [
+        (
+            format!("abc123\n{OLD} 9999999\n{TREE}\nFEAT-1\n"),
+            "parents",
+        ),
+        (format!("abc123\n9999999\n{TREE}\nFEAT-1\n"), "parents"),
+        (format!("abc123\n\n{TREE}\nFEAT-1\n"), "parents"),
+        (format!("abc123\n{OLD}\n8888888\nFEAT-1\n"), "8888888"),
+        (format!("abc123\n{OLD}\n{TREE}\n"), "trailers []"),
+        (format!("abc123\n{OLD}\n{TREE}\nFEAT-2\n"), "[\"FEAT-2\"]"),
+        (
+            format!("abc123\n{OLD}\n{TREE}\nFEAT-1\nFEAT-2\n"),
+            "[\"FEAT-1\", \"FEAT-2\"]",
+        ),
     ] {
-        match verify_trailer(log, "Work-Item", "FEAT-1") {
+        match verify(&log) {
             Err(problem) => assert!(
-                problem.contains("abc123") && problem.contains(found),
-                "{problem}"
+                problem.contains("abc123") && problem.contains(expected),
+                "{log:?}: `{problem}` should mention `{expected}`"
             ),
             Ok(()) => panic!("{log:?} must be rejected"),
         }
     }
+    // A wrong tree wins over a wrong trailer: the content is what the review judged.
+    let both = verify(&format!("abc123\n{OLD}\n8888888\nFEAT-2\n"));
+    assert!(both.is_err_and(|p| p.contains("tree")));
 }
 
 #[test]
-fn a_dirty_status_lists_at_most_three_paths() {
-    assert_eq!(list_paths(" M a.rs\n"), "a.rs");
-    assert_eq!(list_paths(" M a\n?? b\nA  c\n"), "a, b, c");
+fn a_status_lists_at_most_three_paths() {
+    assert_eq!(list_status_paths(" M a.rs\n"), "a.rs");
+    assert_eq!(list_status_paths(" M a\n?? b\nA  c\n"), "a, b, c");
     assert_eq!(
-        list_paths(" M a\n?? b\nA  c\n M d\n M e\n"),
+        list_status_paths(" M a\n?? b\nA  c\n M d\n M e\n"),
         "a, b, c and 2 more"
     );
+    assert_eq!(list_paths([]), "");
 }
 
 #[test]
-fn the_delivery_commit_may_only_remove_the_work_item() {
-    let item = "docs/work-items/A.md";
+fn the_index_listing_separates_unmerged_from_hidden_entries() {
+    let listing =
+        "H a.rs\0M conflict.rs\0h assumed.rs\0S sparse.rs\0s both.rs\0H dir/b c.rs\0C changed.rs\0";
     assert_eq!(
-        verify_deletion_only("D\0docs/work-items/A.md\0", item),
-        Ok(())
-    );
-    for diff in [
-        "",
-        "D\0docs/work-items/A.md\0M\0src/lib.rs\0",
-        "M\0docs/work-items/A.md\0",
-    ] {
-        match verify_deletion_only(diff, item) {
-            Err(problem) => assert!(problem.contains("must only remove"), "{problem}"),
-            Ok(()) => panic!("{diff:?} must be rejected"),
+        index_problems(listing),
+        IndexProblems {
+            unmerged: vec!["conflict.rs".to_string()],
+            hidden: vec![
+                "assumed.rs".to_string(),
+                "sparse.rs".to_string(),
+                "both.rs".to_string()
+            ],
         }
-    }
+    );
+    assert_eq!(index_problems("H a\0H b\0C c\0"), IndexProblems::default());
+    assert_eq!(index_problems(""), IndexProblems::default());
+}
+
+#[test]
+fn only_gitlink_entries_of_the_raw_diff_are_submodule_changes() {
+    let raw = ":160000 160000 aaaa 0000 M\0sub\0:100644 100644 aaaa 0000 M\0docs/x.md\0:100644 160000 aaaa 0000 T\0dir/mod\0";
+    assert_eq!(submodule_changes(raw), ["sub", "dir/mod"]);
+    assert_eq!(
+        submodule_changes(":100644 100644 a 0 M\0x.md\0"),
+        Vec::<String>::new()
+    );
+    assert_eq!(submodule_changes(""), Vec::<String>::new());
 }

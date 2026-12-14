@@ -85,13 +85,13 @@ enum Command {
         #[command(subcommand)]
         action: review_cmd::ReviewAction,
     },
-    /// Run the gate and the review check, then close the work item with a Git trailer and integrate it.
+    /// Deliver a work item in one commit: run the gate and the review check on the uncommitted working tree, commit it with the item removal and the Git trailer, then integrate.
     Finish {
         id: String,
         /// Conventional Commit message (`<type>(<scope>): <subject>`); repeat `-m` for body paragraphs.
         #[arg(short = 'm', long = "message", required = true)]
         message: Vec<String>,
-        /// Run the read-only checks (pre-flight, review, behind count) and report the plan.
+        /// Run the read-only checks (pre-flight, review) and report the plan, including `commit_paths`.
         #[arg(long)]
         dry_run: bool,
     },

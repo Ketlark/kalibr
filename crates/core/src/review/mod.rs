@@ -62,6 +62,10 @@ pub struct ReviewReport {
     pub matched_paths: Vec<String>,
     pub status: ReviewStatus,
     pub receipt: Option<ReviewReceipt>,
+    /// Tree of the effective working tree this report judged (the review snapshot). Not part
+    /// of the JSON contract: `finish` compares it with the candidate tree it pinned.
+    #[serde(skip)]
+    pub tree: String,
 }
 
 /// Evaluate the review policy of `work_item_id` against the diff relative to `base`
@@ -75,7 +79,7 @@ pub fn check_review_policy(
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     // Load (and validate) the receipt before the comparatively expensive snapshot.
     let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
-    let snapshot = ctx.snapshot(config)?;
+    let snapshot = ctx.snapshot(config, None)?;
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
 
@@ -83,6 +87,8 @@ pub fn check_review_policy(
 /// the worktree top level and the loaded [`Board`] are reused instead of being read again
 /// (`finish` loads them once in `pre_flight`). `base_oid` is the object id the caller pinned
 /// for `base`; the merge base is computed from it instead of from a re-resolved name.
+/// `captured` is a working-tree snapshot the caller already holds (and has checked): it is
+/// judged as it is instead of capturing another one, and its tree is `ReviewReport::tree`.
 pub fn check_review_policy_in(
     top: &Path,
     board: &Board,
@@ -90,11 +96,12 @@ pub fn check_review_policy_in(
     work_item_id: &str,
     base: Option<&str>,
     base_oid: Option<&str>,
+    captured: Option<WorkTreeSnapshot>,
 ) -> Result<ReviewReport> {
     let mut ctx = Context::prepare(top, config, work_item_id, base, Some((top, board)))?;
     ctx.base_oid = base_oid.map(str::to_string);
     let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
-    let snapshot = ctx.snapshot(config)?;
+    let snapshot = ctx.snapshot(config, captured)?;
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
 
@@ -111,7 +118,7 @@ pub fn record_review(
     check_receipt_fields(&input.impl_model, &input.reviewer_model, input.rounds)
         .map_err(|message| ReviewError::InvalidInput { message })?;
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
-    let snapshot = ctx.snapshot(config)?;
+    let snapshot = ctx.snapshot(config, None)?;
     let receipt = ReviewReceipt {
         work_item: work_item_id.to_string(),
         impl_family: model_family(&input.impl_model),
@@ -148,6 +155,7 @@ struct Context {
 
 /// Everything derived from the repository state.
 struct Snapshot {
+    tree: String,
     merge_base: String,
     fingerprint: String,
     changed_paths: Vec<String>,
@@ -221,7 +229,11 @@ impl Context {
     /// mode, old/new object id, status and the path bytes, so the result changes on any
     /// content, mode, symlink-target or gitlink change and is identical whether a change is
     /// untracked, staged or committed.
-    fn snapshot(&self, config: &ProjectConfig) -> Result<Snapshot> {
+    fn snapshot(
+        &self,
+        config: &ProjectConfig,
+        captured: Option<WorkTreeSnapshot>,
+    ) -> Result<Snapshot> {
         let merge_base = git_output(
             &self.top,
             &[
@@ -232,7 +244,10 @@ impl Context {
         )?
         .trim()
         .to_string();
-        let snapshot = WorkTreeSnapshot::capture(&self.top, &self.paths)?;
+        let snapshot = match captured {
+            Some(snapshot) => snapshot,
+            None => WorkTreeSnapshot::capture(&self.top, &self.paths)?,
+        };
         let raw = snapshot.diff_tree_raw(&merge_base)?;
         let changed_paths = raw_diff_paths(&raw)?;
         let mut stream = FINGERPRINT_PREFIX.to_vec();
@@ -250,6 +265,7 @@ impl Context {
             .cloned()
             .collect();
         Ok(Snapshot {
+            tree: snapshot.tree().to_string(),
             merge_base,
             fingerprint,
             changed_paths,
@@ -293,6 +309,7 @@ impl Context {
             matched_paths: snapshot.matched_paths,
             status,
             receipt,
+            tree: snapshot.tree,
         }
     }
 }
