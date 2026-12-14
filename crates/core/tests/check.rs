@@ -194,22 +194,13 @@ command = "true"
 }
 
 #[test]
-fn missing_work_items_dir_is_warning_only() {
+fn missing_work_items_dir_is_a_clean_empty_backlog() {
     let repo = new_clean();
     assert!(fs::remove_dir_all(repo.root().join("docs/work-items")).is_ok());
 
     let report = check(&repo);
     assert!(report.ok);
-    assert_eq!(report.errors, 0);
-    assert_eq!(report.warnings, 1);
-    assert_eq!(codes(&report), vec!["work_items_dir_missing"]);
-    assert_eq!(report.findings[0].severity, Severity::Warn);
-    assert!(
-        report.findings[0]
-            .fix_hint
-            .as_deref()
-            .is_some_and(|h| h.contains("delivered"))
-    );
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
 }
 
 #[test]

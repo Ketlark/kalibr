@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::check::{CheckFinding, Severity};
 use crate::config::ProjectConfig;
@@ -14,13 +12,6 @@ pub(super) fn check_backlog(
     config: &ProjectConfig,
     findings: &mut Vec<CheckFinding>,
 ) {
-    let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
-    let dir = repo_root.join(&relative_dir);
-    let dir_missing = matches!(
-        fs::symlink_metadata(&dir),
-        Err(ref err) if err.kind() == ErrorKind::NotFound
-    );
-
     let board = match Board::load_with_top_level(repo_root, top_level, config) {
         Ok(board) => board,
         Err(err) => {
@@ -34,22 +25,6 @@ pub(super) fn check_backlog(
             return;
         }
     };
-
-    if dir_missing {
-        findings.push(CheckFinding {
-            code: "work_items_dir_missing".to_string(),
-            severity: Severity::Warn,
-            subject: config.work_items_dir.clone(),
-            message: format!(
-                "work items directory `{}` does not exist (treated as an empty backlog)",
-                config.work_items_dir
-            ),
-            fix_hint: Some(format!(
-                "Git drops empty directories once every item is delivered; create `{}` when adding new work items",
-                config.work_items_dir
-            )),
-        });
-    }
 
     let open_ids: BTreeSet<&str> = board.items.iter().map(|i| i.meta.id.as_str()).collect();
     let delivered_ids: BTreeSet<&str> = board.delivered.iter().map(String::as_str).collect();

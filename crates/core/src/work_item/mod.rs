@@ -29,6 +29,12 @@ pub enum WorkItemError {
 
     #[error("work item `{id}` not found")]
     NotFound { id: String },
+
+    #[error(
+        "work item `{id}` was already delivered{}: its file is gone from the backlog, `git show <commit>` has the delivery",
+        .commit.as_deref().map(|c| format!(" by commit {c}")).unwrap_or_default()
+    )]
+    Delivered { id: String, commit: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

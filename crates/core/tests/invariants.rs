@@ -1698,6 +1698,7 @@ fn guard_4_negative_fixtures_catch_cycles_and_parse_errors() {
         }],
         delivered: Vec::new(),
         cycles: vec![vec!["LOOP-1".to_string()]],
+        delivered_commits: std::collections::BTreeMap::new(),
     };
     let res = check_board_hygiene(Ok(cycle_board));
     assert!(

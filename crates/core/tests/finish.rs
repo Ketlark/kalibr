@@ -331,6 +331,11 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
     let report = run_with(root, &load_config(root), ID, &message, false);
 
     assert!(report.success, "{report:?}");
+    assert!(
+        report.message.contains("git branch -d feature"),
+        "{}",
+        report.message
+    );
     assert_eq!(statuses(&report), [StepStatus::Done; 5]);
     let Some(commit) = report.commit.clone() else {
         panic!("no commit in {report:?}");
@@ -1255,6 +1260,11 @@ fn a_review_of_an_older_tree_is_stale() {
     );
     repo.write("crates/core/a.rs", "changed again\n");
     assert_review_refused(&repo, ReviewStatus::Stale);
+    let hint = run_in(repo.root(), true).recovery_hint.unwrap_or_default();
+    assert!(
+        hint.contains("changed since") && hint.contains(&format!("kalibr review status {ID}")),
+        "{hint}"
+    );
 }
 
 // ----- Commit ---------------------------------------------------------------------------

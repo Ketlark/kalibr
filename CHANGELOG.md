@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **First-delivery polish**: `finish` refuses a stale review with its own hint (the tree changed since the receipt; run `kalibr review status <ID>`); `show <ID>` on a delivered item errors with the delivering commit instead of "not found"; a successful merge `finish` says the feature branch can be deleted; `check` no longer warns about a missing `work_items_dir` (an empty backlog is normal); `finish --help`/`check --help` document the `--json` refusal semantics (exit 1, `ok: true`, `data.success`/`data.ok` false); `review record --help` lists the recognised model-family prefixes; the generated `.delivery.toml` explains the gate and shows a `required_on` glob example. The `work_items_dir_missing` finding code is removed.
+
 ### Added
 - **Git-native delivery stats (`kalibr stats [--days N] [--json]`)**: computes per-model (`null` for unrecorded), per-lane, and per-reviewer delivery metrics (deliveries, review counts, first-round accepts, median review rounds, prod/test line churn, and `test_to_prod_ratio`) directly from non-merge delivery commits reachable from `HEAD`, `--numstat` path classification, and the deleted work-item fiche (`<commit>^:<work_items_dir>/<ID>.md`, falling back to `"unknown"`). No ledger file is written; `metrics_file` remains accepted and serialized in `config --json` for v1 compatibility but is unused.
 - **Review trailers on delivery commits**: `kalibr finish` appends `Impl-Model`, `Reviewer-Model`, and `Review-Rounds` after `<trailer>: <ID>` whenever `review_check` sees a current receipt with verdict `accept` (whether the review was required or not), and refuses user messages containing those trailer keys in `pre_flight` (`trailer_in_message`).

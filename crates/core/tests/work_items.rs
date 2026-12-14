@@ -832,3 +832,31 @@ mod symlinks {
         );
     }
 }
+
+#[test]
+fn show_of_a_delivered_item_names_its_most_recent_delivering_commit() {
+    let repo = TempRepo::new();
+    write_work_item(&repo, "A", "p0", 1, &[]);
+    repo.commit_empty("feat: deliver A\n\nWork-Item: A");
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit_empty("chore: unrelated");
+    repo.commit_empty("fix: deliver A again\n\nWork-Item: A");
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+
+    assert!(fs::remove_file(repo.root().join("docs/work-items/A.md")).is_ok());
+    let board = board(&repo);
+    assert_ne!(first, latest);
+    assert_eq!(
+        board.delivered_commits.get("A").map(String::as_str),
+        Some(latest.as_str())
+    );
+    let message = match board.get("A") {
+        Err(err @ Error::WorkItem(WorkItemError::Delivered { .. })) => err.to_string(),
+        other => panic!("expected Delivered, got {other:?}"),
+    };
+    assert!(message.contains(&latest), "{message}");
+    assert!(matches!(
+        board.get("NOPE"),
+        Err(Error::WorkItem(WorkItemError::NotFound { .. }))
+    ),);
+}

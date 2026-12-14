@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::gate::run_gate;
 use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
-use crate::review::{WorkTreeSnapshot, check_review_policy_in};
+use crate::review::{ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
 
 use super::validate::{
     Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
@@ -180,13 +180,20 @@ impl Run {
             review_issues: r.history_issues(),
         });
         let status = report.status.as_str();
-        ensure(report.status.is_satisfied(), R::ReviewNotSatisfied, || {
+        if !report.status.is_satisfied() {
             let matched = report.matched_paths.len();
             let item = &self.work_item;
-            format!(
-                "review of `{item}` is `{status}` ({matched} changed path(s) match `[review].required_on`)"
-            )
-        })?;
+            let failure = Failure::new(
+                R::ReviewNotSatisfied,
+                format!(
+                    "review of `{item}` is `{status}` ({matched} changed path(s) match `[review].required_on`)"
+                ),
+            );
+            return Err(match report.status {
+                ReviewStatus::Stale => failure.with_hint(stale_review_hint(item)),
+                _ => failure,
+            });
+        }
         Ok(format!("review {status}"))
     }
 
@@ -273,4 +280,11 @@ impl Run {
             .then_some(())
             .ok_or_else(|| format!("git {} failed: {}", args[0], run.diagnostic()))
     }
+}
+
+/// The refusal hint for a receipt that no longer matches the tree being delivered.
+fn stale_review_hint(item: &str) -> String {
+    format!(
+        "the tree or base changed since the review receipt was recorded: `kalibr review status {item}` shows what it was recorded for; get the current tree reviewed and record it again, then finish again"
+    )
 }

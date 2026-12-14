@@ -153,6 +153,14 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
 /// IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD`.
 /// Empty on an unborn `HEAD`. `trailer` must match `^[A-Za-z0-9][A-Za-z0-9-]*$`.
 pub fn delivered_ids(repo_root: &Path, trailer: &str) -> Result<BTreeSet<String>> {
+    Ok(delivered_commits(repo_root, trailer)?.into_keys().collect())
+}
+
+/// Delivered ID -> the most recent commit (full hash) carrying its trailer, in one `git log`.
+pub(super) fn delivered_commits(
+    repo_root: &Path,
+    trailer: &str,
+) -> Result<BTreeMap<String, String>> {
     if !is_valid_trailer_token(trailer) {
         return Err(Error::InvalidConfig {
             path: repo_root.join(CONFIG_FILE_NAME),
@@ -160,17 +168,25 @@ pub fn delivered_ids(repo_root: &Path, trailer: &str) -> Result<BTreeSet<String>
         });
     }
     if !head_exists(repo_root)? {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
-    let format = format!("--format=%(trailers:key={trailer},valueonly,unfold)");
+    // `\x1e` marks the commit line; the trailer values of that commit follow.
+    let format = format!("--format=%x1e%H%n%(trailers:key={trailer},valueonly,unfold)");
     // The trailing `--` keeps a file named `HEAD` from making the revision ambiguous.
     let out = git_output(repo_root, &["log", &format, "HEAD", "--"])?;
-    Ok(out
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect())
+    let mut commits = BTreeMap::new();
+    let mut current = "";
+    for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(hash) = line.strip_prefix('\x1e') {
+            current = hash;
+        } else {
+            // Newest commit first: the first sighting is the delivering commit.
+            commits
+                .entry(line.to_string())
+                .or_insert_with(|| current.to_string());
+        }
+    }
+    Ok(commits)
 }
 
 /// List `*.md` files directly under `dir`, sorted. A missing directory is an empty

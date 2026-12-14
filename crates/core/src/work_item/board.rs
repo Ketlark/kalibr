@@ -7,7 +7,7 @@ use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::ensure_worktree_root;
 use crate::work_item::parse::work_items_dir_problem;
-use crate::work_item::store::{delivered_ids, load_parsed_items, scan_work_items_dir};
+use crate::work_item::store::{delivered_commits, load_parsed_items, scan_work_items_dir};
 use crate::work_item::{WorkItem, WorkItemError, WorkItemMeta, WorkItemState};
 
 /// The set of open work items plus delivery information derived from Git trailers.
@@ -20,6 +20,9 @@ pub struct Board {
     /// Dependency cycles among open items; each cycle is sorted and the list is sorted.
     /// A self-dependency counts as a cycle.
     pub cycles: Vec<Vec<String>>,
+    /// Delivered ID -> delivering commit. Not part of the JSON contract.
+    #[serde(skip)]
+    pub delivered_commits: BTreeMap<String, String>,
 }
 
 impl Board {
@@ -55,8 +58,10 @@ impl Board {
         let dir = repo_root.join(&relative_dir);
         let files = scan_work_items_dir(repo_root, top_level, &relative_dir, &dir)?;
         let parsed = load_parsed_items(&relative_dir, files)?;
-        let delivered = delivered_ids(repo_root, &config.trailer)?;
-        Ok(resolve_board(parsed, delivered))
+        let commits = delivered_commits(repo_root, &config.trailer)?;
+        let mut board = resolve_board(parsed, commits.keys().cloned().collect());
+        board.delivered_commits = commits;
+        Ok(board)
     }
 
     /// Open items whose dependencies are all satisfied, in board order.
@@ -74,7 +79,17 @@ impl Board {
             .iter()
             .find(|item| item.meta.id == id)
             .cloned()
-            .ok_or_else(|| WorkItemError::NotFound { id: id.to_string() }.into())
+            .ok_or_else(|| {
+                if self.delivered.iter().any(|d| d == id) {
+                    WorkItemError::Delivered {
+                        id: id.to_string(),
+                        commit: self.delivered_commits.get(id).cloned(),
+                    }
+                } else {
+                    WorkItemError::NotFound { id: id.to_string() }
+                }
+                .into()
+            })
     }
 }
 
@@ -117,6 +132,7 @@ pub(crate) fn resolve_board(
         items,
         delivered: delivered.into_iter().collect(),
         cycles,
+        delivered_commits: BTreeMap::new(),
     }
 }
 

@@ -407,9 +407,11 @@ trailer = \"Work-Item\"\n\
 base_branch = {base_lit}\n\
 finish_mode = \"merge\" # \"merge\" (solo/local) or \"pr\" (team/remote PR)\n\
 \n\
+# The gate is the command that must pass on the working tree before `kalibr finish` commits.\n\
 {gate_block}\n\
 [review]\n\
 cross_family = true\n\
+# Globs of paths needing a cross-family review, e.g. [\"crates/*/src/**\", \"docs/*.md\"].\n\
 required_on = []\n"
     )
 }
@@ -673,6 +675,8 @@ mod tests {
             "[review]",
             "cross_family = true",
             "required_on = []",
+            "The gate is the command that must pass",
+            "e.g. [\"crates/*/src/**\"",
         ] {
             assert!(
                 template.contains(expected),

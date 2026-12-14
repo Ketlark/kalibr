@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use kalibr_core::config::{ProjectConfig, upsert_agents_md};
 use kalibr_core::error::Error;
 use kalibr_core::metrics::{DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS};
@@ -54,6 +54,10 @@ enum Command {
     /// Show the parsed project delivery contract (`.delivery.toml`).
     Config,
     /// Run read-only repository health and delivery contract checks.
+    #[command(
+        after_help = "Exit codes: 0 when no finding is an error, 1 otherwise. With --json the \
+envelope is `ok: true` even on exit 1: read `data.ok` (false when a check failed)."
+    )]
     Check {
         /// Audit first-parent delivery commits in `<REF>..HEAD`.
         #[arg(long, value_name = "REF")]
@@ -96,6 +100,12 @@ enum Command {
         action: review_cmd::ReviewAction,
     },
     /// Deliver a work item in one commit: run the gate and the review check on the uncommitted working tree, commit it with the item removal and the Git trailer, then integrate.
+    #[command(
+        after_help = "A refusal (gate failed, review missing or stale, ...) exits 1. With --json \
+it is still an `ok: true` envelope: read `data.success` (false) plus `data.reason` and \
+`data.recovery_hint`. `ok: false` is reserved for problems before finish can run (bad \
+configuration, not a repository)."
+    )]
     Finish {
         id: String,
         /// Conventional Commit message (`<type>(<scope>): <subject>`); repeat `-m` for body paragraphs.
@@ -154,8 +164,19 @@ impl From<String> for CliError {
     }
 }
 
+/// `Cli::try_parse` with the recognised model-family prefixes (derived from the constants
+/// `review record` validates against) appended to `review record --help`.
+fn parse_cli() -> Result<Cli, clap::Error> {
+    let command = Cli::command().mut_subcommand("review", |review| {
+        review.mut_subcommand("record", |record| {
+            record.after_help(kalibr_core::review::family_prefix_help())
+        })
+    });
+    Cli::from_arg_matches(&command.try_get_matches()?)
+}
+
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(err) => return usage_error(&err),
     };

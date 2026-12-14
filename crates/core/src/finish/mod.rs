@@ -392,9 +392,11 @@ impl Run {
                 self.work_item
             ),
             (None, false, FinishMode::Merge) => format!(
-                "finished `{}`: commit {commit} integrated into `{}`",
+                "finished `{}`: commit {commit} integrated into `{}`; this worktree stays on `{}`, which can now be deleted (`git branch -d {}`)",
                 self.work_item,
-                short(&self.base_ref)
+                short(&self.base_ref),
+                short(&self.head_ref),
+                short(&self.head_ref)
             ),
             (None, false, FinishMode::Pr) => format!(
                 "finished `{}`: commit {commit} pushed on `{}`; open the pull request against `{}`",

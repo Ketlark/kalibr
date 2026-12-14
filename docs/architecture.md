@@ -334,7 +334,6 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 - `gate_missing` (`error`): `[gate]` is not configured in `.delivery.toml`.
 - `gate_placeholder_malformed` (`warn`): a `{{...}}` token in `[gate].command` other than `{{base}}`, or an unterminated `{{...` placeholder.
 - `base_branch_missing` (`error`): `base_branch` is syntactically valid but `git rev-parse --verify --quiet <base_branch>^{commit}` fails; branch/worktree hygiene checks are skipped.
-- `work_items_dir_missing` (`warn`): `work_items_dir` does not exist (valid empty backlog; Git drops empty directories once every item is delivered).
 - `backlog_invalid` (`error`): `Board::load_with_top_level` failed (`message` carries the error); backlog lints are skipped.
 - `dependency_dangling` (`error`, or `warn` in a shallow clone): a `depends_on` ID is neither an open work item nor present in delivered Git trailers. In a shallow repository (`git rev-parse --is-shallow-repository` is `true`), delivery history is incomplete so unresolved dependencies are downgraded to `warn`.
 - `history_shallow` (`warn`): emitted once alongside downgraded `dependency_dangling` warnings when the repository is a shallow clone (`fix_hint`: `git fetch --unshallow`).

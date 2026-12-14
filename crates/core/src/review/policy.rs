@@ -135,10 +135,24 @@ pub(super) fn classify_model(model: &str) -> std::result::Result<ModelFamily, St
     }
 }
 
+const ANTHROPIC: [&str; 6] = ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"];
+const OPENAI: [&str; 4] = ["gpt", "openai", "chatgpt", "codex"];
+const GOOGLE: [&str; 4] = ["gemini", "gemma", "google", "antigravity"];
+
+/// The recognised model-family prefixes, rendered from the constants `classify_model` matches
+/// against (for `review record --help`). `oN` is the OpenAI o-series (`o1`, `o3`, `o4`).
+pub fn family_prefix_help() -> String {
+    format!(
+        "Model identifiers are split on non-alphanumerics and each token is matched by prefix. \
+Recognised: anthropic = {}; openai = {}, o1/o3/o4; google = {}. \
+Any other identifier is an unknown family, which a cross-family review refuses.",
+        ANTHROPIC.join(", "),
+        OPENAI.join(", "),
+        GOOGLE.join(", ")
+    )
+}
+
 fn family_of_token(token: &str) -> Option<ModelFamily> {
-    const ANTHROPIC: [&str; 6] = ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"];
-    const OPENAI: [&str; 4] = ["gpt", "openai", "chatgpt", "codex"];
-    const GOOGLE: [&str; 4] = ["gemini", "gemma", "google", "antigravity"];
     if ANTHROPIC.iter().any(|p| token.starts_with(p)) {
         Some(ModelFamily::Anthropic)
     } else if OPENAI.iter().any(|p| token.starts_with(p)) || is_o_series(token) {
@@ -394,6 +408,21 @@ mod tests {
         assert_eq!(family("mistral-a"), family("mistral-b"));
         assert_ne!(family("claude-sonnet"), family("gpt-5"));
         assert_ne!(family("mistral-a"), family("deepseek-a"));
+    }
+
+    #[test]
+    fn family_prefix_help_lists_exactly_the_prefixes_classification_uses() {
+        let help = family_prefix_help();
+        for (prefixes, expected) in [
+            (ANTHROPIC.as_slice(), ModelFamily::Anthropic),
+            (OPENAI.as_slice(), ModelFamily::OpenAi),
+            (GOOGLE.as_slice(), ModelFamily::Google),
+        ] {
+            for prefix in prefixes {
+                assert!(help.contains(prefix), "{prefix}");
+                assert_eq!(classify_model(prefix), Ok(expected.clone()), "{prefix}");
+            }
+        }
     }
 
     #[test]

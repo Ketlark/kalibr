@@ -26,7 +26,9 @@ use crate::git::{
 };
 use crate::work_item::Board;
 
-pub use policy::{ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, model_family};
+pub use policy::{
+    ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, family_prefix_help, model_family,
+};
 pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt, ReviewRound};
 pub use snapshot::WorkTreeSnapshot;
 

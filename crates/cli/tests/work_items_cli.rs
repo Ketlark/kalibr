@@ -357,3 +357,21 @@ fn new_creates_item_matches_show_shape_and_refuses_invalid_inputs() {
         assert_eq!(err_json["ok"], false, "{bad_args:?}: {err_json}");
     }
 }
+
+#[test]
+fn show_of_a_delivered_item_is_an_error_envelope_naming_the_commit() {
+    let repo = seeded();
+    repo.commit_empty("feat: deliver Z\n\nWork-Item: Z");
+    let commit = repo.git(&["rev-parse", "HEAD"]);
+
+    let out = kalibr(&repo, &["--json", "show", "Z"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let value = parse_json(&out);
+    assert_eq!(value["ok"], false);
+    let message = value["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("already delivered") && message.contains(&commit),
+        "{message}"
+    );
+}
