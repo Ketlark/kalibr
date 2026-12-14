@@ -3,6 +3,7 @@ mod finish_cmd;
 mod gate_cmd;
 mod mcp;
 mod output;
+mod retro_cmd;
 mod review_cmd;
 mod stats_cmd;
 mod update;
@@ -15,7 +16,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use kalibr_core::config::{ProjectConfig, upsert_agents_md};
 use kalibr_core::error::Error;
-use kalibr_core::metrics::DEFAULT_STATS_DAYS;
+use kalibr_core::metrics::{DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS};
 use kalibr_core::work_item::NewWorkItemInput;
 
 use crate::output::{Envelope, output_failed, wants_json, write_err_line, write_json, write_line};
@@ -108,6 +109,12 @@ enum Command {
     Stats {
         /// Lookback window in days.
         #[arg(long, default_value_t = DEFAULT_STATS_DAYS)]
+        days: u32,
+    },
+    /// Show evidence-based delivery steering signals from Git trailers and numstat.
+    Retro {
+        /// Lookback window in days.
+        #[arg(long, default_value_t = DEFAULT_RETRO_DAYS)]
         days: u32,
     },
     /// Check for a newer kalibr release or run the installed updater.
@@ -300,6 +307,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             &cli.repo, cli.json, id, message, *dry_run,
         )?),
         Command::Stats { days } => Ok(stats_cmd::stats(&cli.repo, cli.json, *days)?),
+        Command::Retro { days } => Ok(retro_cmd::retro(&cli.repo, cli.json, *days)?),
         Command::Update { check } => Ok(update::update(cli.json, *check)?),
         Command::Mcp => match mcp::serve(&cli.repo) {
             Ok(()) => Ok(ExitCode::SUCCESS),

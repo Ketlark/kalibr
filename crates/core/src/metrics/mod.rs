@@ -1,9 +1,10 @@
 //! Outcome-only delivery metrics read strictly from Git trailers and `--numstat`.
 //!
-//! Git collection (`collect_deliveries`, `compute_stats`) lives here; pure path classification
-//! and aggregation (`aggregate_stats`, `is_test_path`, `classify_numstat`) live in `aggregate.rs`.
+//! Git collection (`collect_deliveries`, `compute_stats`, `compute_retro`) lives here; pure
+//! path classification and aggregation live in `aggregate.rs` and `retro.rs`.
 
 mod aggregate;
+mod retro;
 #[cfg(test)]
 mod tests;
 
@@ -21,8 +22,12 @@ use crate::git::{
 use crate::work_item::{parse_work_item, portable_path, work_items_dir_problem};
 
 pub use aggregate::{
-    LineCounts, aggregate_stats, classify_numstat, is_test_path, is_work_item_path, median_u32,
-    test_to_prod_ratio, window_start,
+    LineCounts, aggregate_stats, classify_numstat, is_test_path, is_work_item_path, median_f64,
+    median_u32, share_ratio, test_to_prod_ratio, window_start,
+};
+pub use retro::{
+    DEFAULT_RETRO_DAYS, MIN_SAMPLES, ModelLaneRow, RetroAlert, RetroReport, ReviewerEffectiveness,
+    TOOLING_LANE, TOOLING_SHARE_THRESHOLD, aggregate_retro,
 };
 
 /// Default lookback window for `kalibr stats` and MCP `delivery_stats`.
@@ -192,6 +197,18 @@ pub fn compute_stats(
 ) -> Result<StatsReport> {
     let records = collect_deliveries(repo_root, config, days, now_unix)?;
     Ok(aggregate_stats(&records, days, now_unix))
+}
+
+/// Collect deliveries for the window `[now_unix - days * 86400, now_unix]` and compute steering
+/// signals into a [`RetroReport`]. Reuses [`collect_deliveries`] with no second Git query.
+pub fn compute_retro(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    days: u32,
+    now_unix: u64,
+) -> Result<RetroReport> {
+    let records = collect_deliveries(repo_root, config, days, now_unix)?;
+    Ok(aggregate_retro(&records, days, now_unix))
 }
 
 fn lane_from_fiche_blob(path: &str, blob: Option<&[u8]>) -> String {

@@ -1,4 +1,4 @@
-//! Wiring tests for `init`, `config`, `stats`, and human-mode errors.
+//! Wiring tests for `init`, `config`, `stats`, `retro`, and human-mode errors.
 
 mod common;
 
@@ -204,6 +204,92 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     );
     assert!(stdout.contains("claude-opus"), "{stdout}");
     assert!(stdout.contains("core"), "{stdout}");
+    assert!(stdout.contains("gpt-5"), "{stdout}");
+
+    assert_eq!(zero_out.status.code(), Some(1));
+    assert!(zero_out.stderr.is_empty());
+    let err = parse_json(&zero_out);
+    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["ok"], false);
+    assert!(
+        err["error"].as_str().is_some_and(|m| m.contains("days")),
+        "{err}"
+    );
+}
+
+#[test]
+fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
+    let repo = TempRepo::new();
+    repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");
+    for i in 1..=5 {
+        let id = format!("TL-{i}");
+        let lane = if i <= 2 { "tooling" } else { "core" };
+        repo.write_item(&id, &format!("lane = \"{lane}\"\n"), "Body\n");
+    }
+    repo.commit_all("chore: seed");
+    for i in 1..=5 {
+        let id = format!("TL-{i}");
+        assert!(fs::remove_file(repo.root().join(format!("docs/work-items/{id}.md"))).is_ok());
+        repo.write(&format!("src/f{i}.rs"), "pub fn ok() {}\n");
+        repo.write(&format!("tests/f{i}.rs"), "fn t() {}\n");
+        let rounds = if i == 1 { 2 } else { 1 };
+        repo.commit_all(&format!(
+            "feat(core): ship {id}\n\nWork-Item: {id}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: {rounds}"
+        ));
+    }
+
+    let (help_out, json_out, human_out, zero_out) = std::thread::scope(|s| {
+        let help = s.spawn(|| kalibr(&repo, &["--help"]));
+        let j = s.spawn(|| kalibr(&repo, &["--json", "retro", "--days", "7"]));
+        let h = s.spawn(|| kalibr(&repo, &["retro"]));
+        let z = s.spawn(|| kalibr(&repo, &["--json", "retro", "--days", "0"]));
+        let Ok(help) = help.join() else {
+            panic!("help worker panicked");
+        };
+        let Ok(j) = j.join() else {
+            panic!("retro json worker panicked");
+        };
+        let Ok(h) = h.join() else {
+            panic!("retro human worker panicked");
+        };
+        let Ok(z) = z.join() else {
+            panic!("retro zero worker panicked");
+        };
+        (help, j, h, z)
+    });
+
+    assert_eq!(help_out.status.code(), Some(0));
+    let help_stdout = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        help_stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("retro")),
+        "`retro` must appear in --help:\n{help_stdout}"
+    );
+
+    assert_eq!(json_out.status.code(), Some(0));
+    assert!(json_out.stderr.is_empty());
+    let val = parse_json(&json_out);
+    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["data"]["window"]["days"], 7);
+    assert_eq!(val["data"]["deliveries"], 5);
+    assert_eq!(val["data"]["insufficient_data"], false);
+    assert_eq!(val["data"]["tooling_deliveries"], 2);
+    assert_eq!(
+        val["data"]["alerts"][0]["tooling_share_high"]["threshold"],
+        0.2
+    );
+
+    assert_eq!(human_out.status.code(), Some(0));
+    assert!(human_out.stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&human_out.stdout);
+    assert!(
+        stdout.contains("retro (last 30 days): 5 deliveries (tooling: 2/5, 40.0%)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("tooling_share_high:"), "{stdout}");
+    assert!(stdout.contains("claude-opus"), "{stdout}");
     assert!(stdout.contains("gpt-5"), "{stdout}");
 
     assert_eq!(zero_out.status.code(), Some(1));

@@ -87,7 +87,7 @@ fn print_report(report: &StatsReport) {
     }
 }
 
-fn format_rounds(val: f64) -> String {
+pub(crate) fn format_rounds(val: f64) -> String {
     if (val - val.trunc()).abs() < f64::EPSILON {
         format!("{val:.0}")
     } else {
@@ -95,6 +95,6 @@ fn format_rounds(val: f64) -> String {
     }
 }
 
-fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a str {
+pub(crate) fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a str {
     if count == 1 { singular } else { plural }
 }

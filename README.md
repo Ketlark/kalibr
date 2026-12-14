@@ -57,12 +57,10 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr finish <ID> -m <msg>` | Atomic close of an uncommitted implementation: gate, review check, then **one commit** (implementation + item removal + trailer), then fast-forward the base (`merge`) or push the branch (`pr`) | ✅ available |
 | `kalibr check [--since <ref>]` | Read-only repository, backlog, Git hygiene, and `--since` delivery audit linter | ✅ available |
 | `kalibr update [--check]` | Check Git release tags and run the installed `kalibr-update` updater (with optional 24h consent prompt) | ✅ available |
-| `kalibr mcp` | Synchronous JSON-RPC stdio MCP server: the delivery loop and stats as 9 tools | ✅ available |
+| `kalibr mcp` | Synchronous JSON-RPC stdio MCP server: the delivery loop, stats, and retro as 10 tools | ✅ available |
 | `kalibr stats [--days N]` | Per-model, per-lane, and per-reviewer delivery metrics from Git trailers and `--numstat` | ✅ available |
-| `kalibr retro [--days N]` | Evidence-based steering signals from Git delivery history | 🗺️ planned for `0.1.1` (`CORE-RETRO-SIGNALS`) |
+| `kalibr retro [--days N]` | Evidence-based steering signals (model × lane matrix, reviewer effectiveness, tooling-share alert) from Git delivery history | ✅ available |
 | Paseo plugin | Finish panel (preview, then one-commit delivery) plus kalibr tools and workflow instructions for agents, in [`adapters/paseo/`](adapters/paseo/) (install from a checkout: `paseo plugin install <path>/adapters/paseo`) | ✅ available (smoke-tested on Paseo 0.21.2, see its README) |
-
-🗺️ `retro` is planned for `0.1.1` (not wired yet).
 
 ## Install
 
@@ -242,11 +240,10 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   stats [--days <N>]      Delivery metrics (by model, lane, reviewer) from Git trailers and numstat (default 14 days)
+  retro [--days <N>]      Delivery steering signals (model x lane matrix, reviewer effectiveness, tooling alert) (default 30 days)
   update [--check]        Check for updates or run the installed updater
   mcp                     Serve the delivery loop as MCP tools over stdio (see `For AI agents`)
 ```
-
-(`retro` is planned for `0.1.1` and does not exist yet.)
 
 For `ready`, `board` and `show`, `--repo` must point at the top level of a Git worktree (linked worktrees are supported).
 
@@ -292,6 +289,7 @@ Example, `kalibr --json gate`:
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
 | `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration, commit_paths }` |
 | `stats` | `{ window: { days, since_unix, until_unix }, deliveries, by_model, by_lane, by_reviewer }` |
+| `retro` | `{ window: { days, since_unix, until_unix }, deliveries, insufficient_data, tooling_deliveries, tooling_share, matrix, reviewers, alerts }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
 
@@ -354,6 +352,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 | `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}` | `review record --json` | record the reviewer's verdict |
 | `finish_item {id, message, dry_run?}` | `finish --json` | deliver; normally called by the host/orchestrator, not the implementing agent (`dry_run` previews `commit_paths`) |
 | `delivery_stats {days?}` | `stats --json` | empirical delivery stats from Git trailers and numstat (read-only) |
+| `delivery_retro {days?}` | `retro --json` | evidence-based steering signals from Git delivery history (read-only) |
 
 Every result carries the command's `data` as `structuredContent` (and the same JSON as a text block). A failure is a result with `isError: true` and never ends the session: a failing gate or a failed `finish` step returns its report (with `recovery_hint`), any other error returns the CLI's `ok: false` envelope. Configure it in your host:
 
@@ -404,7 +403,7 @@ Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/ar
 
 The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
 
-1. **Evidence** (`0.1.1`): Git-native delivery metrics from trailers and `--numstat` (`kalibr stats`, shipped), followed by `retro` steering signals (`CORE-RETRO-SIGNALS`).
+1. **Evidence** (`0.2.0`): Git-native delivery metrics and steering signals from trailers and `--numstat` (`kalibr stats` and `kalibr retro`, shipped).
 2. **Reach**: polish the Paseo plugin after its first live run (`ADAPTER-PASEO-POLISH`); the plugin and the stdio MCP server already ship.
 
 ## Contributing

@@ -93,18 +93,40 @@ pub fn test_to_prod_ratio(test_added: u64, prod_added: u64) -> Option<f64> {
     }
 }
 
-/// Median of a non-empty slice of `u32` values (`None` when empty).
-pub fn median_u32(values: &mut [u32]) -> Option<f64> {
+/// Share `numerator / denominator`, or `None` when `denominator == 0`.
+pub fn share_ratio(numerator: u32, denominator: u32) -> Option<f64> {
+    if denominator == 0 {
+        None
+    } else {
+        Some(f64::from(numerator) / f64::from(denominator))
+    }
+}
+
+fn median_by<T: Copy>(
+    values: &mut [T],
+    sort: impl FnOnce(&mut [T]),
+    to_f64: impl Fn(T) -> f64,
+) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    values.sort_unstable();
+    sort(values);
     let mid = values.len() / 2;
     if values.len() % 2 == 1 {
-        Some(f64::from(values[mid]))
+        Some(to_f64(values[mid]))
     } else {
-        Some((f64::from(values[mid - 1]) + f64::from(values[mid])) / 2.0)
+        Some((to_f64(values[mid - 1]) + to_f64(values[mid])) / 2.0)
     }
+}
+
+/// Median of a non-empty slice of `u32` values (`None` when empty).
+pub fn median_u32(values: &mut [u32]) -> Option<f64> {
+    median_by(values, |s| s.sort_unstable(), f64::from)
+}
+
+/// Median of a non-empty slice of finite `f64` values (`None` when empty).
+pub fn median_f64(values: &mut [f64]) -> Option<f64> {
+    median_by(values, |s| s.sort_unstable_by(f64::total_cmp), |v| v)
 }
 
 #[derive(Default)]

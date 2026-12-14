@@ -8,7 +8,9 @@ use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::finish::{FinishRequest, finish};
 use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput, run_gate};
-use kalibr_core::metrics::{DEFAULT_STATS_DAYS, compute_stats, now_unix};
+use kalibr_core::metrics::{
+    DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS, compute_retro, compute_stats, now_unix,
+};
 use kalibr_core::review::{ReviewInput, check_review_policy, record_review};
 use serde::Serialize;
 use serde_json::Value;
@@ -104,6 +106,12 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
             let config = ProjectConfig::load(repo)?;
             let days = args.days.unwrap_or(DEFAULT_STATS_DAYS);
             let report = compute_stats(repo, &config, days, now_unix())?;
+            ToolOutput::report(&report, false)
+        }
+        ToolCall::DeliveryRetro(args) => {
+            let config = ProjectConfig::load(repo)?;
+            let days = args.days.unwrap_or(DEFAULT_RETRO_DAYS);
+            let report = compute_retro(repo, &config, days, now_unix())?;
             ToolOutput::report(&report, false)
         }
     })

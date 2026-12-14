@@ -207,6 +207,7 @@ fn full_delivery_loop_over_stdio() {
             "review_record",
             "finish_item",
             "delivery_stats",
+            "delivery_retro",
         ]
     );
     for tool in tools {
@@ -312,6 +313,19 @@ fn full_delivery_loop_over_stdio() {
         "codex/gpt-6.2-sol"
     );
 
+    let retro = session.call("delivery_retro", json!({}));
+    assert_eq!(retro["isError"], false, "{retro}");
+    assert_text_matches_structured(&retro);
+    assert_eq!(payload(&retro)["deliveries"], 1);
+    assert_eq!(payload(&retro)["window"]["days"], 30);
+    assert_eq!(payload(&retro)["insufficient_data"], true);
+    assert_eq!(payload(&retro)["alerts"], json!([]));
+    assert_eq!(payload(&retro)["matrix"][0]["impl_model"], "claude-opus");
+    assert_eq!(
+        payload(&retro)["reviewers"][0]["reviewer_model"],
+        "codex/gpt-6.2-sol"
+    );
+
     session.finish();
 }
 
@@ -335,7 +349,7 @@ fn bad_input_is_answered_and_never_ends_the_session() {
     assert_eq!(method["error"]["code"], -32601);
 
     // Unknown tool: a protocol error.
-    let unknown = session.request("tools/call", json!({ "name": "delivery_retro" }));
+    let unknown = session.request("tools/call", json!({ "name": "not_a_tool" }));
     assert_eq!(unknown["error"]["code"], -32602);
 
     // Invalid arguments: a tool error the model can correct, naming the problem.

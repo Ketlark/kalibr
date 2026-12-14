@@ -137,6 +137,19 @@ fn require_nullable_number(
     }
 }
 
+fn require_number(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    match map.get(key) {
+        Some(v) if v.is_number() => Ok(()),
+        _ => Err(breaking_change(format!(
+            "`{context}.{key}` must be a number"
+        ))),
+    }
+}
+
 fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, String> {
     let ctx = format!("{command}.envelope");
     let obj = check_exact_keys(&ctx, value, &["data", "ok", "schema_version"])?;
@@ -429,6 +442,110 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
         require_str(&ctx, r, "model")?;
         require_u64(&ctx, r, "reviews")?;
         require_u64(&ctx, r, "first_round_accepts")?;
+    }
+    Ok(())
+}
+
+fn check_retro_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("retro", envelope)?;
+    let obj = check_exact_keys(
+        "retro.data",
+        data,
+        &[
+            "alerts",
+            "deliveries",
+            "insufficient_data",
+            "matrix",
+            "reviewers",
+            "tooling_deliveries",
+            "tooling_share",
+            "window",
+        ],
+    )?;
+    require_u64("retro.data", obj, "deliveries")?;
+    require_bool("retro.data", obj, "insufficient_data")?;
+    require_u64("retro.data", obj, "tooling_deliveries")?;
+    require_nullable_number("retro.data", obj, "tooling_share")?;
+
+    let Some(window_val) = obj.get("window") else {
+        return Err(breaking_change("missing `retro.data.window`"));
+    };
+    let window = check_exact_keys(
+        "retro.data.window",
+        window_val,
+        &["days", "since_unix", "until_unix"],
+    )?;
+    require_u64("retro.data.window", window, "days")?;
+    require_u64("retro.data.window", window, "since_unix")?;
+    require_u64("retro.data.window", window, "until_unix")?;
+
+    let matrix = require_array("retro.data", obj, "matrix")?;
+    for (idx, row) in matrix.iter().enumerate() {
+        let ctx = format!("retro.data.matrix[{idx}]");
+        let m = check_exact_keys(
+            &ctx,
+            row,
+            &[
+                "deliveries",
+                "first_round_accept_rate",
+                "first_round_accepts",
+                "impl_model",
+                "insufficient_data",
+                "lane",
+                "median_review_rounds",
+                "median_test_to_prod_ratio",
+                "reviewed",
+            ],
+        )?;
+        require_nullable_str(&ctx, m, "impl_model")?;
+        require_str(&ctx, m, "lane")?;
+        require_u64(&ctx, m, "deliveries")?;
+        require_u64(&ctx, m, "reviewed")?;
+        require_u64(&ctx, m, "first_round_accepts")?;
+        require_nullable_number(&ctx, m, "median_review_rounds")?;
+        require_nullable_number(&ctx, m, "first_round_accept_rate")?;
+        require_nullable_number(&ctx, m, "median_test_to_prod_ratio")?;
+        require_bool(&ctx, m, "insufficient_data")?;
+    }
+
+    let reviewers = require_array("retro.data", obj, "reviewers")?;
+    for (idx, row) in reviewers.iter().enumerate() {
+        let ctx = format!("retro.data.reviewers[{idx}]");
+        let r = check_exact_keys(
+            &ctx,
+            row,
+            &[
+                "first_round_accept_rate",
+                "first_round_accepts",
+                "insufficient_data",
+                "multi_round_rate",
+                "multi_round_reviews",
+                "reviewer_model",
+                "reviews",
+            ],
+        )?;
+        require_str(&ctx, r, "reviewer_model")?;
+        require_u64(&ctx, r, "reviews")?;
+        require_u64(&ctx, r, "first_round_accepts")?;
+        require_u64(&ctx, r, "multi_round_reviews")?;
+        require_nullable_number(&ctx, r, "first_round_accept_rate")?;
+        require_nullable_number(&ctx, r, "multi_round_rate")?;
+        require_bool(&ctx, r, "insufficient_data")?;
+    }
+
+    let alerts = require_array("retro.data", obj, "alerts")?;
+    for (idx, alert) in alerts.iter().enumerate() {
+        let ctx = format!("retro.data.alerts[{idx}]");
+        let a = check_exact_keys(&ctx, alert, &["tooling_share_high"])?;
+        let Some(body) = a.get("tooling_share_high") else {
+            return Err(breaking_change(format!(
+                "missing `{ctx}.tooling_share_high`"
+            )));
+        };
+        let body_ctx = format!("{ctx}.tooling_share_high");
+        let fields = check_exact_keys(&body_ctx, body, &["share", "threshold"])?;
+        require_number(&body_ctx, fields, "share")?;
+        require_number(&body_ctx, fields, "threshold")?;
     }
     Ok(())
 }
@@ -826,6 +943,7 @@ required_on = ["crates/core/**"]
         ("show", vec!["--json", "show", "B"]),
         ("show-missing", vec!["--json", "show", "NOPE"]),
         ("stats", vec!["--json", "stats"]),
+        ("retro", vec!["--json", "retro"]),
     ];
     if cfg!(unix) {
         invocations.push(("gate", vec!["--json", "gate"]));
@@ -854,6 +972,7 @@ required_on = ["crates/core/**"]
     let show_out = take("show");
     let err_out = take("show-missing");
     let stats_out = take("stats");
+    let retro_out = take("retro");
 
     assert!(config_out.status.success(), "config failed");
     let config_json = parse_json(&config_out, &["--json", "config"]);
@@ -914,6 +1033,15 @@ required_on = ["crates/core/**"]
         panic!("{msg}");
     }
     assert_eq!(stats_json["data"]["deliveries"], 0);
+
+    assert!(retro_out.status.success(), "retro on unborn repo failed");
+    let retro_json = parse_json(&retro_out, &["--json", "retro"]);
+    if let Err(msg) = check_retro_contract(&retro_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(retro_json["data"]["deliveries"], 0);
+    assert_eq!(retro_json["data"]["insufficient_data"], true);
+    assert_eq!(retro_json["data"]["alerts"], json!([]));
 
     if cfg!(unix) {
         let gate_out = take("gate");
@@ -1016,6 +1144,48 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     );
     assert_eq!(
         stats_json["data"]["by_reviewer"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // Populated `retro --json` contract check (non-empty matrix, reviewers, and tooling alert).
+    for (id, lane) in [
+        ("T-1", "tooling"),
+        ("T-2", "tooling"),
+        ("C-2", "core"),
+        ("C-3", "core"),
+    ] {
+        repo.write_item(id, &format!("lane = \"{lane}\"\n"), "Body\n");
+    }
+    repo.commit_all("chore: seed retro items");
+    for (idx, id) in ["T-1", "T-2", "C-2", "C-3"].into_iter().enumerate() {
+        assert!(std::fs::remove_file(repo.root().join(format!("docs/work-items/{id}.md"))).is_ok());
+        repo.write(&format!("crates/core/f{idx}.rs"), "fn f() {}\n");
+        repo.write(&format!("crates/core/tests/f{idx}.rs"), "fn t() {}\n");
+        let rounds = if idx == 0 { 2 } else { 1 };
+        repo.commit_all(&format!(
+            "feat(core): deliver {id}\n\nWork-Item: {id}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: {rounds}"
+        ));
+    }
+    let retro_args = ["--json", "retro"];
+    let retro_out = kalibr(&repo, &retro_args);
+    assert!(retro_out.status.success(), "populated retro failed");
+    let retro_json = parse_json(&retro_out, &retro_args);
+    if let Err(msg) = check_retro_contract(&retro_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(retro_json["data"]["deliveries"], 5);
+    assert_eq!(retro_json["data"]["insufficient_data"], false);
+    assert_eq!(retro_json["data"]["tooling_deliveries"], 2);
+    assert_eq!(
+        retro_json["data"]["matrix"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(
+        retro_json["data"]["reviewers"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        retro_json["data"]["alerts"].as_array().map(Vec::len),
         Some(1)
     );
 }
@@ -1523,5 +1693,63 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                     && msg.contains("bump schema_version")
         ),
         "expected removed test_to_prod_ratio in stats.data.by_model[0] to fail, got {res:?}"
+    );
+
+    // Retro added key and removed nested alert key fixtures.
+    let retro_added = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "window": { "days": 30, "since_unix": 1, "until_unix": 2 },
+            "deliveries": 0,
+            "insufficient_data": true,
+            "tooling_deliveries": 0,
+            "tooling_share": null,
+            "matrix": [],
+            "reviewers": [],
+            "alerts": [],
+            "extra": 1
+        }
+    });
+    let res = check_retro_contract(&retro_added);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra")
+                    && msg.contains("retro.data")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
+        "expected added key in retro.data to fail, got {res:?}"
+    );
+
+    let retro_alert_removed = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "window": { "days": 30, "since_unix": 1, "until_unix": 2 },
+            "deliveries": 5,
+            "insufficient_data": false,
+            "tooling_deliveries": 2,
+            "tooling_share": 0.4,
+            "matrix": [],
+            "reviewers": [],
+            "alerts": [{ "tooling_share_high": { "share": 0.4 } }]
+        }
+    });
+    let res = check_retro_contract(&retro_alert_removed);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("removed")
+                    && msg.contains("threshold")
+                    && msg.contains("bump schema_version")
+        ),
+        "expected removed threshold in retro alert to fail, got {res:?}"
     );
 }

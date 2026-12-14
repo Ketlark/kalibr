@@ -29,6 +29,7 @@ pub enum ToolCall {
     ReviewRecord(ReviewRecordArgs),
     FinishItem(FinishItemArgs),
     DeliveryStats(DeliveryStatsArgs),
+    DeliveryRetro(DeliveryRetroArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -87,6 +88,13 @@ pub struct DeliveryStatsArgs {
     pub days: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryRetroArgs {
+    #[serde(default, deserialize_with = "non_null")]
+    pub days: Option<u32>,
+}
+
 /// Why [`parse_call`] refused a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
@@ -108,6 +116,7 @@ pub fn parse_call(name: &str, arguments: Value) -> Result<ToolCall, CallError> {
         "review_record" => args(arguments).map(ToolCall::ReviewRecord),
         "finish_item" => args(arguments).map(ToolCall::FinishItem),
         "delivery_stats" => args(arguments).map(ToolCall::DeliveryStats),
+        "delivery_retro" => args(arguments).map(ToolCall::DeliveryRetro),
         other => Err(CallError::UnknownTool(other.to_string())),
     }
 }
@@ -265,6 +274,24 @@ pub fn definitions() -> Vec<Value> {
             ),
             true,
         ),
+        tool(
+            "delivery_retro",
+            "Compute evidence-based delivery steering signals (model x lane matrix, reviewer \
+             effectiveness, and tooling-share alert) from Git trailers and numstat over the last \
+             `days` days (default 30). Read-only.",
+            schema(
+                &json!({
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": u32::MAX,
+                        "description": "Lookback window in days (default 30).",
+                    },
+                }),
+                &[],
+            ),
+            true,
+        ),
     ]
 }
 
@@ -280,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_lists_the_nine_tools_in_a_fixed_order() {
+    fn registry_lists_the_ten_tools_in_a_fixed_order() {
         assert_eq!(
             names(),
             [
@@ -293,6 +320,7 @@ mod tests {
                 "review_record",
                 "finish_item",
                 "delivery_stats",
+                "delivery_retro",
             ]
         );
     }
@@ -333,6 +361,7 @@ mod tests {
             }),
             "finish_item" => json!({ "id": "A", "message": "feat: x", "dry_run": true }),
             "delivery_stats" => json!({ "days": 7 }),
+            "delivery_retro" => json!({ "days": 30 }),
             _ => json!({}),
         }
     }
@@ -390,6 +419,10 @@ mod tests {
             Ok(ToolCall::DeliveryStats(DeliveryStatsArgs { days: None }))
         );
         assert_eq!(
+            parse_call("delivery_retro", json!({})),
+            Ok(ToolCall::DeliveryRetro(DeliveryRetroArgs { days: None }))
+        );
+        assert_eq!(
             parse_call("finish_item", json!({ "id": "A", "message": "m" })),
             Ok(ToolCall::FinishItem(FinishItemArgs {
                 id: "A".into(),
@@ -420,8 +453,8 @@ mod tests {
     #[test]
     fn unknown_tool_is_distinguished_from_invalid_arguments() {
         assert_eq!(
-            parse_call("delivery_retro", json!({})),
-            Err(CallError::UnknownTool("delivery_retro".into()))
+            parse_call("not_a_tool", json!({})),
+            Err(CallError::UnknownTool("not_a_tool".into()))
         );
         // The name check comes first, whatever the arguments.
         assert_eq!(
@@ -501,6 +534,7 @@ mod tests {
             ("review_record", record.clone(), "rounds"),
             ("review_record", record, "summary"),
             ("delivery_stats", json!({}), "days"),
+            ("delivery_retro", json!({}), "days"),
         ];
         for (name, mut arguments, key) in cases {
             if let Some(map) = arguments.as_object_mut() {
