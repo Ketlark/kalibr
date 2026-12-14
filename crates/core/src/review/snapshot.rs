@@ -225,11 +225,6 @@ impl WorkTreeSnapshot {
         )
     }
 
-    /// Object id of the snapshot tree.
-    pub fn tree_id(&self) -> &str {
-        &self.tree
-    }
-
     /// Raw `git diff-tree -r -z --raw --no-renames --no-abbrev <commit> <tree>` output: for
     /// each changed path, `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
     pub fn diff_tree_raw(&self, commit: &str) -> Result<Vec<u8>> {

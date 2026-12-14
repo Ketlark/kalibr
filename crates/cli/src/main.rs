@@ -62,7 +62,7 @@ enum Command {
         #[command(subcommand)]
         action: review_cmd::ReviewAction,
     },
-    /// Rebase, run the gate, close the work item with a Git trailer, and record delivery metrics.
+    /// Run the gate and the review check, then close the work item with a Git trailer and integrate it.
     Finish {
         id: String,
         /// Conventional Commit message (`<type>(<scope>): <subject>`); repeat `-m` for body paragraphs.

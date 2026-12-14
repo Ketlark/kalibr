@@ -73,9 +73,6 @@ enum GitStdin<'a> {
     /// `Command::spawn()` with `Stdio::piped()`; non-`BrokenPipe` write errors kill the child
     /// and fail with `"failed to write to git stdin"`.
     CheckedPipe(&'a [u8]),
-    /// `Command::spawn()` with `Stdio::piped()`; all write errors are ignored so the child's
-    /// exit status is returned (an empty slice provides an empty closed pipe).
-    BestEffortPipe(&'a [u8]),
 }
 
 /// Single private spawn core for every `git` subprocess in `kalibr-core`.
@@ -102,8 +99,7 @@ fn spawn_git<V: AsRef<OsStr>>(
             });
         }
         GitStdin::Null => (Stdio::null(), None),
-        GitStdin::CheckedPipe(bytes) => (Stdio::piped(), Some((bytes, true))),
-        GitStdin::BestEffortPipe(bytes) => (Stdio::piped(), Some((bytes, false))),
+        GitStdin::CheckedPipe(bytes) => (Stdio::piped(), Some(bytes)),
     };
 
     cmd.stdin(stdio)
@@ -115,23 +111,18 @@ fn spawn_git<V: AsRef<OsStr>>(
         message: format!("failed to spawn git: {source}"),
     })?;
 
-    if let (Some((bytes, check_errors)), Some(mut pipe)) = (pipe_mode, child.stdin.take()) {
-        if check_errors {
-            // Git only answers after reading all input, so writing first cannot deadlock. A broken
-            // pipe means git exited early; its exit status below carries the real failure.
-            if let Err(source) = pipe.write_all(bytes)
-                && source.kind() != ErrorKind::BrokenPipe
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Git {
-                    command,
-                    message: format!("failed to write to git stdin: {source}"),
-                });
-            }
-        } else {
-            // A process that exits early closes the pipe: its exit code is the answer.
-            let _ = pipe.write_all(bytes);
+    if let (Some(bytes), Some(mut pipe)) = (pipe_mode, child.stdin.take()) {
+        // Git only answers after reading all input, so writing first cannot deadlock. A broken
+        // pipe means git exited early; its exit status below carries the real failure.
+        if let Err(source) = pipe.write_all(bytes)
+            && source.kind() != ErrorKind::BrokenPipe
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Git {
+                command,
+                message: format!("failed to write to git stdin: {source}"),
+            });
         }
     }
 
@@ -217,22 +208,11 @@ impl GitRun {
     }
 }
 
-/// Run `git -C <repo_root> <args>` with `env` applied after the environment scrub and an empty
-/// stdin pipe. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor`
-/// or `update-ref` branch on it; only a spawn failure is an `Error::Git`.
+/// Run `git -C <repo_root> <args>` with `env` applied after the environment scrub and a null
+/// stdin. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor` or
+/// `git commit` branch on it; only a spawn failure is an `Error::Git`.
 pub fn git_run(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<GitRun> {
-    git_run_stdin(repo_root, args, env, &[])
-}
-
-/// Like [`git_run`] but feeds `stdin` to the process (`update-ref --stdin`). The input is
-/// small and written before the output is read, so there is no pipe deadlock.
-pub fn git_run_stdin(
-    repo_root: &Path,
-    args: &[&str],
-    env: &[(&str, &str)],
-    stdin: &[u8],
-) -> Result<GitRun> {
-    let output = spawn_git(repo_root, &[], args, env, GitStdin::BestEffortPipe(stdin))?;
+    let output = spawn_git(repo_root, &[], args, env, GitStdin::Output)?;
     Ok(GitRun {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

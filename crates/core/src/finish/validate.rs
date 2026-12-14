@@ -1,11 +1,6 @@
-use std::path::Path;
+use crate::error::Error;
 
-use crate::git::validate_base_ref;
-
-use super::inspect::{
-    ConfigEntry, RefTable, Snapshot, capped, config_last, config_values, index_flagged_paths,
-};
-use super::{Failure, FailureReason, HEADS};
+use super::FailureReason;
 
 /// Validate the Conventional Commit header (first line) of `message`:
 /// `<type>[(<scope>)][!]: <subject>` with a lowercase `<type>`, a non-empty scope without
@@ -77,313 +72,150 @@ pub(super) fn build_commit_message(message: &str, trailer: &str, work_item: &str
     format!("{}\n\n{trailer}: {work_item}\n", message.trim_end())
 }
 
-/// `url` with any `user:password@` / token part of its authority replaced, so that a
-/// credential embedded in a remote URL never reaches a report, a hint or a log.
-pub(super) fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    match authority.rsplit_once('@') {
-        Some((_, host)) => format!("{scheme}://***@{host}{tail}"),
-        None => url.to_string(),
-    }
-}
-
-/// `branch.<name>.remote`, else `origin`.
-pub(super) fn remote_name_for(config: &[ConfigEntry], branch: &str) -> String {
-    config_last(config, &format!("branch.{branch}.remote"))
-        .filter(|name| !name.is_empty())
-        .unwrap_or("origin")
-        .to_string()
-}
-
-/// Does a fetch refspec write into `refs/heads/`?
-pub(super) fn fetch_maps_into_heads(spec: &str) -> bool {
-    let spec = spec.trim_start_matches('+');
-    spec.split_once(':')
-        .is_some_and(|(_, dst)| dst.starts_with("refs/heads/") || dst == "refs/heads")
-}
-
-/// A remote name finish can push to: not `.`, listed by `git remote`, and whose fetch refspecs
-/// never write into `refs/heads/` (a push to it could not leave local branches alone).
-pub(super) fn check_remote_name(
-    name: &str,
-    known: &[String],
-    config: &[ConfigEntry],
+/// Check `git log -1 --format=%H%n%(trailers:key=<trailer>,valueonly,unfold)`: the new `HEAD`
+/// must carry exactly one `<trailer>: <work_item>`. A `commit-msg` hook (or `commit.cleanup`, a
+/// template, ...) can rewrite what `git commit -m` was given, and "delivered" is proved by this
+/// trailer alone.
+pub(super) fn verify_trailer(
+    log: &str,
+    trailer: &str,
+    work_item: &str,
 ) -> std::result::Result<(), String> {
-    if name == "." || name.starts_with('-') {
-        return Err(format!("remote `{name}` is not a pushable remote"));
-    }
-    if !known.iter().any(|k| k == name) {
-        return Err(format!("remote `{name}` is not configured (`git remote`)"));
-    }
-    for spec in config_values(config, &format!("remote.{name}.fetch")) {
-        if fetch_maps_into_heads(spec) {
-            return Err(format!(
-                "remote `{name}` fetches into refs/heads/ (`{spec}`): a mirror of local branches is not supported"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The one push URL of a remote (`git remote get-url --push --all`), never an option.
-pub(super) fn single_push_url(urls: &[String]) -> std::result::Result<String, String> {
-    match urls {
-        [url] if !url.is_empty() && !url.starts_with('-') => Ok(url.clone()),
-        [] => Err("the remote has no push URL".to_string()),
-        [url] => Err(format!("unusable push URL `{}`", redact_url(url))),
-        many => Err(format!(
-            "the remote has {} push URLs; finish pushes to exactly one",
-            many.len()
-        )),
-    }
-}
-
-/// What a push looked like from the remote after it failed or succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PushOutcome {
-    /// The remote branch is at the pushed commit.
-    Pushed,
-    /// The remote branch is exactly where it was before the push.
-    NotUpdated,
-    /// Anything else, or the remote could not be read.
-    Unknown,
-}
-
-/// `post` is `None` when the remote could not be queried after the push.
-pub(super) fn classify_push_outcome(
-    pre: Option<&str>,
-    post: Option<Option<&str>>,
-    new: &str,
-) -> PushOutcome {
-    match post {
-        Some(Some(tip)) if tip == new => PushOutcome::Pushed,
-        Some(tip) if tip == pre => PushOutcome::NotUpdated,
-        _ => PushOutcome::Unknown,
-    }
-}
-
-/// `git ls-remote` output reduced to the value of exactly `refname`.
-pub(super) fn remote_ref_value(listing: &str, refname: &str) -> Option<String> {
-    listing.lines().find_map(|line| {
-        let (oid, name) = line.split_once('\t')?;
-        (name.trim() == refname).then(|| oid.trim().to_string())
-    })
-}
-
-/// Rejected lines (`!\t<from>:<to>\t<summary> (<reason>)`) of `git push --porcelain`.
-pub(super) fn rejected_push_lines(porcelain: &str) -> Vec<String> {
-    porcelain
-        .lines()
-        .filter(|line| line.starts_with("!\t"))
-        .map(|line| line.trim_start_matches("!\t").replace('\t', " "))
-        .collect()
-}
-
-pub(super) fn short_ref(full: &str) -> &str {
-    full.strip_prefix(HEADS).unwrap_or(full)
-}
-
-/// Verify the raw bytes of a commit object: exactly the pinned tree and parent, no extra
-/// header that changes how the message is read (`encoding`, signatures), and the message
-/// byte-for-byte as built.
-pub(super) fn check_raw_commit(
-    raw: &str,
-    tree: &str,
-    parent: &str,
-    message: &str,
-) -> std::result::Result<(), String> {
-    let Some((headers, body)) = raw.split_once("\n\n") else {
-        return Err("the commit object has no message".to_string());
-    };
-    let mut parents = Vec::new();
-    let mut found_tree = None;
-    for line in headers.lines() {
-        match line.split_once(' ') {
-            Some(("tree", oid)) => found_tree = Some(oid),
-            Some(("parent", oid)) => parents.push(oid),
-            Some(("author" | "committer", _)) => {}
-            Some((other, _)) => return Err(format!("unexpected `{other}` header")),
-            None => return Err(format!("malformed header line `{line}`")),
-        }
-    }
-    if found_tree != Some(tree) {
-        return Err(format!("tree is {found_tree:?}, expected {tree}"));
-    }
-    if parents != [parent] {
-        return Err(format!("parents are {parents:?}, expected [{parent}]"));
-    }
-    if body != message {
-        return Err("the stored message differs from the message that was built".to_string());
-    }
-    Ok(())
-}
-
-/// update: its HEAD is not spelled exactly like the base (a letter-case alias or a symbolic
-/// HEAD), its index hides modifications behind assume-unchanged or skip-worktree flags, or it
-/// uses sparse checkout. `None` when it is a plain checkout of the base.
-pub(super) fn holder_problem(
-    holder: &Path,
-    snapshot: &Snapshot,
-    base_ref: &str,
-    sparse: bool,
-) -> Option<String> {
-    if snapshot.head_ref != base_ref {
-        return Some(format!(
-            "HEAD of {} is `{}`, not exactly `{base_ref}` (a letter-case alias or a symbolic HEAD)",
-            holder.display(),
-            snapshot.head_ref
-        ));
-    }
-    let flagged = index_flagged_paths(&snapshot.index);
-    if !flagged.is_empty() {
-        return Some(format!(
-            "the index of {} has entries with the assume-unchanged or skip-worktree flag: {}",
-            holder.display(),
-            capped(&flagged, 3)
-        ));
-    }
-    sparse.then(|| format!("sparse checkout is enabled in {}", holder.display()))
-}
-
-/// After a push that the remote took: the feature branch must still be the direct ref finish
-/// moved, and no other local branch may have changed while the push was running (a push to a
-/// URL writes no local ref).
-pub(super) fn post_push_problem(
-    before: Option<&RefTable>,
-    after: &RefTable,
-    head_ref: &str,
-    commit: &str,
-) -> Option<String> {
-    if after.is_symbolic(head_ref) || after.oid(head_ref) != Some(commit) {
-        return Some(format!(
-            "the push succeeded but {head_ref} no longer matches the finish commit {commit}: it is {}",
-            describe_ref(after, head_ref)
-        ));
-    }
-    let before = before?;
-    let mut others_before = before.clone();
-    let mut others_now = after.clone();
-    others_before.entries.remove(head_ref);
-    others_now.entries.remove(head_ref);
-    let changed = RefTable::diff(&others_before, &others_now);
-    (!changed.is_empty()).then(|| {
-        format!(
-            "the push succeeded but local branches changed during it: {}",
-            capped(&changed, 5)
-        )
-    })
-}
-
-/// The first of `expected` (ref, object id) that is not a direct ref holding that object id.
-/// A symbolic ref that happens to resolve to the right object is still not the ref finish wrote.
-pub(super) fn unexpected_ref(heads: &RefTable, expected: &[(&str, &str)]) -> Option<String> {
-    expected.iter().find_map(|(name, oid)| {
-        (heads.is_symbolic(name) || heads.oid(name) != Some(*oid)).then(|| {
-            format!(
-                "{name} changed after finish moved it: expected {oid}, now {}",
-                describe_ref(heads, name)
-            )
-        })
-    })
-}
-
-/// What `.git/HEAD` says.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum HeadFile {
-    /// `ref: <target>`: the first (and only the first) target.
-    Symbolic(String),
-    /// A bare object id.
-    Detached,
-    /// Missing, unreadable or a layout this parser does not know (reftable placeholder).
-    Unknown,
-}
-
-pub(super) fn parse_head_file(text: Option<&str>) -> HeadFile {
-    let Some(text) = text else {
-        return HeadFile::Unknown;
-    };
-    let text = text.trim_end();
-    if let Some(target) = text.strip_prefix("ref: ") {
-        if target.starts_with("refs/") && !target.ends_with(".invalid") {
-            HeadFile::Symbolic(target.to_string())
-        } else {
-            HeadFile::Unknown
-        }
-    } else if text.len() >= 40 && text.chars().all(|c| c.is_ascii_hexdigit()) {
-        HeadFile::Detached
+    let mut lines = log.lines();
+    let oid = lines.next().unwrap_or_default().trim();
+    let found: Vec<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+    if found == [work_item] {
+        Ok(())
     } else {
-        HeadFile::Unknown
+        Err(format!(
+            "the new commit {oid} has `{trailer}` trailers {found:?}, expected exactly [{work_item:?}]: a hook or commit setting changed the message"
+        ))
     }
 }
 
-/// `refs/heads/<base_branch>`, or why the configured name cannot be a local branch spelling
-/// (a full ref, an option, a revision expression character).
-pub(super) fn base_ref_of(base_branch: &str) -> std::result::Result<String, Failure> {
-    let base_ref = format!("{HEADS}{base_branch}");
-    if base_branch.starts_with("refs/") {
-        return Err(Failure::new(
-            FailureReason::BaseNotLocalBranch,
-            format!("`base_branch` `{base_branch}` is a full ref; use a local branch name"),
-        ));
+/// Check `git diff-tree -r -z --no-renames --name-status <old HEAD> <new commit>`: the delivery
+/// commit must differ from what the gate and the review saw by exactly the removal of the work
+/// item. A `pre-commit` hook that rewrites and stages files would otherwise smuggle in content
+/// nobody reviewed.
+pub(super) fn verify_deletion_only(diff: &str, item_path: &str) -> std::result::Result<(), String> {
+    if diff == format!("D\0{item_path}\0") {
+        return Ok(());
     }
-    validate_base_ref(&base_ref)
-        .map_err(|err| Failure::new(FailureReason::BaseNotLocalBranch, err.message("gate")))?;
-    Ok(base_ref)
+    let changes = diff
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .collect::<Vec<_>>();
+    Err(format!(
+        "the delivery commit must only remove `{item_path}`, but it changes: {}: a commit hook modified the index",
+        changes.join(" ")
+    ))
 }
 
-/// The object id of `base_ref` from an exact, case-sensitive enumeration of the local branches:
-/// tags, revision expressions and a case-insensitive filesystem cannot make another ref pass.
-pub(super) fn pinned_base_oid(
-    refs: &RefTable,
-    base_ref: &str,
-) -> std::result::Result<String, Failure> {
-    refs.oid(base_ref).map(str::to_string).ok_or_else(|| {
-        Failure::new(
-            FailureReason::BaseNotLocalBranch,
-            format!(
-                "`{base_ref}` is not one of the local branches (`git for-each-ref refs/heads/`): `base_branch` must name one exactly"
-            ),
-        )
-    })
-}
-
-/// The refusal for a Git older than 2.39: an unsupported environment, not a Git failure.
-pub(super) fn git_version_failure(text: &str) -> Option<Failure> {
-    parse_git_version(text)
-        .filter(|version| *version < (2, 39))
-        .map(|_| {
-            Failure::new(
-                FailureReason::UnsupportedRepository,
-                format!("finish needs Git 2.39 or newer, found {text}"),
-            )
-        })
-}
-
-/// `(major, minor)` of `git --version` output (`git version 2.54.0 (Apple Git-157)`).
-pub(super) fn parse_git_version(text: &str) -> Option<(u32, u32)> {
-    let version = text.trim().strip_prefix("git version ")?;
-    let mut parts = version.split(|c: char| !c.is_ascii_digit());
-    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
-}
-
-/// What `refname` looks like in `heads`, for messages.
-pub(super) fn describe_ref(heads: &RefTable, refname: &str) -> String {
-    match heads.entries.get(refname) {
-        None => "(missing)".to_string(),
-        Some((_, symref)) if !symref.is_empty() => format!("a symbolic ref to {symref}"),
-        Some((oid, _)) => oid.clone(),
+/// The paths of `git status --porcelain` output, at most three of them.
+pub(super) fn list_paths(porcelain: &str) -> String {
+    let paths: Vec<&str> = porcelain
+        .lines()
+        .map(|line| line.get(3..).unwrap_or(line))
+        .collect();
+    let shown = paths.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    match paths.len().saturating_sub(3) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
 }
 
-/// `Some(why)` when the tree the review fingerprinted is not the tree that will be committed.
-pub(super) fn candidate_mismatch(reviewed_tree: &str, head_tree: &str) -> Option<String> {
-    (reviewed_tree != head_tree).then(|| {
-        format!(
-            "the reviewed tree {reviewed_tree} is not the tree of HEAD ({head_tree}): the working tree changed after the gate"
-        )
-    })
+/// A failed step. The hint defaults to a generic one per reason; a failure that knows exact
+/// recovery commands carries its own.
+pub(super) struct Failure {
+    pub(super) reason: FailureReason,
+    pub(super) message: String,
+    pub(super) hint: Option<String>,
+}
+
+impl Failure {
+    pub(super) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    pub(super) fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub(super) fn git(err: &Error) -> Self {
+        Self::new(FailureReason::GitError, err.to_string())
+    }
+}
+
+/// `Err(Failure)` unless `ok`; the message is only built on failure.
+pub(super) fn ensure(
+    ok: bool,
+    reason: FailureReason,
+    message: impl FnOnce() -> String,
+) -> std::result::Result<(), Failure> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Failure::new(reason, message()))
+    }
+}
+
+/// The generic hint of a reason, for failures that carry no command of their own.
+pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
+    use FailureReason as R;
+    match reason {
+        R::InvalidMessage => {
+            "pass -m \"<type>(<scope>): <subject>\", e.g. -m \"feat(core): add atomic finish\""
+        }
+        R::TrailerInMessage => "remove the trailer line from the message: kalibr adds it itself",
+        R::GateNotConfigured => "add a `[gate]` section with `command = \"...\"` to .delivery.toml",
+        R::WorkItemUnavailable => {
+            "`kalibr board` lists the open items; this one needs a committed file under `work_items_dir`"
+        }
+        R::HeadUnavailable => "check out a branch that has a commit (git switch <branch>)",
+        R::BaseNotLocalBranch => {
+            "set `base_branch` in .delivery.toml to an existing local branch (git branch --list)"
+        }
+        R::OnBaseBranch => "pr mode never finishes on the base branch: git switch -c <feature>",
+        R::OperationInProgress => {
+            "finish or abort the Git operation in progress (git rebase|merge|cherry-pick|revert --abort), then retry"
+        }
+        R::DirtyWorkingTree => {
+            "finish needs a completely clean tree: commit or stash every change, including work item edits"
+        }
+        R::BehindBase => {
+            "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history"
+        }
+        R::RemoteUnavailable => {
+            "add the remote (git remote add <name> <url>) or set `branch.<name>.remote`, then finish again"
+        }
+        R::GateFailed => "fix what the gate reported, then finish again; nothing was committed",
+        R::GateError => {
+            "the gate could not be run: check `[gate].command` in .delivery.toml and retry"
+        }
+        R::GateSideEffects => {
+            "make the gate side-effect free, restore what it changed, then finish again"
+        }
+        R::ReviewNotSatisfied => {
+            "get a cross-family review of this tree, record it (kalibr review record <ID> --impl <m> --reviewer <m> --verdict accept), then finish again"
+        }
+        R::ReviewUnavailable => {
+            "resolve the repository problem named in the message and retry; nothing was changed"
+        }
+        R::CommitFailed => {
+            "fix what git commit reported (hooks, identity, signing) and finish again; the item file was restored"
+        }
+        R::RefMoved => {
+            "the base moved while finish was running: rebase onto it, re-run the gate and the review, then finish again"
+        }
+        R::IntegrateTargetDirty => {
+            "commit or stash the changes in the worktree that holds the base branch, then integrate by hand"
+        }
+        R::PushRejected => "fetch the remote, reconcile the branch with it, then push again",
+        R::GitError => "inspect the repository (git status, git log --oneline -5) and retry",
+    }
 }

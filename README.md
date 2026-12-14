@@ -63,7 +63,7 @@ kalibr owns exactly that layer, and nothing else:
 
 ## Install
 
-Requires Rust **1.88+** and Git **2.39+** on `PATH` (`kalibr finish` refuses older versions).
+Requires Rust **1.88+** and Git on `PATH`.
 
 ```sh
 # From GitHub
@@ -268,7 +268,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
    - `blocked` after `block`: stop and escalate to a human;
    - `stale`: the diff changed after the review; review again;
    - `same_family_violation` or `unknown_family`: get the review from a recognised, different model family.
-7. Commit your work on the branch, then close with `kalibr finish <ID> -m "<type>(<scope>): <subject>" --json` (`--dry-run` first to see the plan). It re-runs the gate and the review check, removes the item, adds the trailer and fast-forwards the base (`merge`) or pushes the branch (`pr`). If `data.success` is `false`, read `data.reason`, `data.message` and `data.recovery_hint`: fix and re-run, or stop and escalate on `rollback_failed`, `push_outcome_unknown` or `unsupported_repository`. Never close by hand.
+7. Commit your work on the branch, then close with `kalibr finish <ID> -m "<type>(<scope>): <subject>" --json` (`--dry-run` first to see the plan). It re-runs the gate and the review check, removes the item, adds the trailer and fast-forwards the base (`merge`) or pushes the branch (`pr`), using plain `git rm`, `commit`, `merge --ff-only`, `update-ref` and `push`. If `data.success` is `false`, read `data.reason`, `data.message` and `data.recovery_hint`: fix and re-run. If `integrate` failed, nothing is rolled back: the delivery commit stays on your branch and the hint gives the exact commands to finish it by hand or undo it. Never close by hand otherwise.
 
 **Parse rules.**
 

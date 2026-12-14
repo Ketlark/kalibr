@@ -62,10 +62,6 @@ pub struct ReviewReport {
     pub matched_paths: Vec<String>,
     pub status: ReviewStatus,
     pub receipt: Option<ReviewReceipt>,
-    /// Tree of the effective working tree that was fingerprinted. Not part of the JSON
-    /// contract: `finish` uses it to prove that the reviewed tree is the commit candidate.
-    #[serde(skip)]
-    pub snapshot_tree: String,
 }
 
 /// Evaluate the review policy of `work_item_id` against the diff relative to `base`
@@ -153,7 +149,6 @@ struct Context {
 /// Everything derived from the repository state.
 struct Snapshot {
     merge_base: String,
-    tree: String,
     fingerprint: String,
     changed_paths: Vec<String>,
     matched_paths: Vec<String>,
@@ -256,7 +251,6 @@ impl Context {
             .collect();
         Ok(Snapshot {
             merge_base,
-            tree: snapshot.tree_id().to_string(),
             fingerprint,
             changed_paths,
             matched_paths,
@@ -299,7 +293,6 @@ impl Context {
             matched_paths: snapshot.matched_paths,
             status,
             receipt,
-            snapshot_tree: snapshot.tree,
         }
     }
 }
