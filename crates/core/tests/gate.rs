@@ -9,7 +9,10 @@ use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use common::TempDir;
+use common::{
+    TempDir, gate_cmd_exit, gate_cmd_large_concurrent, gate_cmd_seq, gate_cmd_stderr,
+    gate_cmd_stdout, normalize_newlines, toml_quote,
+};
 use kalibr_core::config::{CONFIG_FILE_NAME, ProjectConfig};
 use kalibr_core::error::Error;
 #[cfg(unix)]
@@ -20,6 +23,15 @@ fn gate_dir(prefix: &str, delivery_toml: &str) -> TempDir {
     let dir = TempDir::new(prefix);
     dir.write_config(delivery_toml);
     dir
+}
+
+fn gate_dir_with_command(prefix: &str, base_branch: Option<&str>, command: &str) -> TempDir {
+    let mut toml = String::new();
+    if let Some(base) = base_branch {
+        toml.push_str(&format!("base_branch = {}\n\n", toml_quote(base)));
+    }
+    toml.push_str(&format!("[gate]\ncommand = {}\n", toml_quote(command)));
+    gate_dir(prefix, &toml)
 }
 
 #[cfg(unix)]
@@ -40,18 +52,10 @@ impl Drop for BgPidGuard {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn passing_command_succeeds_and_captures_output() {
-    let dir = gate_dir(
-        "gate-pass",
-        r#"
-base_branch = "main"
-
-[gate]
-command = "printf 'ok-out\n'; printf 'ok-err\n' >&2"
-"#,
-    );
+    let cmd = gate_cmd_seq(&[&gate_cmd_stdout("ok-out"), &gate_cmd_stderr("ok-err")]);
+    let dir = gate_dir_with_command("gate-pass", Some("main"), &cmd);
 
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");
@@ -68,22 +72,16 @@ command = "printf 'ok-out\n'; printf 'ok-err\n' >&2"
     assert!(report.passed);
     assert_eq!(report.exit_code, Some(0));
     assert_eq!(report.base, "main");
-    assert_eq!(report.stdout_tail, "ok-out\n");
-    assert_eq!(report.stderr_tail, "ok-err\n");
+    assert_eq!(normalize_newlines(&report.stdout_tail), "ok-out\n");
+    assert_eq!(normalize_newlines(&report.stderr_tail), "ok-err\n");
     assert!(!report.stdout_truncated);
     assert!(!report.stderr_truncated);
 }
 
-#[cfg(unix)]
 #[test]
 fn failing_command_returns_ok_report_with_exit_code() {
-    let dir = gate_dir(
-        "gate-fail",
-        r#"
-[gate]
-command = "echo failing >&2; exit 3"
-"#,
-    );
+    let cmd = gate_cmd_seq(&[&gate_cmd_stderr("failing"), &gate_cmd_exit(3)]);
+    let dir = gate_dir_with_command("gate-fail", None, &cmd);
 
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");
@@ -205,16 +203,11 @@ command = "echo ran > sentinel && echo {{base}}"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn buffer_overflow_truncation_tracks_stdout_and_stderr_independently() {
-    let dir = gate_dir(
-        "gate-asym-truncate",
-        r#"
-[gate]
-command = "printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-OUT-END\n'; printf 'err-ok\n' >&2"
-"#,
-    );
+    let out_long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-OUT-END";
+    let cmd_out = gate_cmd_seq(&[&gate_cmd_stdout(out_long), &gate_cmd_stderr("err-ok")]);
+    let dir = gate_dir_with_command("gate-asym-truncate", None, &cmd_out);
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");
     };
@@ -231,16 +224,13 @@ command = "printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
     assert!(report.stdout_truncated);
     assert!(!report.stderr_truncated);
     assert!(report.stdout_tail.len() <= tail_bytes);
-    assert!(report.stdout_tail.ends_with("-OUT-END\n"));
-    assert_eq!(report.stderr_tail, "err-ok\n");
+    assert!(normalize_newlines(&report.stdout_tail).ends_with("-OUT-END\n"));
+    assert_eq!(normalize_newlines(&report.stderr_tail), "err-ok\n");
 
     // Mirror: stderr overflows while stdout stays within budget.
-    dir.write_config(
-        r#"
-[gate]
-command = "printf 'out-ok\n'; printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-ERR-END\n' >&2"
-"#,
-    );
+    let err_long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-ERR-END";
+    let cmd_err = gate_cmd_seq(&[&gate_cmd_stdout("out-ok"), &gate_cmd_stderr(err_long)]);
+    dir.write_config(&format!("[gate]\ncommand = {}\n", toml_quote(&cmd_err)));
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");
     };
@@ -255,21 +245,15 @@ command = "printf 'out-ok\n'; printf '0123456789abcdef0123456789abcdef0123456789
     assert!(report.passed);
     assert!(!report.stdout_truncated);
     assert!(report.stderr_truncated);
-    assert_eq!(report.stdout_tail, "out-ok\n");
+    assert_eq!(normalize_newlines(&report.stdout_tail), "out-ok\n");
     assert!(report.stderr_tail.len() <= tail_bytes);
-    assert!(report.stderr_tail.ends_with("-ERR-END\n"));
+    assert!(normalize_newlines(&report.stderr_tail).ends_with("-ERR-END\n"));
 }
 
-#[cfg(unix)]
 #[test]
 fn captures_large_concurrent_stdout_and_stderr_and_records_duration() {
-    let dir = gate_dir(
-        "gate-concurrent-pipes",
-        r#"
-[gate]
-command = "i=0; while [ $i -lt 2000 ]; do printf 'OUT-%04d-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' $i; printf 'ERR-%04d-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n' $i >&2; i=$((i+1)); done"
-"#,
-    );
+    let cmd = gate_cmd_large_concurrent(2000);
+    let dir = gate_dir_with_command("gate-concurrent-pipes", None, &cmd);
 
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");
@@ -295,31 +279,22 @@ command = "i=0; while [ $i -lt 2000 ]; do printf 'OUT-%04d-xxxxxxxxxxxxxxxxxxxxx
     assert!(report.stdout_tail.len() <= tail_bytes);
     assert!(report.stderr_tail.len() <= tail_bytes);
     assert!(
-        report
-            .stdout_tail
+        normalize_newlines(&report.stdout_tail)
             .ends_with("OUT-1999-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"),
         "stdout_tail was {:?}",
         report.stdout_tail
     );
     assert!(
-        report
-            .stderr_tail
+        normalize_newlines(&report.stderr_tail)
             .ends_with("ERR-1999-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n"),
         "stderr_tail was {:?}",
         report.stderr_tail
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn inherit_mode_leaves_tails_empty() {
-    let dir = gate_dir(
-        "gate-inherit",
-        r#"
-[gate]
-command = "true"
-"#,
-    );
+    let dir = gate_dir_with_command("gate-inherit", None, &gate_cmd_exit(0));
 
     let Ok(config) = ProjectConfig::load(dir.path()) else {
         panic!("config load failed");

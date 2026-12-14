@@ -450,3 +450,107 @@ fn frontmatter_has_key(extra: &str, key: &str) -> bool {
             .is_some_and(|rest| rest.trim_start().starts_with('='))
     })
 }
+
+/// Escape `value` as a TOML basic string literal.
+pub fn toml_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Normalize CRLF (`\r\n`) to LF (`\n`) on Windows; on Unix return bytes unchanged so
+/// unexpected `\r\n` emissions still fail exact assertions.
+#[cfg(not(windows))]
+pub fn normalize_newlines(s: &str) -> String {
+    s.to_string()
+}
+
+/// Normalize CRLF (`\r\n`) to LF (`\n`) on Windows; on Unix return bytes unchanged so
+/// unexpected `\r\n` emissions still fail exact assertions.
+#[cfg(windows)]
+pub fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+#[cfg(not(windows))]
+fn escape_sh_single(text: &str) -> String {
+    text.replace('\'', "'\\''")
+}
+
+/// Shell command that writes a single line `text` to stdout.
+/// Callers must pass single-line text without `cmd` metacharacters (`&|<>()%^"`).
+#[cfg(not(windows))]
+pub fn gate_cmd_stdout(text: &str) -> String {
+    format!("printf '%s\\n' '{}'", escape_sh_single(text))
+}
+
+/// Shell command that writes a single line `text` to stdout.
+/// Callers must pass single-line text without `cmd` metacharacters (`&|<>()%^"`).
+#[cfg(windows)]
+pub fn gate_cmd_stdout(text: &str) -> String {
+    format!("echo {text}")
+}
+
+/// Shell command that writes a single line `text` to stderr.
+/// Callers must pass single-line text without `cmd` metacharacters (`&|<>()%^"`).
+#[cfg(not(windows))]
+pub fn gate_cmd_stderr(text: &str) -> String {
+    format!("printf '%s\\n' '{}' >&2", escape_sh_single(text))
+}
+
+/// Shell command that writes a single line `text` to stderr.
+/// Callers must pass single-line text without `cmd` metacharacters (`&|<>()%^"`).
+#[cfg(windows)]
+pub fn gate_cmd_stderr(text: &str) -> String {
+    format!(">&2 echo {text}")
+}
+
+/// Shell command that exits with `code`.
+#[cfg(not(windows))]
+pub fn gate_cmd_exit(code: i32) -> String {
+    format!("exit {code}")
+}
+
+/// Shell command that exits with `code`.
+#[cfg(windows)]
+pub fn gate_cmd_exit(code: i32) -> String {
+    format!("exit /b {code}")
+}
+
+/// Join sequential shell commands without trailing whitespace before `&` on Windows.
+#[cfg(not(windows))]
+pub fn gate_cmd_seq(commands: &[&str]) -> String {
+    commands.join("; ")
+}
+
+/// Join sequential shell commands without trailing whitespace before `&` on Windows.
+#[cfg(windows)]
+pub fn gate_cmd_seq(commands: &[&str]) -> String {
+    commands.join("& ")
+}
+
+/// Shell command that prints `var`'s value if defined and non-empty, or `fallback` otherwise.
+#[cfg(not(windows))]
+pub fn gate_cmd_env_or(var: &str, fallback: &str) -> String {
+    format!(
+        "if [ -n \"${{{var}:-}}\" ]; then printf '%s\\n' \"${var}\"; else printf '%s\\n' '{}'; fi",
+        escape_sh_single(fallback)
+    )
+}
+
+/// Shell command that prints `var`'s value if defined and non-empty, or `fallback` otherwise.
+#[cfg(windows)]
+pub fn gate_cmd_env_or(var: &str, fallback: &str) -> String {
+    format!("if defined {var} (echo %{var}%) else (echo {fallback})")
+}

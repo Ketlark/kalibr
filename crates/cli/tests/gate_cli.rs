@@ -1,8 +1,9 @@
 mod common;
 
-#[cfg(unix)]
-use common::kalibr_command;
-use common::{TempDir, kalibr, parse_json};
+use common::{
+    TempDir, gate_cmd_env_or, gate_cmd_exit, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout,
+    kalibr, kalibr_command, normalize_newlines, parse_json, toml_quote,
+};
 
 fn gate_dir(prefix: &str, delivery_toml: &str) -> TempDir {
     let dir = TempDir::new(prefix);
@@ -10,18 +11,22 @@ fn gate_dir(prefix: &str, delivery_toml: &str) -> TempDir {
     dir
 }
 
-#[cfg(unix)]
+fn gate_dir_with_command(prefix: &str, base_branch: Option<&str>, command: &str) -> TempDir {
+    let mut toml = String::new();
+    if let Some(base) = base_branch {
+        toml.push_str(&format!("base_branch = {}\n\n", toml_quote(base)));
+    }
+    toml.push_str(&format!("[gate]\ncommand = {}\n", toml_quote(command)));
+    gate_dir(prefix, &toml)
+}
+
 #[test]
 fn json_gate_pass_emits_single_envelope() {
-    let dir = gate_dir(
-        "cli-gate-json-pass",
-        r#"
-base_branch = "main"
-
-[gate]
-command = "echo hello-from-gate-{{base}}; echo err-from-gate >&2"
-"#,
-    );
+    let cmd = gate_cmd_seq(&[
+        &gate_cmd_stdout("hello-from-gate-{{base}}"),
+        &gate_cmd_stderr("err-from-gate"),
+    ]);
+    let dir = gate_dir_with_command("cli-gate-json-pass", Some("main"), &cmd);
 
     let output = kalibr(&dir, &["--json", "gate"]);
     assert_eq!(output.status.code(), Some(0));
@@ -32,24 +37,31 @@ command = "echo hello-from-gate-{{base}}; echo err-from-gate >&2"
     assert_eq!(parsed["data"]["passed"], true);
     assert_eq!(parsed["data"]["exit_code"], 0);
     assert_eq!(parsed["data"]["base"], "main");
+    assert_eq!(parsed["data"]["command"], cmd.replace("{{base}}", "main"));
     assert_eq!(
-        parsed["data"]["command"],
-        "echo hello-from-gate-main; echo err-from-gate >&2"
+        parsed["data"]["stdout_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("hello-from-gate-main\n")
     );
-    assert_eq!(parsed["data"]["stdout_tail"], "hello-from-gate-main\n");
-    assert_eq!(parsed["data"]["stderr_tail"], "err-from-gate\n");
+    assert_eq!(
+        parsed["data"]["stderr_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("err-from-gate\n")
+    );
 }
 
-#[cfg(unix)]
 #[test]
 fn json_gate_failure_propagates_exit_code_with_ok_true_envelope() {
-    let dir = gate_dir(
-        "cli-gate-json-fail",
-        r#"
-[gate]
-command = "echo noisy-stdout; echo boom >&2; exit 3"
-"#,
-    );
+    let cmd = gate_cmd_seq(&[
+        &gate_cmd_stdout("noisy-stdout"),
+        &gate_cmd_stderr("boom"),
+        &gate_cmd_exit(3),
+    ]);
+    let dir = gate_dir_with_command("cli-gate-json-fail", None, &cmd);
 
     let output = kalibr(&dir, &["--json", "gate", "--base", "origin/main"]);
     assert_eq!(output.status.code(), Some(3));
@@ -60,8 +72,20 @@ command = "echo noisy-stdout; echo boom >&2; exit 3"
     assert_eq!(parsed["data"]["passed"], false);
     assert_eq!(parsed["data"]["exit_code"], 3);
     assert_eq!(parsed["data"]["base"], "origin/main");
-    assert_eq!(parsed["data"]["stdout_tail"], "noisy-stdout\n");
-    assert_eq!(parsed["data"]["stderr_tail"], "boom\n");
+    assert_eq!(
+        parsed["data"]["stdout_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("noisy-stdout\n")
+    );
+    assert_eq!(
+        parsed["data"]["stderr_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("boom\n")
+    );
 }
 
 #[test]
@@ -123,41 +147,28 @@ command = "echo {{base}}"
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn human_mode_streams_output_and_writes_summary_to_stderr() {
-    let dir = gate_dir(
-        "cli-gate-human-fail",
-        r#"
-[gate]
-command = "echo live-stdout; exit 4"
-"#,
-    );
+    let cmd = gate_cmd_seq(&[&gate_cmd_stdout("live-stdout"), &gate_cmd_exit(4)]);
+    let dir = gate_dir_with_command("cli-gate-human-fail", None, &cmd);
 
     let output = kalibr(&dir, &["gate"]);
     assert_eq!(output.status.code(), Some(4));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stdout, "live-stdout\n");
+    assert_eq!(normalize_newlines(&stdout), "live-stdout\n");
     assert!(stderr.contains("gate FAILED (exit 4) in "));
 }
 
-#[cfg(unix)]
 #[test]
 fn human_mode_pass_streams_output_and_writes_summary_to_stderr() {
-    let dir = gate_dir(
-        "cli-gate-human-pass",
-        r#"
-[gate]
-command = "echo live-pass"
-"#,
-    );
+    let dir = gate_dir_with_command("cli-gate-human-pass", None, &gate_cmd_stdout("live-pass"));
 
     let output = kalibr(&dir, &["gate"]);
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stdout, "live-pass\n");
+    assert_eq!(normalize_newlines(&stdout), "live-pass\n");
     assert!(stderr.contains("gate passed in "), "{stderr}");
 }
 
@@ -200,16 +211,13 @@ command = "kill -KILL $$"
     assert!(stderr.contains("gate FAILED (signal) in "), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn gate_accepts_tilde_base_and_scrubs_inherited_git_env() {
-    let dir = gate_dir(
-        "cli-gate-tilde-env",
-        r#"
-[gate]
-command = "printf 'base={{base}} git_dir=%s' \"${GIT_DIR:-unset}\""
-"#,
-    );
+    let cmd = gate_cmd_seq(&[
+        &gate_cmd_stdout("base={{base}}"),
+        &gate_cmd_env_or("GIT_DIR", "unset"),
+    ]);
+    let dir = gate_dir_with_command("cli-gate-tilde-env", None, &cmd);
 
     let Ok(output) = kalibr_command(&dir)
         .env("GIT_DIR", "/nonexistent/injected.git")
@@ -223,7 +231,13 @@ command = "printf 'base={{base}} git_dir=%s' \"${GIT_DIR:-unset}\""
     let parsed = parse_json(&output);
     assert_eq!(parsed["data"]["passed"], true);
     assert_eq!(parsed["data"]["base"], "HEAD~1");
-    assert_eq!(parsed["data"]["stdout_tail"], "base=HEAD~1 git_dir=unset");
+    assert_eq!(
+        parsed["data"]["stdout_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("base=HEAD~1\nunset\n")
+    );
 }
 
 #[cfg(windows)]
