@@ -85,6 +85,7 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
                 verdict: args.verdict,
                 rounds: args.rounds.unwrap_or(1),
                 summary: args.summary.unwrap_or_default(),
+                issues: args.issues.unwrap_or_default(),
             };
             let report = record_review(repo, &config, &args.id, input, args.base.as_deref())?;
             ToolOutput::report(&report, false)

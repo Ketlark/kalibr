@@ -101,7 +101,7 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
     assert!(text.contains("crates/core/a.rs"), "{text}");
     assert!(text.contains("verdict accept"), "{text}");
 
-    // A blocking verdict is data, not a failure: still exit 0.
+    // A blocking verdict is data, not a failure: still exit 0, and records issues + prior history.
     let out = kalibr(
         &repo,
         &[
@@ -114,16 +114,23 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
             "gpt-5",
             "--verdict",
             "fix_before_merge",
+            "--issue",
+            "tests",
+            "--issue",
+            "bug",
         ],
     );
     assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains(": blocked "));
+    let blocked = String::from_utf8_lossy(&out.stdout);
+    assert!(blocked.contains(": blocked "), "{blocked}");
+    assert!(blocked.contains("issues: bug, tests"), "{blocked}");
+    assert!(blocked.contains("history: 1 prior round(s)"), "{blocked}");
 }
 
 #[test]
 fn errors_exit_nonzero_with_an_error_envelope() {
     let repo = changed_repo();
-    let cases: [&[&str]; 3] = [
+    let cases: [&[&str]; 4] = [
         &["--json", "review", "status", "NOPE"],
         &["--json", "review", "status", "A", "--base=-x"],
         &[
@@ -138,6 +145,20 @@ fn errors_exit_nonzero_with_an_error_envelope() {
             "--verdict",
             "accept",
         ],
+        &[
+            "--json",
+            "review",
+            "record",
+            "A",
+            "--impl",
+            "claude-opus",
+            "--reviewer",
+            "gpt-5",
+            "--verdict",
+            "accept",
+            "--issue",
+            "bug",
+        ],
     ];
     let verdict_args: &[&str] = &[
         "review",
@@ -150,12 +171,26 @@ fn errors_exit_nonzero_with_an_error_envelope() {
         "--verdict",
         "maybe",
     ];
-    let (outputs, verdict_out) = std::thread::scope(|s| {
+    let bad_issue_args: &[&str] = &[
+        "review",
+        "record",
+        "A",
+        "--impl",
+        "a",
+        "--reviewer",
+        "b",
+        "--verdict",
+        "block",
+        "--issue",
+        "style",
+    ];
+    let (outputs, verdict_out, issue_out) = std::thread::scope(|s| {
         let handles: Vec<_> = cases
             .iter()
             .map(|args| s.spawn(|| kalibr(&repo, args)))
             .collect();
         let v = s.spawn(|| kalibr(&repo, verdict_args));
+        let i = s.spawn(|| kalibr(&repo, bad_issue_args));
         let outs: Vec<_> = handles
             .into_iter()
             .map(|h| match h.join() {
@@ -166,7 +201,10 @@ fn errors_exit_nonzero_with_an_error_envelope() {
         let Ok(v) = v.join() else {
             panic!("verdict worker panicked");
         };
-        (outs, v)
+        let Ok(i) = i.join() else {
+            panic!("issue worker panicked");
+        };
+        (outs, v, i)
     });
     for (args, out) in cases.iter().zip(outputs) {
         assert_eq!(out.status.code(), Some(1), "{args:?}");
@@ -174,8 +212,9 @@ fn errors_exit_nonzero_with_an_error_envelope() {
         assert_eq!(value["ok"], false);
         assert!(value["error"].is_string());
     }
-    // A verdict outside the allowed set is a usage error (clap exit code 2).
+    // A verdict or issue outside the allowed set is a usage error (clap exit code 2).
     assert_eq!(verdict_out.status.code(), Some(2));
+    assert_eq!(issue_out.status.code(), Some(2));
 }
 
 #[cfg(unix)]

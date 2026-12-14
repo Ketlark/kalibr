@@ -135,6 +135,7 @@ struct ModelAcc {
     reviewed: u32,
     first_round_accepts: u32,
     rounds: Vec<u32>,
+    review_issues: BTreeMap<String, u32>,
     prod_added: u64,
     prod_deleted: u64,
     test_added: u64,
@@ -181,6 +182,10 @@ pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
                 model_acc.first_round_accepts = model_acc.first_round_accepts.saturating_add(1);
             }
             model_acc.rounds.push(rounds);
+        }
+        for issue in &rec.review_issues {
+            let count = model_acc.review_issues.entry(issue.clone()).or_insert(0);
+            *count = count.saturating_add(1);
         }
         model_acc.prod_added = model_acc
             .prod_added
@@ -232,6 +237,7 @@ pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
             test_lines_added: acc.test_added,
             test_lines_deleted: acc.test_deleted,
             test_to_prod_ratio: test_to_prod_ratio(acc.test_added, acc.prod_added),
+            review_issues: acc.review_issues,
         })
         .collect();
     by_model.sort_by(|a, b| {

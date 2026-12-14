@@ -10,7 +10,7 @@ use common::TempRepo;
 use kalibr_core::config::{ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
 use kalibr_core::review::{
-    ModelFamily, ReviewError, ReviewInput, ReviewReport, ReviewStatus, ReviewVerdict,
+    ModelFamily, ReviewError, ReviewInput, ReviewIssue, ReviewReport, ReviewStatus, ReviewVerdict,
     WorkTreeSnapshot, check_review_policy, record_review,
 };
 use kalibr_core::work_item::WorkItemError;
@@ -152,6 +152,7 @@ fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInpu
         verdict,
         rounds: 1,
         summary: "looks fine".to_string(),
+        issues: Vec::new(),
     }
 }
 
@@ -256,6 +257,26 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(same.status, ReviewStatus::SameFamilyViolation);
     assert_eq!(fx.status(&lax).status, ReviewStatus::Approved);
 
+    // Record a `fix_before_merge` round with an issue category, then accept: the previous rounds
+    // move into `history` in the same file while status stays based on the latest receipt only.
+    let fix_input = ReviewInput {
+        impl_model: "claude-opus".to_string(),
+        reviewer_model: "codex/gpt-6.2-sol".to_string(),
+        verdict: ReviewVerdict::FixBeforeMerge,
+        rounds: 1,
+        summary: "add missing tests".to_string(),
+        issues: vec![ReviewIssue::Tests],
+    };
+    let fix_round = match record_review(fx.root(), &strict, ID, fix_input, None) {
+        Ok(report) => report,
+        Err(err) => panic!("fix_before_merge record failed: {err}"),
+    };
+    assert_eq!(fix_round.status, ReviewStatus::Blocked);
+    assert_eq!(
+        fix_round.receipt.as_ref().map(|r| &r.issues),
+        Some(&vec![ReviewIssue::Tests])
+    );
+
     let recorded = fx.record(
         &strict,
         "claude-opus",
@@ -271,6 +292,15 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
     assert_eq!(receipt.base, "refs/heads/main");
     assert_eq!(receipt.fingerprint, recorded.fingerprint);
+    assert!(receipt.issues.is_empty());
+    assert_eq!(receipt.history.len(), 2);
+    assert_eq!(receipt.history[0].impl_model, "claude-sonnet");
+    assert_eq!(receipt.history[0].verdict, ReviewVerdict::Accept);
+    assert!(receipt.history[0].issues.is_empty());
+    assert_eq!(receipt.history[1].verdict, ReviewVerdict::FixBeforeMerge);
+    assert_eq!(receipt.history[1].issues, vec![ReviewIssue::Tests]);
+    assert_eq!(receipt.history[1].summary, "add missing tests");
+    assert_eq!(receipt.history_issues(), vec![ReviewIssue::Tests]);
     let (same_status, same_canonical) = std::thread::scope(|s| {
         let a = s.spawn(|| fx.status(&strict));
         let b = s.spawn(|| fx.status_at(fx.root(), &strict, Some("refs/heads/main")));
@@ -314,6 +344,33 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(value["verdict"], "accept");
     assert_eq!(value["impl_family"], "anthropic");
     assert_eq!(value["reviewer_family"], "openai");
+    assert_eq!(value["issues"], serde_json::json!([]));
+    assert_eq!(value["history"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["history"][1]["issues"], serde_json::json!(["tests"]));
+
+    // A legacy receipt file without `history` or `issues` still loads cleanly.
+    let legacy = serde_json::json!({
+        "schema_version": 1,
+        "work_item": ID,
+        "impl_model": "claude-opus",
+        "reviewer_model": "codex/gpt-6.2-sol",
+        "impl_family": "anthropic",
+        "reviewer_family": "openai",
+        "verdict": "accept",
+        "rounds": 1,
+        "summary": "legacy",
+        "base": "refs/heads/main",
+        "fingerprint": recorded.fingerprint,
+        "recorded_at_unix": 1
+    });
+    assert!(fs::write(fx.receipt_file(), legacy.to_string()).is_ok());
+    let legacy_report = fx.status(&strict);
+    assert_eq!(legacy_report.status, ReviewStatus::Approved);
+    let Some(legacy_receipt) = legacy_report.receipt else {
+        panic!("legacy receipt must load");
+    };
+    assert!(legacy_receipt.issues.is_empty());
+    assert!(legacy_receipt.history.is_empty());
 
     // Both spellings of the same local branch are the same review (the receipt above was
     // recorded against `main`); another branch is a different review.
@@ -898,10 +955,13 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
     ));
     let mut zero = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
     zero.rounds = 0;
+    let mut accept_with_issue = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
+    accept_with_issue.issues = vec![ReviewIssue::Bug];
     for bad in [
         input("", "gpt-5", ReviewVerdict::Accept),
         input("claude-opus", "openai/claude-opus", ReviewVerdict::Accept),
         zero,
+        accept_with_issue,
     ] {
         assert!(matches!(
             record_review(fx.root(), &config, ID, bad, None),

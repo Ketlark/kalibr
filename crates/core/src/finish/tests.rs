@@ -1,3 +1,5 @@
+use crate::review::ReviewIssue;
+
 use super::validate::*;
 use super::*;
 
@@ -189,6 +191,14 @@ fn reserved_trailer_injection_catches_delivery_and_review_trailers() {
             Some((3, "Reviewer-Model")),
         ),
         ("feat: x\n\n\treview-rounds: 2", Some((3, "Review-Rounds"))),
+        (
+            "feat: x\n\nReview-Issues: tests",
+            Some((3, "Review-Issues")),
+        ),
+        (
+            "feat: x\n\n  review-issues : bug,tests",
+            Some((3, "Review-Issues")),
+        ),
         ("feat: x\n\nThe Impl-Model: trailer is added later", None),
     ] {
         assert_eq!(
@@ -213,10 +223,19 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
         impl_model: "claude-opus".to_string(),
         reviewer_model: "gpt-5".to_string(),
         review_rounds: 2,
+        review_issues: Vec::new(),
     };
     assert_eq!(
         build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&review)),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\n"
+    );
+    let with_issues = ReviewTrailers {
+        review_issues: vec![ReviewIssue::Bug, ReviewIssue::Tests],
+        ..review
+    };
+    assert_eq!(
+        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&with_issues)),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\n"
     );
 }
 

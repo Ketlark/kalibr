@@ -26,12 +26,15 @@ use crate::git::{
 };
 use crate::work_item::Board;
 
-pub use policy::{ModelFamily, ReviewStatus, ReviewVerdict, model_family};
-pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt};
+pub use policy::{ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, model_family};
+pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt, ReviewRound};
 pub use snapshot::WorkTreeSnapshot;
 
 use policy::{canonical_base_in, glob, status_of};
-use receipt::{check_receipt_fields, read_receipt, validate_work_item_file_name, write_receipt};
+use receipt::{
+    check_receipt_fields, normalize_issues, read_receipt, validate_work_item_file_name,
+    write_receipt,
+};
 use snapshot::{FINGERPRINT_PREFIX, raw_diff_paths};
 
 #[derive(Debug, Error)]
@@ -129,10 +132,19 @@ pub fn record_review(
     input: ReviewInput,
     base: Option<&str>,
 ) -> Result<ReviewReport> {
-    check_receipt_fields(&input.impl_model, &input.reviewer_model, input.rounds)
-        .map_err(|message| ReviewError::InvalidInput { message })?;
+    check_receipt_fields(
+        &input.impl_model,
+        &input.reviewer_model,
+        input.rounds,
+        input.verdict,
+        &input.issues,
+    )
+    .map_err(|message| ReviewError::InvalidInput { message })?;
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
+    let receipt_path = ctx.receipt_path();
+    let previous = read_receipt(&receipt_path, work_item_id)?;
     let snapshot = ctx.snapshot(config, None)?;
+    let history = previous.map_or_else(Vec::new, ReviewReceipt::into_history);
     let receipt = ReviewReceipt {
         work_item: work_item_id.to_string(),
         impl_family: model_family(&input.impl_model),
@@ -148,8 +160,10 @@ pub fn record_review(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or_default(),
+        issues: normalize_issues(input.issues),
+        history,
     };
-    write_receipt(&ctx.receipt_path(), &receipt)?;
+    write_receipt(&receipt_path, &receipt)?;
     Ok(ctx.report(snapshot, &config.review, Some(receipt)))
 }
 

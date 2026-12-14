@@ -245,6 +245,20 @@ fn full_delivery_loop_over_stdio() {
     let status = session.call("review_status", json!({ "id": ID }));
     assert_eq!(payload(&status)["status"], "required");
     assert_eq!(payload(&status)["matched_paths"], json!(["src/wip.rs"]));
+    let round1 = session.call(
+        "review_record",
+        json!({
+            "id": ID,
+            "impl_model": "claude-opus",
+            "reviewer_model": "codex/gpt-6.2-sol",
+            "verdict": "fix_before_merge",
+            "issues": ["tests"],
+            "summary": "needs tests",
+        }),
+    );
+    assert_eq!(round1["isError"], false);
+    assert_eq!(payload(&round1)["status"], "blocked");
+    assert_eq!(payload(&round1)["receipt"]["issues"], json!(["tests"]));
     let recorded = session.call(
         "review_record",
         json!({
@@ -252,11 +266,16 @@ fn full_delivery_loop_over_stdio() {
             "impl_model": "claude-opus",
             "reviewer_model": "codex/gpt-6.2-sol",
             "verdict": "accept",
+            "rounds": 2,
             "summary": "looks right",
         }),
     );
     assert_eq!(recorded["isError"], false);
-    assert_eq!(payload(&recorded)["receipt"]["rounds"], 1);
+    assert_eq!(payload(&recorded)["receipt"]["rounds"], 2);
+    assert_eq!(
+        payload(&recorded)["receipt"]["history"][0]["issues"],
+        json!(["tests"])
+    );
     let status = session.call("review_status", json!({ "id": ID }));
     assert_eq!(payload(&status)["status"], "approved");
 
@@ -307,7 +326,11 @@ fn full_delivery_loop_over_stdio() {
     assert_eq!(payload(&stats)["deliveries"], 1);
     assert_eq!(payload(&stats)["window"]["days"], 14);
     assert_eq!(payload(&stats)["by_model"][0]["model"], "claude-opus");
-    assert_eq!(payload(&stats)["by_model"][0]["first_round_accepts"], 1);
+    assert_eq!(payload(&stats)["by_model"][0]["first_round_accepts"], 0);
+    assert_eq!(
+        payload(&stats)["by_model"][0]["review_issues"],
+        json!({ "tests": 1 })
+    );
     assert_eq!(
         payload(&stats)["by_reviewer"][0]["model"],
         "codex/gpt-6.2-sol"
@@ -360,6 +383,11 @@ fn bad_input_is_answered_and_never_ends_the_session() {
             "review_record",
             json!({ "id": ID, "impl_model": "a", "reviewer_model": "b", "verdict": "maybe" }),
             "unknown variant `maybe`",
+        ),
+        (
+            "review_record",
+            json!({ "id": ID, "impl_model": "claude-opus", "reviewer_model": "gpt-5", "verdict": "accept", "issues": ["bug"] }),
+            "accept",
         ),
         (
             "finish_item",

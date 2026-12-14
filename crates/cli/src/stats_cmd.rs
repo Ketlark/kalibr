@@ -34,8 +34,8 @@ fn print_report(report: &StatsReport) {
         let _ = write_line("");
         let _ = write_line("by model:");
         let _ = write_line(&format!(
-            "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}",
-            "model", "del", "rev", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p"
+            "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+            "model", "del", "rev", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p", "issues"
         ));
         for row in &report.by_model {
             let name = row.model.as_deref().unwrap_or("(unrecorded)");
@@ -47,9 +47,26 @@ fn print_report(report: &StatsReport) {
             let ratio = row
                 .test_to_prod_ratio
                 .map_or_else(|| "-".to_string(), |r| format!("{r:.2}"));
+            let issues = if row.review_issues.is_empty() {
+                "-".to_string()
+            } else {
+                row.review_issues
+                    .iter()
+                    .map(|(k, v)| format!("{k}:{v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             let _ = write_line(&format!(
-                "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}",
-                name, row.deliveries, row.reviewed, row.first_round_accepts, med, prod, test, ratio
+                "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+                name,
+                row.deliveries,
+                row.reviewed,
+                row.first_round_accepts,
+                med,
+                prod,
+                test,
+                ratio,
+                issues
             ));
         }
     }

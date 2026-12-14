@@ -8,6 +8,7 @@ mod retro;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,8 @@ pub struct DeliveryRecord {
     pub impl_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub review_rounds: Option<u32>,
+    #[serde(default)]
+    pub review_issues: Vec<String>,
     pub prod_lines_added: u32,
     pub prod_lines_deleted: u32,
     pub test_lines_added: u32,
@@ -82,6 +85,8 @@ pub struct ModelStats {
     pub test_lines_deleted: u64,
     /// `test_lines_added / prod_lines_added`, or `None` when `prod_lines_added == 0`.
     pub test_to_prod_ratio: Option<f64>,
+    /// Count of deliveries carrying each `Review-Issues` category for this implementer model.
+    pub review_issues: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -178,6 +183,7 @@ pub fn collect_deliveries(
             impl_model: entry.impl_model,
             reviewer_model: entry.reviewer_model,
             review_rounds: entry.review_rounds,
+            review_issues: entry.review_issues,
             prod_lines_added: counts.prod_added,
             prod_lines_deleted: counts.prod_deleted,
             test_lines_added: counts.test_added,

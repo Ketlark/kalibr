@@ -11,10 +11,12 @@ use crate::error::{Error, Result};
 pub const IMPL_MODEL_TRAILER: &str = "Impl-Model";
 pub const REVIEWER_MODEL_TRAILER: &str = "Reviewer-Model";
 pub const REVIEW_ROUNDS_TRAILER: &str = "Review-Rounds";
-pub const REVIEW_TRAILERS: [&str; 3] = [
+pub const REVIEW_ISSUES_TRAILER: &str = "Review-Issues";
+pub const REVIEW_TRAILERS: [&str; 4] = [
     IMPL_MODEL_TRAILER,
     REVIEWER_MODEL_TRAILER,
     REVIEW_ROUNDS_TRAILER,
+    REVIEW_ISSUES_TRAILER,
 ];
 
 /// `true` iff `trailer` matches `^[A-Za-z0-9][A-Za-z0-9-]*$`.

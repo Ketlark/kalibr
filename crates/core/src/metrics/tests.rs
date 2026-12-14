@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::git::NumstatEntry;
 
 use super::*;
@@ -146,6 +148,7 @@ fn record(
     impl_model: Option<&str>,
     reviewer_model: Option<&str>,
     review_rounds: Option<u32>,
+    review_issues: &[&str],
     prod: (u32, u32),
     test: (u32, u32),
 ) -> DeliveryRecord {
@@ -157,6 +160,7 @@ fn record(
         impl_model: impl_model.map(str::to_string),
         reviewer_model: reviewer_model.map(str::to_string),
         review_rounds,
+        review_issues: review_issues.iter().map(|s| (*s).to_string()).collect(),
         prod_lines_added: prod.0,
         prod_lines_deleted: prod.1,
         test_lines_added: test.0,
@@ -198,6 +202,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &["bug"],
             (100, 0),
             (50, 0),
         ),
@@ -209,6 +214,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &["scope"],
             (100, 0),
             (50, 0),
         ),
@@ -220,6 +226,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &[],
             (100, 10),
             (50, 5),
         ),
@@ -231,6 +238,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
             Some("claude-opus"),
             Some("gpt-5"),
             Some(2),
+            &["bug", "tests"],
             (100, 20),
             (150, 10),
         ),
@@ -242,11 +250,12 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
             Some("gemini-4-neon"),
             Some("claude-opus"),
             Some(3),
+            &["tests"],
             (0, 4),
             (40, 2),
         ),
         // Exact upper boundary, unrecorded review -> null model bucket
-        record("C-1", now, "cli", None, None, None, (20, 5), (10, 0)),
+        record("C-1", now, "cli", None, None, None, &[], (20, 5), (10, 0)),
     ];
 
     let report = aggregate_stats(&records, 14, now);
@@ -274,6 +283,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 test_lines_added: 200,
                 test_lines_deleted: 15,
                 test_to_prod_ratio: Some(1.0),
+                review_issues: BTreeMap::from([("bug".to_string(), 1), ("tests".to_string(), 1),]),
             },
             ModelStats {
                 model: Some("gemini-4-neon".to_string()),
@@ -286,6 +296,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 test_lines_added: 40,
                 test_lines_deleted: 2,
                 test_to_prod_ratio: None,
+                review_issues: BTreeMap::from([("tests".to_string(), 1)]),
             },
             ModelStats {
                 model: None,
@@ -298,6 +309,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 test_lines_added: 10,
                 test_lines_deleted: 0,
                 test_to_prod_ratio: Some(0.5),
+                review_issues: BTreeMap::new(),
             },
         ]
     );
@@ -385,6 +397,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(3),
+            &[],
             (10, 0),
             (10, 0),
         ),
@@ -395,6 +408,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(3),
+            &[],
             (10, 0),
             (10, 0),
         ),
@@ -408,6 +422,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &[],
             (100, 0),
             (50, 0),
         ),
@@ -418,6 +433,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &[],
             (20, 0),
             (20, 0),
         ),
@@ -428,6 +444,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(2),
+            &[],
             (10, 0),
             (20, 0),
         ),
@@ -438,6 +455,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(1),
+            &[],
             (0, 5), // 0 prod added -> excluded from median_test_to_prod_ratio!
             (500, 0),
         ),
@@ -448,11 +466,12 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("claude-opus"),
             Some("gpt-5"),
             Some(3),
+            &[],
             (40, 0),
             (60, 0),
         ),
         // (None, cli): 1 unreviewed delivery with 0 prod lines -> insufficient_data=true, all rates None.
-        record("U-1", now, "cli", None, None, None, (0, 2), (10, 0)),
+        record("U-1", now, "cli", None, None, None, &[], (0, 2), (10, 0)),
         // (gemini-4-neon, cli): 1 reviewed delivery with reviewer but missing review_rounds.
         record(
             "G-1",
@@ -461,6 +480,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
             Some("gemini-4-neon"),
             Some("claude-sonnet"),
             None,
+            &[],
             (10, 0),
             (10, 0),
         ),
@@ -554,6 +574,7 @@ fn aggregate_retro_insufficient_data_boundary_4_vs_5() {
                     Some("claude-opus"),
                     Some("gpt-5"),
                     Some(1),
+                    &[],
                     (10, 0),
                     (10, 0),
                 )
@@ -601,6 +622,7 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
                     Some("claude-opus"),
                     Some("gpt-5"),
                     Some(1),
+                    &[],
                     (10, 0),
                     (10, 0),
                 )
@@ -613,6 +635,7 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
                     Some("claude-opus"),
                     Some("gpt-5"),
                     Some(1),
+                    &[],
                     (10, 0),
                     (10, 0),
                 )

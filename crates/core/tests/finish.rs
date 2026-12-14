@@ -13,7 +13,7 @@ use kalibr_core::finish::{
     MergeMethod, PrIntegration, StepStatus, finish,
 };
 use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput};
-use kalibr_core::review::{ReviewInput, ReviewStatus, ReviewVerdict, record_review};
+use kalibr_core::review::{ReviewInput, ReviewIssue, ReviewStatus, ReviewVerdict, record_review};
 use kalibr_core::work_item::{Board, delivered_ids};
 
 mod common;
@@ -236,7 +236,14 @@ fn assert_delivered(root: &Path) {
 }
 
 fn approve(repo: &TempRepo, impl_model: &str, reviewer_model: &str) -> ReviewStatus {
-    approve_with(repo, impl_model, reviewer_model, ReviewVerdict::Accept, 1)
+    approve_with_issues(
+        repo,
+        impl_model,
+        reviewer_model,
+        ReviewVerdict::Accept,
+        1,
+        &[],
+    )
 }
 
 fn approve_with(
@@ -246,12 +253,24 @@ fn approve_with(
     verdict: ReviewVerdict,
     rounds: u32,
 ) -> ReviewStatus {
+    approve_with_issues(repo, impl_model, reviewer_model, verdict, rounds, &[])
+}
+
+fn approve_with_issues(
+    repo: &TempRepo,
+    impl_model: &str,
+    reviewer_model: &str,
+    verdict: ReviewVerdict,
+    rounds: u32,
+    issues: &[ReviewIssue],
+) -> ReviewStatus {
     let input = ReviewInput {
         impl_model: impl_model.to_string(),
         reviewer_model: reviewer_model.to_string(),
         verdict,
         rounds,
         summary: String::new(),
+        issues: issues.to_vec(),
     };
     match record_review(repo.root(), &load_config(repo.root()), ID, input, None) {
         Ok(report) => report.status,
@@ -702,6 +721,16 @@ fn message_gate_item_and_trailer_refusals_run_nothing() {
         (
             run_with(
                 root,
+                &config,
+                ID,
+                "feat(core): x\n\nReview-Issues: tests",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
                 &ProjectConfig {
                     gate: None,
                     ..config.clone()
@@ -1115,6 +1144,18 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     );
     assert!(root.join(ITEM).exists());
 
+    // Round 1 asks for fixes with `--issue tests`; round 2 accepts: finish writes `Review-Issues: tests`.
+    assert_eq!(
+        approve_with_issues(
+            &repo,
+            "claude-opus",
+            "gpt-5",
+            ReviewVerdict::FixBeforeMerge,
+            1,
+            &[ReviewIssue::Tests]
+        ),
+        ReviewStatus::Blocked
+    );
     assert_eq!(
         approve_with(&repo, "claude-opus", "gpt-5", ReviewVerdict::Accept, 2),
         ReviewStatus::Approved
@@ -1126,7 +1167,7 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     assert_eq!(
         commit_trailers(&repo, &commit),
         format!(
-            "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2"
+            "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests"
         )
     );
     assert_delivered(root);

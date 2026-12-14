@@ -177,6 +177,7 @@ impl Run {
             impl_model: r.impl_model.clone(),
             reviewer_model: r.reviewer_model.clone(),
             review_rounds: r.rounds,
+            review_issues: r.history_issues(),
         });
         let status = report.status.as_str();
         ensure(report.status.is_satisfied(), R::ReviewNotSatisfied, || {

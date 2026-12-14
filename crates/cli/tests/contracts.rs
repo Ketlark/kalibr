@@ -150,6 +150,46 @@ fn require_number(
     }
 }
 
+fn require_u64_map(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    let Some(obj) = map.get(key).and_then(Value::as_object) else {
+        return Err(breaking_change(format!(
+            "`{context}.{key}` must be an object"
+        )));
+    };
+    for (entry_key, val) in obj {
+        if !val.is_u64() {
+            return Err(breaking_change(format!(
+                "`{context}.{key}.{entry_key}` must be an unsigned integer"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn require_review_issues(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    let arr = require_str_array(context, map, key)?;
+    for item in arr {
+        let issue = item.as_str().unwrap_or_default();
+        if !matches!(
+            issue,
+            "bug" | "tests" | "scope" | "complexity" | "spec_drift"
+        ) {
+            return Err(breaking_change(format!(
+                "`{context}.{key}` has unexpected value `{issue}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, String> {
     let ctx = format!("{command}.envelope");
     let obj = check_exact_keys(&ctx, value, &["data", "ok", "schema_version"])?;
@@ -392,6 +432,7 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
                 "model",
                 "prod_lines_added",
                 "prod_lines_deleted",
+                "review_issues",
                 "reviewed",
                 "test_lines_added",
                 "test_lines_deleted",
@@ -408,6 +449,7 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
         require_u64(&ctx, m, "test_lines_added")?;
         require_u64(&ctx, m, "test_lines_deleted")?;
         require_nullable_number(&ctx, m, "test_to_prod_ratio")?;
+        require_u64_map(&ctx, m, "review_issues")?;
     }
 
     let by_lane = require_array("stats.data", obj, "by_lane")?;
@@ -634,8 +676,10 @@ fn check_review_contract(
                 &[
                     "base",
                     "fingerprint",
+                    "history",
                     "impl_family",
                     "impl_model",
+                    "issues",
                     "recorded_at_unix",
                     "reviewer_family",
                     "reviewer_model",
@@ -661,6 +705,38 @@ fn check_review_contract(
             require_str(&receipt_ctx, receipt, "base")?;
             require_str(&receipt_ctx, receipt, "fingerprint")?;
             require_u64(&receipt_ctx, receipt, "recorded_at_unix")?;
+            require_review_issues(&receipt_ctx, receipt, "issues")?;
+            let history = require_array(&receipt_ctx, receipt, "history")?;
+            for (idx, round_val) in history.iter().enumerate() {
+                let round_ctx = format!("{receipt_ctx}.history[{idx}]");
+                let round = check_exact_keys(
+                    &round_ctx,
+                    round_val,
+                    &[
+                        "fingerprint",
+                        "impl_model",
+                        "issues",
+                        "recorded_at_unix",
+                        "reviewer_model",
+                        "rounds",
+                        "summary",
+                        "verdict",
+                    ],
+                )?;
+                require_str(&round_ctx, round, "impl_model")?;
+                require_str(&round_ctx, round, "reviewer_model")?;
+                let round_verdict = require_str(&round_ctx, round, "verdict")?;
+                if !matches!(round_verdict, "accept" | "fix_before_merge" | "block") {
+                    return Err(breaking_change(format!(
+                        "`{round_ctx}.verdict` has unexpected value `{round_verdict}`"
+                    )));
+                }
+                require_review_issues(&round_ctx, round, "issues")?;
+                require_u64(&round_ctx, round, "rounds")?;
+                require_str(&round_ctx, round, "summary")?;
+                require_str(&round_ctx, round, "fingerprint")?;
+                require_u64(&round_ctx, round, "recorded_at_unix")?;
+            }
         }
         _ => {
             return Err(breaking_change(format!(
@@ -1066,6 +1142,44 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     repo.commit_empty("chore: seed");
     repo.write("crates/core/a.rs", "fn b() {}\n");
 
+    let fix_args = [
+        "--json",
+        "review",
+        "record",
+        "A",
+        "--impl",
+        "claude-opus",
+        "--reviewer",
+        "gpt-5",
+        "--verdict",
+        "fix_before_merge",
+        "--issue",
+        "tests",
+    ];
+    let (init_out, fix_out) = std::thread::scope(|scope| {
+        let init = scope.spawn(|| kalibr(&init_dir, &init_args));
+        let fix = scope.spawn(|| kalibr(&repo, &fix_args));
+        let Ok(init) = init.join() else {
+            panic!("init worker panicked");
+        };
+        let Ok(fix) = fix.join() else {
+            panic!("review record fix worker panicked");
+        };
+        (init, fix)
+    });
+
+    assert!(init_out.status.success(), "init failed");
+    let init_json = parse_json(&init_out, &init_args);
+    if let Err(msg) = check_init_contract(&init_json) {
+        panic!("{msg}");
+    }
+
+    assert!(fix_out.status.success(), "review record fix failed");
+    let fix_json = parse_json(&fix_out, &fix_args);
+    if let Err(msg) = check_review_contract("review record", &fix_json, true) {
+        panic!("{msg}");
+    }
+
     let rec_args = [
         "--json",
         "review",
@@ -1077,30 +1191,21 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
         "gpt-5",
         "--verdict",
         "accept",
+        "--rounds",
+        "2",
     ];
-    let (init_out, rec_out) = std::thread::scope(|scope| {
-        let init = scope.spawn(|| kalibr(&init_dir, &init_args));
-        let rec = scope.spawn(|| kalibr(&repo, &rec_args));
-        let Ok(init) = init.join() else {
-            panic!("init worker panicked");
-        };
-        let Ok(rec) = rec.join() else {
-            panic!("review record worker panicked");
-        };
-        (init, rec)
-    });
-
-    assert!(init_out.status.success(), "init failed");
-    let init_json = parse_json(&init_out, &init_args);
-    if let Err(msg) = check_init_contract(&init_json) {
-        panic!("{msg}");
-    }
-
+    let rec_out = kalibr(&repo, &rec_args);
     assert!(rec_out.status.success(), "review record failed");
     let rec_json = parse_json(&rec_out, &rec_args);
     if let Err(msg) = check_review_contract("review record", &rec_json, true) {
         panic!("{msg}");
     }
+    assert_eq!(
+        rec_json["data"]["receipt"]["history"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
 
     let st_args = ["--json", "review", "status", "A"];
     let st_out = kalibr(&repo, &st_args);
@@ -1124,7 +1229,7 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     repo.write("crates/core/a.rs", "fn a() {}\nfn b() {}\n");
     repo.write("crates/core/tests/a.rs", "fn t() {}\n");
     repo.commit_all(
-        "feat(core): deliver A\n\nWork-Item: A\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1",
+        "feat(core): deliver A\n\nWork-Item: A\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests",
     );
     let stats_args = ["--json", "stats"];
     let stats_out = kalibr(&repo, &stats_args);
@@ -1505,6 +1610,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "base": "refs/heads/main",
                 "fingerprint": "1111",
                 "recorded_at_unix": 1760000000,
+                "issues": [],
+                "history": [],
                 "extra": "nope"
             }
         }
@@ -1546,7 +1653,9 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "summary": "",
                 "base": "refs/heads/main",
                 "fingerprint": "1111",
-                "recorded_at_unix": 1760000000
+                "recorded_at_unix": 1760000000,
+                "issues": [],
+                "history": []
             }
         }
     });
@@ -1676,7 +1785,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "prod_lines_added": 10,
                 "prod_lines_deleted": 0,
                 "test_lines_added": 5,
-                "test_lines_deleted": 0
+                "test_lines_deleted": 0,
+                "review_issues": {}
             }],
             "by_lane": [],
             "by_reviewer": []

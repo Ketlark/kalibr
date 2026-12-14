@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -5,7 +6,8 @@ use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
 use crate::git::process::{git_output, git_run, run_git};
 use crate::git::rules::{
-    IMPL_MODEL_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEWER_MODEL_TRAILER, is_valid_trailer_token,
+    IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEWER_MODEL_TRAILER,
+    is_valid_trailer_token,
 };
 
 /// Read-only Git facts used to detect `base_branch` during `kalibr init`.
@@ -353,6 +355,7 @@ pub struct DeliveryLogEntry {
     pub impl_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub review_rounds: Option<u32>,
+    pub review_issues: Vec<String>,
     pub numstat: Vec<NumstatEntry>,
 }
 
@@ -374,7 +377,8 @@ pub fn query_delivery_log(
          %(trailers:key={trailer},valueonly,unfold,separator=%x1f)%x00\
          %(trailers:key={IMPL_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
          %(trailers:key={REVIEWER_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)"
+         %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x1f)"
     );
     // Git's approxidate treats `@0` as invalid/now, so omit `--since` / `--until` when `0` and
     // always enforce exact inclusive `[since_unix, until_unix]` bounds after parsing.
@@ -441,6 +445,7 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
             .and_then(|raw| parse_trailer_values(raw).into_iter().next())
             .and_then(|val| val.parse::<u32>().ok())
             .filter(|&rounds| rounds >= 1);
+        let review_issues = parts.next().map(parse_review_issues).unwrap_or_default();
 
         let mut numstat = Vec::new();
         for item_raw in parts {
@@ -474,10 +479,22 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
             impl_model,
             reviewer_model,
             review_rounds,
+            review_issues,
             numstat,
         });
     }
     entries
+}
+
+/// Parse comma-separated `Review-Issues` trailer values into a sorted, deduplicated list.
+fn parse_review_issues(raw: &[u8]) -> Vec<String> {
+    let mut issues = BTreeSet::new();
+    for line in parse_trailer_values(raw) {
+        for token in line.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            issues.insert(token.to_string());
+        }
+    }
+    issues.into_iter().collect()
 }
 
 /// Read multiple Git blob objects (`<rev>:<path>`) in a single `git cat-file --batch` call.
@@ -696,12 +713,12 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
         assert!(parse_delivery_log(b"").is_empty());
 
         let raw = concat!(
-            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0",
+            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0tests, bug , tests\0",
             "\n12\t3\tsrc/lib.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
-            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0",
+            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0",
             "\n5\t0\ttests/a.rs\0",
             // Invalid rounds (0 or non-numeric) becomes None; empty diff stays empty.
-            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0",
+            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\x1fspec_drift\0",
         );
         assert_eq!(
             parse_delivery_log(raw.as_bytes()),
@@ -713,6 +730,7 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     impl_model: Some("claude-opus".to_string()),
                     reviewer_model: Some("gpt-5".to_string()),
                     review_rounds: Some(2),
+                    review_issues: vec!["bug".to_string(), "tests".to_string()],
                     numstat: vec![
                         NumstatEntry {
                             added: 12,
@@ -738,6 +756,7 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     impl_model: None,
                     reviewer_model: None,
                     review_rounds: None,
+                    review_issues: vec![],
                     numstat: vec![NumstatEntry {
                         added: 5,
                         deleted: 0,
@@ -751,6 +770,7 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     impl_model: Some("m1".to_string()),
                     reviewer_model: Some("m2".to_string()),
                     review_rounds: None,
+                    review_issues: vec!["scope".to_string(), "spec_drift".to_string()],
                     numstat: vec![],
                 },
             ]

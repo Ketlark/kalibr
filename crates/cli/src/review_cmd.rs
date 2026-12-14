@@ -5,7 +5,7 @@ use clap::{Subcommand, ValueEnum};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::review::{
-    ReviewInput, ReviewReport, ReviewVerdict, check_review_policy, record_review,
+    ReviewInput, ReviewIssue, ReviewReport, ReviewVerdict, check_review_policy, record_review,
 };
 
 use crate::output::{Envelope, write_json, write_line};
@@ -26,6 +26,32 @@ impl From<VerdictArg> for ReviewVerdict {
             VerdictArg::Accept => Self::Accept,
             VerdictArg::FixBeforeMerge => Self::FixBeforeMerge,
             VerdictArg::Block => Self::Block,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum IssueArg {
+    #[value(name = "bug")]
+    Bug,
+    #[value(name = "tests")]
+    Tests,
+    #[value(name = "scope")]
+    Scope,
+    #[value(name = "complexity")]
+    Complexity,
+    #[value(name = "spec_drift", alias = "spec-drift")]
+    SpecDrift,
+}
+
+impl From<IssueArg> for ReviewIssue {
+    fn from(arg: IssueArg) -> Self {
+        match arg {
+            IssueArg::Bug => Self::Bug,
+            IssueArg::Tests => Self::Tests,
+            IssueArg::Scope => Self::Scope,
+            IssueArg::Complexity => Self::Complexity,
+            IssueArg::SpecDrift => Self::SpecDrift,
         }
     }
 }
@@ -51,6 +77,9 @@ pub enum ReviewAction {
         /// Base ref for the diff (defaults to `base_branch`).
         #[arg(long)]
         base: Option<String>,
+        /// Issue category for non-accept verdicts (repeatable; refused with `--verdict accept`).
+        #[arg(long = "issue", value_enum)]
+        issues: Vec<IssueArg>,
     },
     /// Show the review status of a work item against the current diff.
     Status {
@@ -73,6 +102,7 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
             rounds,
             summary,
             base,
+            issues,
         } => {
             let input = ReviewInput {
                 impl_model: impl_model.clone(),
@@ -80,6 +110,7 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
                 verdict: (*verdict).into(),
                 rounds: *rounds,
                 summary: summary.clone(),
+                issues: issues.iter().copied().map(ReviewIssue::from).collect(),
             };
             record_review(repo, &config, id, input, base.as_deref())?
         }
@@ -122,8 +153,18 @@ fn print_report(report: &ReviewReport) {
             serde_verdict(receipt.verdict),
             receipt.rounds
         ));
+        if !receipt.issues.is_empty() {
+            let joined: Vec<&str> = receipt.issues.iter().map(|i| i.as_str()).collect();
+            let _ = write_line(&format!("issues: {}", joined.join(", ")));
+        }
         if !receipt.summary.is_empty() {
             let _ = write_line(&format!("summary: {}", receipt.summary));
+        }
+        if !receipt.history.is_empty() {
+            let _ = write_line(&format!(
+                "history: {} prior round(s)",
+                receipt.history.len()
+            ));
         }
     }
 }

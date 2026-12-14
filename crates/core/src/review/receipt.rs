@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::review::ReviewError;
-use crate::review::policy::{ModelFamily, ReviewVerdict, classify_model, model_family};
+use crate::review::policy::{
+    ModelFamily, ReviewIssue, ReviewVerdict, classify_model, model_family,
+};
 
 /// Version written inside every stored receipt file.
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
@@ -20,6 +22,22 @@ pub struct ReviewInput {
     pub verdict: ReviewVerdict,
     pub rounds: u32,
     pub summary: String,
+    pub issues: Vec<ReviewIssue>,
+}
+
+/// A previous review round archived when a newer receipt is recorded for the same work item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRound {
+    pub impl_model: String,
+    pub reviewer_model: String,
+    pub verdict: ReviewVerdict,
+    #[serde(default)]
+    pub issues: Vec<ReviewIssue>,
+    pub rounds: u32,
+    #[serde(default)]
+    pub summary: String,
+    pub fingerprint: String,
+    pub recorded_at_unix: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +55,46 @@ pub struct ReviewReceipt {
     /// Fingerprint of the reviewed diff.
     pub fingerprint: String,
     pub recorded_at_unix: u64,
+    /// Reviewer-assigned issue categories for this round (empty when verdict is `accept`).
+    #[serde(default)]
+    pub issues: Vec<ReviewIssue>,
+    /// Previous review rounds archived in chronological order (oldest first).
+    #[serde(default)]
+    pub history: Vec<ReviewRound>,
+}
+
+impl ReviewReceipt {
+    /// Archive this receipt at the end of its existing `history` when a new round is recorded.
+    pub(super) fn into_history(mut self) -> Vec<ReviewRound> {
+        let mut history = std::mem::take(&mut self.history);
+        history.push(ReviewRound {
+            impl_model: self.impl_model,
+            reviewer_model: self.reviewer_model,
+            verdict: self.verdict,
+            issues: self.issues,
+            rounds: self.rounds,
+            summary: self.summary,
+            fingerprint: self.fingerprint,
+            recorded_at_unix: self.recorded_at_unix,
+        });
+        history
+    }
+
+    /// Sorted, deduplicated issue categories recorded in earlier review rounds (`history`).
+    pub fn history_issues(&self) -> Vec<ReviewIssue> {
+        normalize_issues(
+            self.history
+                .iter()
+                .flat_map(|round| round.issues.iter().copied())
+                .collect(),
+        )
+    }
+}
+
+pub(super) fn normalize_issues(mut issues: Vec<ReviewIssue>) -> Vec<ReviewIssue> {
+    issues.sort_by_key(|issue| issue.as_str());
+    issues.dedup();
+    issues
 }
 
 /// On-disk receipt: the receipt plus a schema version.
@@ -47,17 +105,22 @@ struct StoredReceipt {
     receipt: ReviewReceipt,
 }
 
-/// Field rules shared by recording and loading: classifiable, non-conflicting models and at
-/// least one round.
+/// Field rules shared by recording and loading: classifiable, non-conflicting models, at
+/// least one round, and no issues on an `accept` verdict.
 pub(super) fn check_receipt_fields(
     impl_model: &str,
     reviewer_model: &str,
     rounds: u32,
+    verdict: ReviewVerdict,
+    issues: &[ReviewIssue],
 ) -> std::result::Result<(), String> {
     classify_model(impl_model).map_err(|e| format!("implementer: {e}"))?;
     classify_model(reviewer_model).map_err(|e| format!("reviewer: {e}"))?;
     if rounds == 0 {
         return Err("rounds must be at least 1".to_string());
+    }
+    if verdict == ReviewVerdict::Accept && !issues.is_empty() {
+        return Err("issues cannot be recorded with verdict `accept`".to_string());
     }
     Ok(())
 }
@@ -106,8 +169,24 @@ pub(super) fn read_receipt(path: &Path, work_item_id: &str) -> Result<Option<Rev
             receipt.work_item
         )));
     }
-    check_receipt_fields(&receipt.impl_model, &receipt.reviewer_model, receipt.rounds)
-        .map_err(invalid)?;
+    check_receipt_fields(
+        &receipt.impl_model,
+        &receipt.reviewer_model,
+        receipt.rounds,
+        receipt.verdict,
+        &receipt.issues,
+    )
+    .map_err(invalid)?;
+    for (idx, round) in receipt.history.iter().enumerate() {
+        check_receipt_fields(
+            &round.impl_model,
+            &round.reviewer_model,
+            round.rounds,
+            round.verdict,
+            &round.issues,
+        )
+        .map_err(|msg| invalid(format!("history[{idx}]: {msg}")))?;
+    }
     // Families are derived data: always reflect the current classifier.
     receipt.impl_family = model_family(&receipt.impl_model);
     receipt.reviewer_family = model_family(&receipt.reviewer_model);
@@ -171,12 +250,153 @@ mod tests {
 
     #[test]
     fn receipt_field_rules_are_shared_by_record_and_load() {
-        assert!(check_receipt_fields("claude-opus", "gpt-5", 1).is_ok());
-        assert!(check_receipt_fields("", "gpt-5", 1).is_err());
-        assert!(check_receipt_fields("claude-opus", "", 1).is_err());
-        assert!(check_receipt_fields("claude-opus", "gpt-5", 0).is_err());
-        assert!(check_receipt_fields("openai/claude-opus", "gpt-5", 1).is_err());
-        assert!(check_receipt_fields("claude-opus", "google/gpt-5", 1).is_err());
+        assert!(
+            check_receipt_fields("claude-opus", "gpt-5", 1, ReviewVerdict::Accept, &[]).is_ok()
+        );
+        assert!(
+            check_receipt_fields(
+                "claude-opus",
+                "gpt-5",
+                1,
+                ReviewVerdict::FixBeforeMerge,
+                &[ReviewIssue::Tests]
+            )
+            .is_ok()
+        );
+        assert!(
+            check_receipt_fields(
+                "claude-opus",
+                "gpt-5",
+                1,
+                ReviewVerdict::Block,
+                &[ReviewIssue::Bug, ReviewIssue::SpecDrift]
+            )
+            .is_ok()
+        );
+        assert!(
+            check_receipt_fields(
+                "claude-opus",
+                "gpt-5",
+                1,
+                ReviewVerdict::Accept,
+                &[ReviewIssue::Bug]
+            )
+            .is_err_and(|m| m.contains("accept"))
+        );
+        assert!(check_receipt_fields("", "gpt-5", 1, ReviewVerdict::Accept, &[]).is_err());
+        assert!(check_receipt_fields("claude-opus", "", 1, ReviewVerdict::Accept, &[]).is_err());
+        assert!(
+            check_receipt_fields("claude-opus", "gpt-5", 0, ReviewVerdict::Accept, &[]).is_err()
+        );
+        assert!(
+            check_receipt_fields("openai/claude-opus", "gpt-5", 1, ReviewVerdict::Accept, &[])
+                .is_err()
+        );
+        assert!(
+            check_receipt_fields("claude-opus", "google/gpt-5", 1, ReviewVerdict::Accept, &[])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn review_issue_serde_and_history_aggregation_are_canonical() {
+        for (issue, name) in [
+            (ReviewIssue::Bug, "bug"),
+            (ReviewIssue::Tests, "tests"),
+            (ReviewIssue::Scope, "scope"),
+            (ReviewIssue::Complexity, "complexity"),
+            (ReviewIssue::SpecDrift, "spec_drift"),
+        ] {
+            assert_eq!(issue.as_str(), name);
+            let encoded = serde_json::to_string(&issue);
+            assert_eq!(
+                encoded.ok().as_deref(),
+                Some(format!("\"{name}\"").as_str())
+            );
+            assert_eq!(
+                serde_json::from_str::<ReviewIssue>(&format!("\"{name}\"")).ok(),
+                Some(issue)
+            );
+        }
+        assert!(serde_json::from_str::<ReviewIssue>("\"unknown\"").is_err());
+
+        let r1 = ReviewReceipt {
+            work_item: "X".to_string(),
+            impl_model: "claude-opus".to_string(),
+            reviewer_model: "gpt-5".to_string(),
+            impl_family: ModelFamily::Anthropic,
+            reviewer_family: ModelFamily::OpenAi,
+            verdict: ReviewVerdict::FixBeforeMerge,
+            rounds: 1,
+            summary: "missing tests".to_string(),
+            base: "refs/heads/main".to_string(),
+            fingerprint: "fp1".to_string(),
+            recorded_at_unix: 10,
+            issues: normalize_issues(vec![
+                ReviewIssue::Tests,
+                ReviewIssue::Bug,
+                ReviewIssue::Tests,
+            ]),
+            history: Vec::new(),
+        };
+        assert_eq!(r1.issues, vec![ReviewIssue::Bug, ReviewIssue::Tests]);
+        assert!(r1.history_issues().is_empty());
+
+        let r2 = ReviewReceipt {
+            verdict: ReviewVerdict::FixBeforeMerge,
+            rounds: 2,
+            summary: "overbuilt".to_string(),
+            fingerprint: "fp2".to_string(),
+            recorded_at_unix: 20,
+            issues: vec![ReviewIssue::SpecDrift, ReviewIssue::Tests],
+            history: r1.into_history(),
+            ..ReviewReceipt {
+                work_item: "X".to_string(),
+                impl_model: "claude-opus".to_string(),
+                reviewer_model: "gpt-5".to_string(),
+                impl_family: ModelFamily::Anthropic,
+                reviewer_family: ModelFamily::OpenAi,
+                verdict: ReviewVerdict::Accept,
+                rounds: 1,
+                summary: String::new(),
+                base: "refs/heads/main".to_string(),
+                fingerprint: String::new(),
+                recorded_at_unix: 0,
+                issues: Vec::new(),
+                history: Vec::new(),
+            }
+        };
+        let r3 = ReviewReceipt {
+            verdict: ReviewVerdict::Accept,
+            rounds: 3,
+            summary: "ok".to_string(),
+            fingerprint: "fp3".to_string(),
+            recorded_at_unix: 30,
+            issues: Vec::new(),
+            history: r2.into_history(),
+            ..ReviewReceipt {
+                work_item: "X".to_string(),
+                impl_model: "claude-opus".to_string(),
+                reviewer_model: "gpt-5".to_string(),
+                impl_family: ModelFamily::Anthropic,
+                reviewer_family: ModelFamily::OpenAi,
+                verdict: ReviewVerdict::Accept,
+                rounds: 1,
+                summary: String::new(),
+                base: "refs/heads/main".to_string(),
+                fingerprint: String::new(),
+                recorded_at_unix: 0,
+                issues: Vec::new(),
+                history: Vec::new(),
+            }
+        };
+        assert_eq!(r3.history.len(), 2);
+        assert_eq!(r3.history[0].fingerprint, "fp1");
+        assert_eq!(r3.history[1].fingerprint, "fp2");
+        assert_eq!(
+            r3.history_issues(),
+            vec![ReviewIssue::Bug, ReviewIssue::SpecDrift, ReviewIssue::Tests]
+        );
     }
 
     #[test]
@@ -253,15 +473,18 @@ mod tests {
             panic!("valid receipt rejected: {loaded:?}");
         };
         // Stored families are derived data and are recomputed from the models.
+        // Receipts written before history/issues existed default both to empty.
         assert_eq!(receipt.impl_family, ModelFamily::Anthropic);
         assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
         assert_eq!(receipt.rounds, 2);
+        assert!(receipt.issues.is_empty());
+        assert!(receipt.history.is_empty());
     }
 
     #[test]
     fn receipt_loading_rejects_invalid_files() {
         let dir = TempDir::new();
-        let broken: [(&str, &Mutation); 8] = [
+        let broken: [(&str, &Mutation); 11] = [
             ("empty implementer", &|v| v["impl_model"] = "".into()),
             ("empty reviewer", &|v| v["reviewer_model"] = " / ".into()),
             ("zero rounds", &|v| v["rounds"] = 0.into()),
@@ -279,6 +502,25 @@ mod tests {
                 if let Some(map) = v.as_object_mut() {
                     map.remove("fingerprint");
                 }
+            }),
+            ("issues on accept", &|v| {
+                v["issues"] = serde_json::json!(["bug"]);
+            }),
+            ("unknown issue category", &|v| {
+                v["verdict"] = "fix_before_merge".into();
+                v["issues"] = serde_json::json!(["style"]);
+            }),
+            ("invalid history entry", &|v| {
+                v["history"] = serde_json::json!([{
+                    "impl_model": "claude-opus",
+                    "reviewer_model": "gpt-5",
+                    "verdict": "accept",
+                    "issues": ["tests"],
+                    "rounds": 1,
+                    "summary": "",
+                    "fingerprint": "fp0",
+                    "recorded_at_unix": 1
+                }]);
             }),
         ];
         for (what, mutate) in broken {
@@ -315,11 +557,22 @@ mod tests {
             impl_family: model_family("claude-opus"),
             reviewer_family: model_family("gpt-5"),
             verdict: ReviewVerdict::Accept,
-            rounds: 1,
+            rounds: 2,
             summary: String::new(),
             base: "main".to_string(),
             fingerprint: "fp".to_string(),
             recorded_at_unix: 0,
+            issues: Vec::new(),
+            history: vec![ReviewRound {
+                impl_model: "claude-opus".to_string(),
+                reviewer_model: "gpt-5".to_string(),
+                verdict: ReviewVerdict::FixBeforeMerge,
+                issues: vec![ReviewIssue::Tests],
+                rounds: 1,
+                summary: "add tests".to_string(),
+                fingerprint: "fp0".to_string(),
+                recorded_at_unix: 1,
+            }],
         };
         assert!(write_receipt(&path, &original).is_ok());
         assert!(write_receipt(&path, &original).is_ok());

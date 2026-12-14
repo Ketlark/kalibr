@@ -1,6 +1,7 @@
 //! Real-Git integration tests for `kalibr_core::metrics`: fixed commit dates, trailer reading,
 //! deleted-fiche lane extraction, prod/test/binary/fiche numstat accounting, and merge exclusion.
 
+use std::collections::BTreeMap;
 use std::fs;
 
 use kalibr_core::config::ProjectConfig;
@@ -88,7 +89,7 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     commit_at(
         &repo,
         now - 5 * day,
-        "feat(core): add engine\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2",
+        "feat(core): add engine\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests",
     );
 
     // 4) Delivery inside window WITHOUT review trailers -> `null` model bucket, `cli` lane.
@@ -148,6 +149,9 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     };
     let ids: Vec<&str> = records.iter().map(|r| r.work_item.as_str()).collect();
     assert_eq!(ids, ["BROKEN-1", "CLI-1", "CORE-1"]);
+    assert!(records[0].review_issues.is_empty());
+    assert!(records[1].review_issues.is_empty());
+    assert_eq!(records[2].review_issues, ["bug", "tests"]);
 
     let report = match compute_stats(repo.root(), &config, 14, now) {
         Ok(r) => r,
@@ -172,6 +176,10 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     assert_eq!(claude.test_lines_added, 4);
     assert_eq!(claude.test_lines_deleted, 0);
     assert_eq!(claude.test_to_prod_ratio, Some(1.0));
+    assert_eq!(
+        claude.review_issues,
+        BTreeMap::from([("bug".to_string(), 1), ("tests".to_string(), 1)])
+    );
 
     let unrecorded = &report.by_model[1];
     assert_eq!(unrecorded.model, None);
@@ -182,6 +190,7 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     assert_eq!(unrecorded.prod_lines_added, 2);
     assert_eq!(unrecorded.test_lines_added, 1);
     assert_eq!(unrecorded.test_to_prod_ratio, Some(0.5));
+    assert!(unrecorded.review_issues.is_empty());
 
     // By lane: cli, core, unknown (1 delivery each, sorted alphabetically on tie).
     let lanes: Vec<(&str, u32)> = report

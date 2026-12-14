@@ -12,6 +12,39 @@ pub enum ReviewVerdict {
     Block,
 }
 
+/// Closed taxonomy of reviewer-assigned issues for non-accept verdicts (`fix_before_merge` /
+/// `block`). `scope` means under-delivering the fiche; `spec_drift` means doing something the
+/// fiche did not ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewIssue {
+    Bug,
+    Complexity,
+    Scope,
+    SpecDrift,
+    Tests,
+}
+
+impl ReviewIssue {
+    pub const ALL: [Self; 5] = [
+        Self::Bug,
+        Self::Tests,
+        Self::Scope,
+        Self::Complexity,
+        Self::SpecDrift,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bug => "bug",
+            Self::Complexity => "complexity",
+            Self::Scope => "scope",
+            Self::SpecDrift => "spec_drift",
+            Self::Tests => "tests",
+        }
+    }
+}
+
 /// Coarse model vendor family. Serialized as a string: `anthropic`, `openai`, `google` or
 /// `other:<token>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +539,8 @@ mod tests {
             base: "main".to_string(),
             fingerprint: "fp".to_string(),
             recorded_at_unix: 0,
+            issues: Vec::new(),
+            history: Vec::new(),
         }
     }
 

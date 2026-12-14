@@ -1,7 +1,9 @@
 use crate::error::Error;
 use crate::git::{
-    IMPL_MODEL_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER,
+    IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS,
+    REVIEWER_MODEL_TRAILER,
 };
+use crate::review::ReviewIssue;
 
 use super::FailureReason;
 
@@ -12,6 +14,7 @@ pub(super) struct ReviewTrailers {
     pub(super) impl_model: String,
     pub(super) reviewer_model: String,
     pub(super) review_rounds: u32,
+    pub(super) review_issues: Vec<ReviewIssue>,
 }
 
 /// Validate the Conventional Commit header (first line) of `message`:
@@ -75,17 +78,17 @@ pub fn find_trailer_injection(message: &str, trailer: &str) -> Option<usize> {
 }
 
 /// 1-based line number and matched key of the first line of `message` starting with `trailer:`
-/// or any of the reserved review trailer keys (`Impl-Model:`, `Reviewer-Model:`, `Review-Rounds:`).
+/// or any of the reserved review trailer keys (`Impl-Model:`, `Reviewer-Model:`, `Review-Rounds:`,
+/// `Review-Issues:`).
 pub(super) fn find_reserved_trailer_injection<'a>(
     message: &str,
     trailer: &'a str,
 ) -> Option<(usize, &'a str)> {
-    let keys: [(&'a str, String); 4] = [
-        (trailer, trailer.to_ascii_lowercase()),
-        (REVIEW_TRAILERS[0], REVIEW_TRAILERS[0].to_ascii_lowercase()),
-        (REVIEW_TRAILERS[1], REVIEW_TRAILERS[1].to_ascii_lowercase()),
-        (REVIEW_TRAILERS[2], REVIEW_TRAILERS[2].to_ascii_lowercase()),
-    ];
+    let mut keys: Vec<(&'a str, String)> = Vec::with_capacity(1 + REVIEW_TRAILERS.len());
+    keys.push((trailer, trailer.to_ascii_lowercase()));
+    for &key in &REVIEW_TRAILERS {
+        keys.push((key, key.to_ascii_lowercase()));
+    }
     for (index, line) in message.lines().enumerate() {
         for (display, lower_key) in &keys {
             if line_starts_with_trailer_key(line, lower_key) {
@@ -117,6 +120,14 @@ pub(super) fn build_commit_message(
             "{IMPL_MODEL_TRAILER}: {}\n{REVIEWER_MODEL_TRAILER}: {}\n{REVIEW_ROUNDS_TRAILER}: {}\n",
             review.impl_model, review.reviewer_model, review.review_rounds
         ));
+        if !review.review_issues.is_empty() {
+            let issues: Vec<&str> = review
+                .review_issues
+                .iter()
+                .map(|issue| issue.as_str())
+                .collect();
+            out.push_str(&format!("{REVIEW_ISSUES_TRAILER}: {}\n", issues.join(",")));
+        }
     }
     out
 }

@@ -3,7 +3,7 @@
 //! Everything here is pure. Arguments are parsed into a typed [`ToolCall`] before anything
 //! touches the repository, so an invalid call can never reach `kalibr-core`.
 
-use kalibr_core::review::ReviewVerdict;
+use kalibr_core::review::{ReviewIssue, ReviewVerdict};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -70,6 +70,8 @@ pub struct ReviewRecordArgs {
     pub summary: Option<String>,
     #[serde(default, deserialize_with = "non_null")]
     pub base: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    pub issues: Option<Vec<ReviewIssue>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -227,6 +229,14 @@ pub fn definitions() -> Vec<Value> {
                     },
                     "summary": { "type": "string", "description": "Short review summary." },
                     "base": base,
+                    "issues": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["bug", "tests", "scope", "complexity", "spec_drift"],
+                        },
+                        "description": "Optional reviewer-assigned issue categories for `fix_before_merge` or `block` verdicts; rejected with `accept`.",
+                    },
                 }),
                 &["id", "impl_model", "reviewer_model", "verdict"],
             ),
@@ -357,7 +367,8 @@ mod tests {
             "review_status" => json!({ "id": "A", "base": "main" }),
             "review_record" => json!({
                 "id": "A", "impl_model": "m1", "reviewer_model": "m2",
-                "verdict": "accept", "rounds": 2, "summary": "s", "base": "main",
+                "verdict": "fix_before_merge", "rounds": 2, "summary": "s", "base": "main",
+                "issues": ["tests", "bug"],
             }),
             "finish_item" => json!({ "id": "A", "message": "feat: x", "dry_run": true }),
             "delivery_stats" => json!({ "days": 7 }),
@@ -446,6 +457,7 @@ mod tests {
                 rounds: None,
                 summary: None,
                 base: None,
+                issues: None,
             }))
         );
     }
@@ -514,6 +526,11 @@ mod tests {
         assert!(
             invalid("review_record", record(json!({ "rounds": 1.5 }))).contains("expected u32")
         );
+        assert!(
+            invalid("review_record", record(json!({ "issues": ["style"] })))
+                .contains("unknown variant `style`")
+        );
+        assert!(invalid("review_record", record(json!({ "issues": "bug" }))).contains("sequence"));
     }
 
     #[test]
@@ -532,7 +549,8 @@ mod tests {
             ),
             ("review_record", record.clone(), "base"),
             ("review_record", record.clone(), "rounds"),
-            ("review_record", record, "summary"),
+            ("review_record", record.clone(), "summary"),
+            ("review_record", record, "issues"),
             ("delivery_stats", json!({}), "days"),
             ("delivery_retro", json!({}), "days"),
         ];
@@ -554,6 +572,12 @@ mod tests {
         let rounds = &record["inputSchema"]["properties"]["rounds"];
         assert_eq!(rounds["minimum"], 1);
         assert_eq!(rounds["maximum"], u32::MAX);
+        let issues = &record["inputSchema"]["properties"]["issues"];
+        assert_eq!(issues["type"], "array");
+        assert_eq!(
+            issues["items"]["enum"],
+            json!(["bug", "tests", "scope", "complexity", "spec_drift"])
+        );
         // The parser's own bound is the declared maximum.
         let ok = |rounds: Value| {
             parse_call(
