@@ -345,7 +345,17 @@ A 2-property `proptest` prototype (minimal `std`-only feature) + 1 targeted 4-co
 - **Mutation impact**: On `TailBuffer`'s 46 mutants, **41 caught + 2 infinite-loop timeouts**, killing **all 8 real surviving `TailBuffer` mutants** (`gate.rs:286` x2, `290`, `294` OOM bug, `312` x2 incl. OOB panic, `318`, `319`) and leaving only the 2 mathematically equivalent mutants (`gate.rs:302`, `gate.rs:320`) plus `gate.rs:320 &&→||` which existing `tail_buffer_handles_zero_capacity_and_invalid_utf8_bound` already kills.
 - **Key lesson observed during prototyping**: Pure `any::<u8>()` alone missed exact-fit and valid-UTF-8 truncation mutants because random byte vectors are almost never valid UTF-8 and rarely hit `len == cap`. Combining a raw-byte strategy with a structured UTF-8 boundary strategy (`cap ∈ {len, len-1, len/2}`) achieved 100% non-equivalent kill rate.
 
-### 5.3 Target Pure Functions & Properties to Implement
+### 5.3 Evaluation Decision (`TEST-PROPTEST-EVAL`) — **Reject `proptest`**
+
+Evaluated `proptest = { version = "1", default-features = false, features = ["std"] }` (`1.12.0`) as a `crates/core` `[dev-dependencies]` prototype covering `review::policy::glob::is_match` (vs. recursive backtracking reference oracle, `*` slash isolation, `**` zero-or-more segments, adversarial patterns) and `work_item::parse::parse_work_item` (round-trip, BOM+CRLF equivalence, no-panic totality):
+
+- **Bugs found**: **0** via `proptest` (`256`–`1,024` cases per property) in `glob::is_match` or `parse_work_item`; the deterministic edge-case vector separately exposed a `parse_work_item` delimiter-splitting limitation on valid TOML multiline strings containing a bare `+++` line (e.g. `title = "line1\n+++\nline2"` via `toml::to_string`), which `any::<String>()` missed in 1,024 cases.
+- **Counterexamples & ergonomics**: Automatic shrinking produced minimal cases (e.g. `pattern = "**/**"`, `path = ""` on a synthetic `**` bug) at the cost of `proptest-regressions/` side-effect files on failure, whereas deterministic segment/frontmatter grids already fail on minimal inputs directly.
+- **Lockfile & compile cost**: **+16** `Cargo.lock` packages (`41 → 57`, +39%); clean `kalibr-core` test build **7.22 s → 8.94 s** (+1.72 s / +24%); incremental `kalibr-core` test rebuild **2.88 s → 5.40 s** (**+2.52 s / +88%** on every core edit, slowing TDD and `cargo-mutants`).
+- **Runtime**: the 8 proptests alone took **0.26 s** (256 cases, filtered run) and raised full `kalibr-core --lib` from **0.03 s → 0.47 s** (**+0.44 s**; warm workspace **17.61 s → 15.12 s** within normal run variance, zero runtime speedup); deterministic grid + frontmatter tests add **~0.02 s** (`kalibr-core --lib` **0.05 s**) with **0** new crates.
+- **Decision**: **Reject `proptest`** and remove the dependency (`Cargo.toml` + `Cargo.lock` back at 41 packages). Keep the deterministic glob segment-grid oracle and `parse_work_item` round-trip/BOM/CRLF/adversarial tests in `crates/core/src/`, matching the zero-dep pattern used for `TailBuffer` and `find_cycles`.
+
+### 5.4 Target Pure Functions & Properties to Implement
 
 | Target Function / Module | Properties / Invariants | What It Catches |
 | --- | --- | --- |

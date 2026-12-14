@@ -637,4 +637,86 @@ mod tests {
             Some("\"unknown_family\"".to_string())
         );
     }
+
+    #[test]
+    fn glob_matches_recursive_reference_oracle_across_segment_grid() {
+        fn ref_seg(p: &[char], s: &[char]) -> bool {
+            match (p.first(), s.first()) {
+                (None, None) => true,
+                (Some('*'), _) => ref_seg(&p[1..], s) || (!s.is_empty() && ref_seg(p, &s[1..])),
+                (Some('?'), Some(_)) => ref_seg(&p[1..], &s[1..]),
+                (Some(&pc), Some(&sc)) if pc == sc => ref_seg(&p[1..], &s[1..]),
+                _ => false,
+            }
+        }
+
+        fn ref_match_segs(pat: &[&str], segs: &[&str]) -> bool {
+            match (pat.first(), segs.first()) {
+                (None, None) => true,
+                (Some(&"**"), _) => {
+                    ref_match_segs(&pat[1..], segs)
+                        || (!segs.is_empty() && ref_match_segs(pat, &segs[1..]))
+                }
+                (Some(&p), Some(&s)) => {
+                    let pc: Vec<char> = p.chars().collect();
+                    let sc: Vec<char> = s.chars().collect();
+                    ref_seg(&pc, &sc) && ref_match_segs(&pat[1..], &segs[1..])
+                }
+                _ => false,
+            }
+        }
+
+        let pat_tokens = [
+            "", "a", "b", "*", "?", "**", "a*", "*a", "a?b", "a*b", "a**", "*?a", "é",
+        ];
+        let mut patterns: Vec<String> = pat_tokens.iter().map(|s| (*s).to_string()).collect();
+        for a in pat_tokens {
+            for b in pat_tokens {
+                patterns.push(format!("{a}/{b}"));
+            }
+        }
+        patterns.extend([
+            "a/**/b".to_string(),
+            "**/a/**".to_string(),
+            "**/**/**".to_string(),
+            "a/*/b".to_string(),
+            "*/**/é".to_string(),
+            "a/**/b/c".to_string(),
+        ]);
+
+        let path_tokens = ["", "a", "b", "ab", "é"];
+        let mut paths: Vec<String> = path_tokens.iter().map(|s| (*s).to_string()).collect();
+        for a in path_tokens {
+            for b in path_tokens {
+                paths.push(format!("{a}/{b}"));
+                for c in ["a", "b", "é"] {
+                    paths.push(format!("{a}/{b}/{c}"));
+                }
+            }
+        }
+
+        for pattern in &patterns {
+            let pat_segs: Vec<&str> = pattern.split('/').collect();
+            for path in &paths {
+                let path_segs: Vec<&str> = path.split('/').collect();
+                assert_eq!(
+                    glob::is_match(pattern, path),
+                    ref_match_segs(&pat_segs, &path_segs),
+                    "pattern={pattern:?} path={path:?}"
+                );
+            }
+        }
+
+        let start = std::time::Instant::now();
+        assert!(!glob::is_match(
+            "a*a*a*a*a*a*a*a*a*a*a*a*b",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+        assert!(!glob::is_match(
+            "**/**/**/**/**/**/**/**/**/**/**/z",
+            "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/y"
+        ));
+        // Generous 1 s bound avoids CI/Windows/mutants timing flakes while still catching catastrophic backtracking.
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 }
