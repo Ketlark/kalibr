@@ -9,8 +9,8 @@ pub use process::{
 };
 pub(crate) use repo::parse_worktrees;
 pub use repo::{
-    BaseBranchFacts, GitPaths, ensure_git_repo, ensure_worktree_root, git_paths, head_exists,
-    query_base_branch_facts,
+    BaseBranchFacts, DeliveryCommit, GitPaths, ensure_git_repo, ensure_worktree_root, git_paths,
+    head_exists, query_base_branch_facts, query_delivery_commits,
 };
 pub use rules::{ScratchDir, ensure_temp_dir_outside_worktree, is_valid_trailer_token};
 pub(crate) use rules::{

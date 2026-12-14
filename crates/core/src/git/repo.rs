@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
-use crate::git::process::{git_output, git_run};
+use crate::git::process::{git_output, git_run, run_git};
+use crate::git::rules::is_valid_trailer_token;
 
 /// Read-only Git facts used to detect `base_branch` during `kalibr init`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -223,6 +225,110 @@ pub(crate) fn parse_worktrees(raw: &[u8]) -> Vec<WorktreeEntry> {
     entries
 }
 
+/// Facts about a single first-parent commit in `<since>..HEAD`, used by `check --since`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeliveryCommit {
+    pub oid: String,
+    pub trailers: Vec<String>,
+    pub deleted_paths: Vec<String>,
+    pub changed_paths: Vec<String>,
+}
+
+/// Query first-parent commits in `<since_oid>..HEAD`, collecting each commit's oid,
+/// values for `trailer`, deleted paths, and all changed paths.
+pub fn query_delivery_commits(
+    repo_root: &Path,
+    since_oid: &str,
+    trailer: &str,
+) -> Result<Vec<DeliveryCommit>> {
+    if !is_valid_trailer_token(trailer) {
+        return Err(Error::InvalidConfig {
+            path: repo_root.join(CONFIG_FILE_NAME),
+            message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
+        });
+    }
+    let format_arg =
+        format!("--format=%x1e%H%x00%(trailers:key={trailer},valueonly,unfold,separator=%x1f)");
+    let range = format!("{since_oid}..HEAD");
+    let raw = run_git(
+        repo_root,
+        &[],
+        &[
+            "log",
+            "--first-parent",
+            "-m",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--name-status",
+            "-z",
+            &format_arg,
+            &range,
+            "--",
+        ],
+        &[],
+        None,
+    )?;
+    Ok(parse_delivery_commits(&raw))
+}
+
+/// Parse NUL/RS-delimited `git log --name-status -z` output produced by [`query_delivery_commits`].
+pub(crate) fn parse_delivery_commits(raw: &[u8]) -> Vec<DeliveryCommit> {
+    let mut commits = Vec::new();
+    for record in raw.split(|&b| b == 0x1e) {
+        if record.is_empty() {
+            continue;
+        }
+        let mut parts = record.split(|&b| b == 0);
+        let Some(oid_raw) = parts.next() else {
+            continue;
+        };
+        let oid = String::from_utf8_lossy(oid_raw).trim().to_string();
+        if oid.is_empty() {
+            continue;
+        }
+        let trailers = parts
+            .next()
+            .map(|raw_trailers| {
+                String::from_utf8_lossy(raw_trailers)
+                    .split('\x1f')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut deleted_paths = Vec::new();
+        let mut changed_paths = Vec::new();
+        while let Some(status_raw) = parts.next() {
+            let status_str = String::from_utf8_lossy(status_raw);
+            let status = status_str.trim();
+            if status.is_empty() {
+                continue;
+            }
+            let Some(path_raw) = parts.next() else {
+                break;
+            };
+            let path = String::from_utf8_lossy(path_raw).into_owned();
+            if path.is_empty() {
+                continue;
+            }
+            if status == "D" {
+                deleted_paths.push(path.clone());
+            }
+            changed_paths.push(path);
+        }
+
+        commits.push(DeliveryCommit {
+            oid,
+            trailers,
+            deleted_paths,
+            changed_paths,
+        });
+    }
+    commits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +419,43 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     branch: Some("refs/heads/feat/gone2".to_string()),
                     head: Some("6666666".to_string()),
                     prunable: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_delivery_commits_from_nul_and_rs_delimited_git_log() {
+        assert!(parse_delivery_commits(b"").is_empty());
+
+        let raw = concat!(
+            "\x1e1111111111111111111111111111111111111111\0\0\nD\0docs/work-items/A.md\0M\0src/my file.rs\0",
+            "\x1e2222222222222222222222222222222222222222\0  X-1 \x1f\x1f X-2 \0",
+            "\x1e3333333333333333333333333333333333333333\0A-1\0\nA\0docs/work-items/B.md\0",
+        );
+        assert_eq!(
+            parse_delivery_commits(raw.as_bytes()),
+            vec![
+                DeliveryCommit {
+                    oid: "1111111111111111111111111111111111111111".to_string(),
+                    trailers: vec![],
+                    deleted_paths: vec!["docs/work-items/A.md".to_string()],
+                    changed_paths: vec![
+                        "docs/work-items/A.md".to_string(),
+                        "src/my file.rs".to_string(),
+                    ],
+                },
+                DeliveryCommit {
+                    oid: "2222222222222222222222222222222222222222".to_string(),
+                    trailers: vec!["X-1".to_string(), "X-2".to_string()],
+                    deleted_paths: vec![],
+                    changed_paths: vec![],
+                },
+                DeliveryCommit {
+                    oid: "3333333333333333333333333333333333333333".to_string(),
+                    trailers: vec!["A-1".to_string()],
+                    deleted_paths: vec![],
+                    changed_paths: vec!["docs/work-items/B.md".to_string()],
                 },
             ]
         );

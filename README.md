@@ -10,7 +10,7 @@ One small synchronous Rust binary, with a stable JSON contract that any agent, I
 [![CI](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
-[![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-lightgrey.svg)](#status)
+[![Status: beta](https://img.shields.io/badge/status-beta-blue.svg)](#status)
 [![JSON schema v1](https://img.shields.io/badge/json-schema__version%201-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
 [Why](#why-kalibr) · [Status](#status) · [Install](#install) · [Quickstart](#quickstart) · [Concepts](#core-concepts) · [CLI](#cli-reference) · [For AI agents](#for-ai-agents) · [Architecture](#architecture) · [Contributing](#contributing)
@@ -41,25 +41,28 @@ kalibr owns exactly that layer, and nothing else:
 ## Status
 
 > [!NOTE]
-> kalibr is **pre-alpha** (`0.1.0`) and is built by dogfooding: its own backlog lives in [`docs/work-items/`](docs/work-items/), and every feature below was delivered through it.
+> kalibr is **beta** (`0.1.0`) and is built by dogfooding: its own backlog lives in [`docs/work-items/`](docs/work-items/), and every shipped feature below was delivered through it.
 
-| Command | Purpose | State |
+| Command / surface | Purpose | State |
 | --- | --- | --- |
-| `kalibr init` | Scaffold `.delivery.toml` and the work-items directory | ✅ available |
+| Prebuilt installers (`REL-DIST`) | Shell (`kalibr-installer.sh`), PowerShell (`kalibr-installer.ps1`), SHA-256 checksums, and standalone `kalibr-update` | ✅ available |
+| `kalibr init [--agents]` | Scaffold `.delivery.toml` (auto-detecting `base_branch` and `[gate]`), `<work_items_dir>`, and optionally the workflow block in `AGENTS.md` | ✅ available |
 | `kalibr config` | Print the parsed delivery contract | ✅ available |
+| `kalibr new <ID> --title <t>` | Scaffold a new work item under `<work_items_dir>` | ✅ available |
 | `kalibr ready` | List unblocked open work items | ✅ available |
 | `kalibr board` | Full board: ready, blocked, delivered, dependency cycles | ✅ available |
 | `kalibr show <ID>` | One work item with metadata and body | ✅ available |
 | `kalibr gate [--base <ref>]` | Run the repository quality gate | ✅ available |
 | `kalibr review record\|status` | Deterministic cross-family review state machine | ✅ available |
 | `kalibr finish <ID> -m <msg>` | Atomic close of an uncommitted implementation: gate, review check, then **one commit** (implementation + item removal + trailer), then fast-forward the base (`merge`) or push the branch (`pr`) | ✅ available |
-| `kalibr check` | Read-only repository and backlog linter | ✅ available |
-| `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes | 🚧 `CORE-METRICS-LEDGER` |
-| `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ `CORE-RETRO-SIGNALS` |
+| `kalibr check [--since <ref>]` | Read-only repository, backlog, Git hygiene, and `--since` delivery audit linter | ✅ available |
+| `kalibr update [--check]` | Check Git release tags and run the installed `kalibr-update` updater (with optional 24h consent prompt) | ✅ available |
 | `kalibr mcp` | Synchronous JSON-RPC stdio MCP server: the delivery loop as 8 tools | ✅ available |
-| Paseo plugin | Native board, finish button and stats in Paseo | 🚧 `ADAPTER-PASEO-PLUGIN` |
+| `kalibr stats [--days N]` | Per-model delivery metrics from Git outcomes (hidden from `--help` until implemented) | 🗺️ planned for `0.1.1` (`CORE-METRICS-LEDGER`) |
+| `kalibr retro [--days N]` | Evidence-based steering signals from the delivery ledger | 🗺️ planned for `0.1.1` (`CORE-RETRO-SIGNALS`) |
+| Paseo plugin | Finish panel (preview, then one-commit delivery) plus kalibr tools and workflow instructions for agents, in [`adapters/paseo/`](adapters/paseo/) (install from a checkout: `paseo plugin install <path>/adapters/paseo`) | ✅ available (smoke-tested on Paseo 0.21.2, see its README) |
 
-🚧 commands are already wired in the CLI and return a structured `not yet implemented` error naming the work item that tracks them. 🗺️ commands are specified in the backlog but not wired yet.
+🗺️ commands are planned for `0.1.1` (`stats` is hidden from `--help` and returns `not yet implemented`; `retro` is not wired yet).
 
 ## Install
 
@@ -120,47 +123,46 @@ cargo uninstall kalibr
 
 ## Quickstart
 
+1. **Install** using the [prebuilt installer](#prebuilt-binaries-recommended) (or `cargo install`).
+2. **Initialize** the repository contract, work-items directory, and `AGENTS.md`:
+
 ```sh
 cd your-repo
-kalibr init                      # writes .delivery.toml and docs/work-items/
+kalibr init --agents             # detects base_branch & [gate], creates .delivery.toml and docs/work-items/, updates AGENTS.md
 ```
 
-Declare your gate in `.delivery.toml`:
+If no known manifest is found (Cargo, npm/pnpm/yarn/bun, Go, pytest), `[gate]` is left commented out in `.delivery.toml`: set `command` yourself before running `kalibr gate`.
 
-```toml
-[gate]
-command = "cargo test --workspace"   # any shell command; {{base}} expands to the base ref
-```
-
-Add a work item, `docs/work-items/API-PAGINATION.md`:
-
-```markdown
-+++
-id = "API-PAGINATION"
-title = "Cursor-based pagination on /v1/orders"
-priority = "p1"
-rank = 10
-lane = "api"
-depends_on = []
-+++
-
-## Acceptance criteria
-- `GET /v1/orders?cursor=…` returns at most 100 items and a `next_cursor`.
-```
-
-Then run the loop:
+3. **Create a work item** and commit the initial delivery contract and backlog:
 
 ```sh
-git add -A && git commit -m "chore: add delivery contract and backlog"
+kalibr new API-PAGINATION --title "Cursor-based pagination on /v1/orders" --lane api --rank 10
+# Edit docs/work-items/API-PAGINATION.md to fill in acceptance criteria, then commit setup:
+git add -A && git commit -m "chore: add delivery contract and API-PAGINATION"
+```
 
-kalibr ready                     # what can be picked up right now
-kalibr show API-PAGINATION       # full spec for the implementer
+4. **Implement without committing** on a dedicated branch, and verify the gate:
+
+```sh
+kalibr ready                     # pick unblocked work
+kalibr show API-PAGINATION       # read the spec
 git switch -c api-pagination     # implement on a branch, never on the base
-# ... implement, but do not commit: finish commits for you ...
+# ... implement, but do NOT commit: finish commits for you ...
 kalibr gate                      # run the repo gate (human mode streams output)
+```
 
+5. **Record cross-family review** (when `[review].required_on` matches changed paths):
+
+```sh
+kalibr review record API-PAGINATION \
+  --impl claude-opus --reviewer gpt-5 --verdict accept
+```
+
+6. **Deliver in one commit**:
+
+```sh
 # Preview, then deliver: gate, review check, then ONE commit holding the implementation,
-# the removal of the item and the trailer, fast-forwarded onto main
+# the removal of the item and the trailer, fast-forwarded onto main (or pushed in pr mode)
 kalibr finish API-PAGINATION -m "feat(api): cursor pagination on orders" --dry-run
 kalibr finish API-PAGINATION -m "feat(api): cursor pagination on orders"
 kalibr board                     # API-PAGINATION now appears under DELIVERED
@@ -232,7 +234,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   board                   All open items, delivered IDs and dependency cycles
   show <ID>               One open work item
   gate [--base <REF>]     Run the repository quality gate
-  check                   Lint the repository contract, backlog and Git hygiene (read-only)
+  check [--since <REF>]   Lint the repository contract, backlog, Git hygiene, and optional `--since` delivery history (read-only)
   review record <ID> --impl <MODEL> --reviewer <MODEL> --verdict <V> [--rounds <N>] [--summary <S>] [--base <REF>]
                           Record a review receipt bound to the current diff
   review status <ID> [--base <REF>]
@@ -240,15 +242,16 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   update [--check]        Check for updates or run the installed updater
-  stats [--days <N>]      (planned) Delivery metrics
   mcp                     Serve the delivery loop as MCP tools over stdio (see `For AI agents`)
 ```
+
+(`stats` and `retro` are planned for `0.1.1`: `stats` is hidden from `--help` and answers `not yet implemented`, `retro` does not exist yet.)
 
 For `ready`, `board` and `show`, `--repo` must point at the top level of a Git worktree (linked worktrees are supported).
 
 ### JSON envelope
 
-Every `--json` invocation prints exactly one JSON object on stdout, including command-line usage errors (`--help` and `--version` keep their plain-text output):
+Every `--json` invocation prints exactly one JSON object on stdout, including command-line usage errors (`--help` and `--version` keep their plain-text output; `kalibr mcp` speaks JSON-RPC on stdout instead):
 
 ```jsonc
 // success
@@ -330,7 +333,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 
 **Drop-in resources.**
 
-- [`adapters/skill/SKILL.md`](adapters/skill/SKILL.md): portable skill describing the delivery loop for any agent harness.
+- [`adapters/skill/SKILL.md`](adapters/skill/SKILL.md): optional portable skill describing the delivery loop for any agent harness (authoritative channels are `AGENTS.md` via `kalibr init --agents` and `kalibr mcp`).
 - [`AGENTS.md`](AGENTS.md): invariants and style rules for agents contributing to kalibr itself.
 - `kalibr mcp`: the same operations as MCP tools, see below.
 
@@ -398,8 +401,8 @@ Design boundaries, wire contract and non-goals: [`docs/architecture.md`](docs/ar
 
 The roadmap *is* the backlog: run `kalibr board` in this repository for the live, dependency-resolved view. The broad path is:
 
-1. **Evidence**: an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
-2. **Reach**: the Paseo plugin (`ADAPTER-PASEO-PLUGIN`); the stdio MCP server already ships.
+1. **Evidence** (`0.1.1`): an append-only outcome ledger with `stats` (throughput, review verdicts, prod/test diff ratio per model, from `git show --numstat`), then `retro` steering signals (`CORE-METRICS-LEDGER`, `CORE-RETRO-SIGNALS`).
+2. **Reach**: polish the Paseo plugin after its first live run (`ADAPTER-PASEO-POLISH`); the plugin and the stdio MCP server already ship.
 
 ## Contributing
 

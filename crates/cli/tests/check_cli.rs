@@ -124,3 +124,78 @@ fn check_outside_git_repo_exits_one_with_error_envelope() {
     assert_eq!(val["ok"], false);
     assert!(val["error"].is_string());
 }
+
+#[test]
+fn check_since_wires_audit_exit_codes_and_json_envelope() {
+    let repo = TempRepo::new();
+    repo.write_config(
+        r#"work_items_dir = "docs/work-items"
+trailer = "Work-Item"
+base_branch = "main"
+
+[gate]
+command = "true"
+
+[review]
+cross_family = true
+required_on = ["crates/core/**"]
+"#,
+    );
+    repo.write_item(
+        "AUD-1",
+        "priority = \"p1\"\nrank = 1\n",
+        "Work.\n\n## Acceptance criteria\n- Done.\n",
+    );
+    repo.commit_all("chore: seed");
+    let seed = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    // Remove AUD-1 without trailer -> exit 1 with CheckReport envelope.
+    assert!(std::fs::remove_file(repo.root().join("docs/work-items/AUD-1.md")).is_ok());
+    repo.commit_all("docs(backlog): drop AUD-1");
+
+    let (json_err, human_err, unknown_json) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&repo, &["--json", "check", "--since", &seed]));
+        let h = s.spawn(|| kalibr(&repo, &["check", "--since", &seed]));
+        let u = s.spawn(|| kalibr(&repo, &["--json", "check", "--since", "no-such-ref"]));
+        match (j.join(), h.join(), u.join()) {
+            (Ok(j), Ok(h), Ok(u)) => (j, h, u),
+            _ => panic!("check --since worker panicked"),
+        }
+    });
+
+    assert_eq!(json_err.status.code(), Some(1));
+    let val = parse_json(&json_err);
+    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["data"]["ok"], false);
+    assert_eq!(val["data"]["errors"], 1);
+    assert_eq!(val["data"]["warnings"], 0);
+    assert_eq!(
+        val["data"]["findings"][0]["code"],
+        "delivery_without_trailer"
+    );
+    assert_eq!(val["data"]["findings"][0]["severity"], "error");
+    assert!(val["data"]["findings"][0]["fix_hint"].is_string());
+
+    assert_eq!(human_err.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&human_err.stdout);
+    assert!(
+        stdout.contains("error delivery_without_trailer"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("check FAILED: 1 error, 0 warnings"),
+        "{stdout}"
+    );
+
+    assert_eq!(unknown_json.status.code(), Some(1));
+    let unknown_val = parse_json(&unknown_json);
+    assert_eq!(unknown_val["schema_version"], 1);
+    assert_eq!(unknown_val["ok"], false);
+    assert!(
+        unknown_val["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("unknown `--since` ref")),
+        "{unknown_val}"
+    );
+}

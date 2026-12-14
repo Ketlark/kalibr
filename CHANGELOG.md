@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to `kalibr` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-14
+
+### Added
+- **Work-item backlog & dependency graph**: Markdown + `+++` TOML frontmatter items under `<work_items_dir>` with `kalibr new`, `kalibr ready`, `kalibr board`, and `kalibr show`, resolving delivery status from `<trailer>: <ID>` Git trailers reachable from `HEAD` and detecting dependency cycles.
+- **Repository onboarding**: `kalibr init [--force] [--agents]` with automatic detection of `base_branch` (`origin/HEAD`, `main`, `master`, or current branch) and `[gate].command` (Cargo, npm/pnpm/yarn/bun, Go, pytest), plus idempotent marker-delimited `AGENTS.md` updates and `kalibr config`.
+- **Deterministic quality gate**: `kalibr gate [--base <ref>]` executing `[gate].command` across Unix and Windows shells with `{{base}}` validation/substitution, `GIT_*` environment scrubbing, live streaming in human mode, and bounded 16 KiB stdout/stderr capture under `--json`.
+- **Cross-family review policy**: `kalibr review record|status` computing content-addressed working-tree fingerprints in a private Git index/object snapshot, classifying model vendor families (`anthropic`, `openai`, `google`, `other:*`), normalizing local branch bases, and storing receipts under `<git-common-dir>/kalibr/reviews/`.
+- **Single-commit atomic finish**: `kalibr finish <ID> -m ... [--dry-run]` driving `pre_flight → gate → review_check → commit → integrate` over standard Git commands (`git add -A`, `git rm`, `git commit`, `merge --ff-only`, `update-ref`, `push`), committing the uncommitted implementation together with work-item removal and the `<trailer>: <ID>` trailer.
+- **Repository linter & delivery audit**: `kalibr check [--since <ref>]` checking `.delivery.toml`, gate config/placeholders, backlog validity/cycles/dangling dependencies/acceptance headings, delivered branches/worktrees, and `--since <ref>` first-parent delivery history (`delivery_without_trailer`, `trailer_without_delivery`, `unreviewed_path_change`).
+- **Synchronous stdio MCP server**: `kalibr mcp` serving newline-delimited JSON-RPC 2.0 over stdin/stdout with 8 tools (`list_ready_items`, `board`, `show_item`, `check`, `run_gate`, `review_status`, `review_record`, `finish_item`).
+- **Paseo plugin** (`adapters/paseo/`): a Finish panel that previews with `finish --dry-run` and delivers in one commit, and an agent-open hook that gives agents of a kalibr repository the `kalibr mcp` tools and the workflow instructions. Installed from a checkout; smoke-tested on Paseo 0.21.2.
+- **Self-update & distribution**: `kalibr update [--check]` with a consent-based 24-hour update notice, `cargo-dist` shell/PowerShell installers, standalone `kalibr-update` updaters, SHA-256 checksums, and multi-OS release verification workflows.
+- **Stable JSON wire contract**: `schema_version = 1` envelopes across every `--json` command (`kalibr mcp` speaks JSON-RPC instead), including `--json` usage errors and stdout write-failure detection.
+- **Executable architecture invariants**: CI-enforced guards for dependency budget/pure core boundary, process-spawn confinement & `GIT_*` scrubbing, `schema_version = 1` JSON wire contracts, and self-board hygiene, plus an optional portable agent skill (`adapters/skill/SKILL.md`).
+
+### Not in this release
+- `kalibr stats` and `kalibr retro` (delivery metrics and steering signals) are planned for `0.1.1`. `stats` is hidden from `--help` and answers a structured `not yet implemented` error.

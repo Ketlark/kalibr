@@ -1,13 +1,16 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use kalibr_core::check::{CheckFinding, run_check};
+use kalibr_core::check::{CheckFinding, run_check, run_check_since};
 use kalibr_core::error::Result;
 
 use crate::output::{Envelope, write_json, write_line};
 
-pub fn check(repo: &Path, json: bool) -> Result<ExitCode> {
-    let report = run_check(repo)?;
+pub fn check(repo: &Path, json: bool, since: Option<&str>) -> Result<ExitCode> {
+    let report = match since {
+        Some(rev) => run_check_since(repo, rev)?,
+        None => run_check(repo)?,
+    };
 
     if json {
         let _ = write_json(&Envelope::ok(&report));

@@ -143,19 +143,32 @@ fn config_human_json_and_missing_error_on_stderr() {
 }
 
 #[test]
-fn stubbed_stats_emits_not_implemented_envelope_and_stderr_error() {
+fn stubbed_stats_is_hidden_from_help_and_emits_not_implemented() {
     let dir = TempDir::new("cli-stubs");
-    let (json_out, human_out) = std::thread::scope(|s| {
+    let (help_out, json_out, human_out) = std::thread::scope(|s| {
+        let help = s.spawn(|| kalibr(&dir, &["--help"]));
         let j = s.spawn(|| kalibr(&dir, &["--json", "stats", "--days", "7"]));
         let h = s.spawn(|| kalibr(&dir, &["stats"]));
+        let Ok(help) = help.join() else {
+            panic!("help worker panicked");
+        };
         let Ok(j) = j.join() else {
             panic!("stats json worker panicked");
         };
         let Ok(h) = h.join() else {
             panic!("stats human worker panicked");
         };
-        (j, h)
+        (help, j, h)
     });
+
+    assert_eq!(help_out.status.code(), Some(0));
+    let help_stdout = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        !help_stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("stats")),
+        "`stats` must be hidden from --help:\n{help_stdout}"
+    );
 
     assert_eq!(json_out.status.code(), Some(1));
     assert!(json_out.stderr.is_empty());

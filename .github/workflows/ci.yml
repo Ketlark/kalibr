@@ -54,6 +54,8 @@ jobs:
             test_warn_seconds: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -81,6 +83,25 @@ jobs:
           if [ "$elapsed" -gt "${{ matrix.test_warn_seconds }}" ]; then
             echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 10s). Investigate repeated breaches."
           fi
+      - name: delivery audit (advisory)
+        if: >-
+          matrix.os == 'ubuntu-latest' &&
+          (github.event_name == 'pull_request' ||
+           (github.event_name == 'push' &&
+            github.ref == 'refs/heads/main' &&
+            github.event.before != '0000000000000000000000000000000000000000'))
+        continue-on-error: true
+        env:
+          AUDIT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          AUDIT_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cargo build --locked --bin kalibr
+          cp target/debug/kalibr "$RUNNER_TEMP/kalibr"
+          # A pull request is checked out as a synthetic merge commit: audit the real head, and
+          # give the detached checkout the local base branch the hygiene checks look for.
+          git checkout -q --detach "$AUDIT_HEAD"
+          git show-ref --verify -q refs/heads/main || git branch -q main origin/main
+          "$RUNNER_TEMP/kalibr" check --since "$AUDIT_BASE"
 
   msrv:
     name: msrv (1.88)

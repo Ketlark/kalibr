@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{TempDir, TempRepo, git_command};
-use kalibr_core::check::{CheckReport, Severity, run_check};
+use kalibr_core::check::{CheckError, CheckReport, Severity, run_check, run_check_since};
 use kalibr_core::error::Error;
 
 const CLEAN_CONFIG: &str = r#"work_items_dir = "docs/work-items"
@@ -790,4 +790,89 @@ fn file_url(path: &Path) -> String {
     } else {
         format!("file:///{normalized}")
     }
+}
+
+#[test]
+fn check_since_audits_real_git_history_and_validates_since_ref() {
+    let repo = TempRepo::new();
+    repo.write_config(
+        r#"work_items_dir = "docs/work-items"
+trailer = "Work-Item"
+base_branch = "main"
+
+[gate]
+command = "true"
+
+[review]
+cross_family = true
+required_on = ["crates/core/**"]
+"#,
+    );
+    let body = "Work.\n\n## Acceptance criteria\n- Done.\n";
+    write_check_item(&repo, "OK-1", "p1", 1, &[], body);
+    write_check_item(&repo, "BYPASS-1", "p1", 2, &[], body);
+    repo.commit_all("chore: seed");
+    let seed = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    // Invalid syntax and unknown refs fail cleanly before scanning.
+    for bad in ["", "-main", "~/tilde", "a;b", "HEAD~1..HEAD"] {
+        assert!(
+            matches!(
+                run_check_since(repo.root(), bad),
+                Err(Error::Check(CheckError::InvalidSince { .. }))
+            ),
+            "expected InvalidSince for {bad:?}"
+        );
+    }
+    assert!(matches!(
+        run_check_since(repo.root(), "does-not-exist"),
+        Err(Error::Check(CheckError::UnknownSince { .. }))
+    ));
+
+    // Clean delivery commit (removing OK-1.md + trailer, touching required_on).
+    repo.write("crates/core/src/ok.rs", "pub fn ok() {}\n");
+    assert!(fs::remove_file(repo.root().join("docs/work-items/OK-1.md")).is_ok());
+    repo.commit_all("feat: deliver OK-1\n\nWork-Item: OK-1");
+
+    let clean_report = match run_check_since(repo.root(), &seed) {
+        Ok(r) => r,
+        Err(err) => panic!("run_check_since failed on clean history: {err}"),
+    };
+    assert!(clean_report.ok);
+    assert!(clean_report.findings.is_empty());
+
+    // 1) Delete BYPASS-1.md without trailer -> delivery_without_trailer (error).
+    assert!(fs::remove_file(repo.root().join("docs/work-items/BYPASS-1.md")).is_ok());
+    repo.commit_all("docs(backlog): drop BYPASS-1");
+    // 2) Trailer without deleting item -> trailer_without_delivery (error).
+    repo.write("README.md", "note\n");
+    repo.commit_all("chore: fake trailer\n\nWork-Item: GHOST-1");
+    // 3) Touch required_on without any trailer -> unreviewed_path_change (warn).
+    repo.write("crates/core/src/unreviewed.rs", "pub fn u() {}\n");
+    repo.commit_all("fix: direct edit");
+
+    // Without `--since`, history is NOT scanned.
+    let without_since = check(&repo);
+    assert!(without_since.ok);
+    assert!(without_since.findings.is_empty());
+
+    // With `--since`, all three findings are reported deterministically.
+    let audit_report = match run_check_since(repo.root(), &seed) {
+        Ok(r) => r,
+        Err(err) => panic!("run_check_since failed: {err}"),
+    };
+    assert!(!audit_report.ok);
+    assert_eq!(audit_report.errors, 2);
+    assert_eq!(audit_report.warnings, 1);
+    assert_eq!(
+        codes(&audit_report),
+        vec![
+            "delivery_without_trailer",
+            "trailer_without_delivery",
+            "unreviewed_path_change"
+        ]
+    );
+    assert_eq!(audit_report.findings[0].severity, Severity::Error);
+    assert_eq!(audit_report.findings[1].severity, Severity::Error);
+    assert_eq!(audit_report.findings[2].severity, Severity::Warn);
 }

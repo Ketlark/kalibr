@@ -6,9 +6,9 @@
 
 - **`crates/core` (`kalibr-core`)**: pure synchronous Rust library owning configuration (`.delivery.toml`), work-item parsing, dependency resolution, Git trailer inspection, gate execution, atomic finish orchestration, review records, and outcome metrics. It has **no CLI formatting, no UI, no network calls, and no LLM/provider code**. Internally, `crates/core/src/` is organized into:
   - a minimal **shared kernel**: `git/{mod,process,repo,rules}.rs` (single `git` spawn core and env scrubbing, shared read-only repo queries, shared ref/quoting/scratch-dir helpers), `config.rs`, and `error.rs` (root `Error` holding shared infra/config variants and wrapping slice errors via `#[error(transparent)]`);
-  - cohesive **feature slice directories**: `work_item/` (`WorkItemError`), `gate/` (`GateError`), `review/` (`ReviewError`), `check/`, `finish/`, and `metrics/`, each re-exporting its public API from `mod.rs` with private or `pub(crate)` internal submodules.
+  - cohesive **feature slice directories**: `work_item/` (`WorkItemError`), `gate/` (`GateError`), `review/` (`ReviewError`), `check/` (`CheckError`), `finish/`, and `metrics/`, each re-exporting its public API from `mod.rs` with private or `pub(crate)` internal submodules.
 - **`crates/cli` (`kalibr`)**: thin executable exposing:
-  - human and `--json` CLI subcommands (`init`, `config`, `new`, `ready`, `board`, `show`, `gate`, `finish`, `check`, `stats`, `update`);
+  - human and `--json` CLI subcommands (`init`, `config`, `new`, `ready`, `board`, `show`, `gate`, `finish`, `check`, `update`; `stats` is hidden from `--help` until `CORE-METRICS-LEDGER` is implemented);
   - `kalibr mcp`, a synchronous JSON-RPC 2.0 `stdio` MCP server backed directly by `kalibr-core`.
 - **`adapters/`**: thin integration skins that never reimplement core logic:
   - `adapters/paseo/`: Paseo plugin calling `kalibr ... --json` via `execCommand` and rendering native Paseo UI surfaces.
@@ -282,7 +282,11 @@ All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `dat
 
 ### Repository check (`kalibr check`)
 
-`kalibr check [--json]` runs deterministic, read-only health and contract checks against a Git worktree top-level (`ensure_worktree_root`; a non-repository or subdirectory returns a top-level `Error::Git` / `ok: false` envelope). Every contract, backlog, and Git hygiene issue is reported as a structured finding so independent checks still execute.
+`kalibr check [--since <ref>] [--json]` runs deterministic, read-only health and contract checks against a Git worktree top-level (`ensure_worktree_root`; a non-repository or subdirectory returns a top-level `Error::Git` / `ok: false` envelope). Every contract, backlog, and Git hygiene issue is reported as a structured finding so independent checks still execute.
+
+When `--since <ref>` is given, `check` also audits the first-parent commit history in `<ref>..HEAD` on the current branch (without `--since`, commit history is not scanned for delivery audit findings). `--since` is validated with the ref rules of the gate/review base (`non-empty`, no leading `-` or `~`, characters in `[A-Za-z0-9._/@~-]`) and additionally rejects `..` (a range is not a ref) and must resolve to an existing commit (`CheckError::InvalidSince` / `CheckError::UnknownSince`, emitted as a top-level error / `ok: false` envelope).
+
+**Scope and limits of `--since`:** the audit catches accidental bypasses (deleted work-item files without a matching trailer, trailers without an item removal, and unreviewed changes to `[review].required_on` paths without any delivery trailer) on the current branch's first-parent history; it cannot prove that a delivery actually went through `kalibr finish` (commits and trailers can be crafted by hand).
 
 - **`--json` mode**: emits `Envelope<CheckReport>` with `ok: true` even when `data.errors > 0` (`data.ok` is `data.errors == 0`).
 - **Human mode**: prints one line per finding (`error|warn <code> <subject>: <message> (hint: <fix_hint>)`) followed by a summary line.
@@ -325,6 +329,9 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 - `item_missing_acceptance` (`warn`): an open work item with a non-empty body and no Markdown heading line matching `acceptance criteria` (case-insensitive, ignoring fenced code blocks).
 - `branch_delivered` (`warn`): a local branch other than `base_branch` and the current branch that is merged into `base_branch` and whose tip commit carries a `<trailer>: <ID>` trailer (`fix_hint`: `git branch -d <name>`, POSIX single-quoted when needed).
 - `worktree_delivered` (`warn`): a non-prunable linked worktree (excluding the current worktree) checked out on such a branch (`fix_hint`: `git worktree remove <path>`, POSIX single-quoted when needed).
+- `delivery_without_trailer` (`error`, `--since` only): a commit deleted `<work_items_dir>/<ID>.md` without carrying `<trailer>: <ID>`.
+- `trailer_without_delivery` (`error`, `--since` only): a commit carries `<trailer>: <ID>` without deleting `<work_items_dir>/<ID>.md`.
+- `unreviewed_path_change` (`warn`, `--since` only): a commit touches at least one path matching `[review].required_on` and carries no delivery trailer at all.
 
 ## 4. JSON wire contract (`--json`)
 

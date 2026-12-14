@@ -39,6 +39,70 @@ pub struct ReviewConfig {
     pub required_on: Vec<String>,
 }
 
+impl ReviewConfig {
+    /// `true` iff `path` (repo-relative, `/`-separated) matches any glob in `required_on`.
+    pub fn matches_path(&self, path: &str) -> bool {
+        self.required_on
+            .iter()
+            .any(|pattern| glob_matches(pattern, path))
+    }
+}
+
+/// Pure glob matcher for `required_on` patterns over `/`-separated repo-relative paths.
+///
+/// - `*` matches any run of characters except `/`
+/// - `?` matches exactly one character except `/`
+/// - a path segment that is exactly `**` matches zero or more whole segments
+pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pat: Vec<&str> = pattern.split('/').collect();
+    let segs: Vec<&str> = path.split('/').collect();
+    let (p, s) = (pat.len(), segs.len());
+    // table[i][j]: pat[i..] matches segs[j..]
+    let mut table = vec![vec![false; s + 1]; p + 1];
+    table[p][s] = true;
+    for i in (0..p).rev() {
+        for j in (0..=s).rev() {
+            table[i][j] = if pat[i] == "**" {
+                table[i + 1][j] || (j < s && table[i][j + 1])
+            } else {
+                j < s && glob_segment_match(pat[i], segs[j]) && table[i + 1][j + 1]
+            };
+        }
+    }
+    table[0][0]
+}
+
+fn glob_segment_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        match p.get(pi) {
+            Some('*') => {
+                star = Some((pi, ti));
+                pi += 1;
+            }
+            Some(&c) if c == '?' || Some(&c) == t.get(ti) => {
+                pi += 1;
+                ti += 1;
+            }
+            _ => match star {
+                Some((star_pi, star_ti)) => {
+                    pi = star_pi + 1;
+                    ti = star_ti + 1;
+                    star = Some((star_pi, star_ti + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    while p.get(pi) == Some(&'*') {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 impl Default for ReviewConfig {
     fn default() -> Self {
         Self {

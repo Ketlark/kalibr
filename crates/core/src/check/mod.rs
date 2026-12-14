@@ -1,3 +1,4 @@
+mod audit;
 mod backlog;
 mod gate_lint;
 mod git_hygiene;
@@ -6,14 +7,29 @@ use std::fmt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
-use crate::git::ensure_worktree_root;
+use crate::git::{
+    ensure_worktree_root, git_output, head_exists, query_delivery_commits, validate_base_ref,
+};
 
+use audit::audit_delivery_commits;
 use backlog::check_backlog;
 use gate_lint::check_gate;
 use git_hygiene::{check_base_branch, check_git_hygiene};
+
+#[derive(Debug, Error)]
+pub enum CheckError {
+    #[error(
+        "invalid `--since` ref `{since}`: must be non-empty, not start with `-` or `~`, must not contain `..`, and contain only `[A-Za-z0-9._/@~-]`"
+    )]
+    InvalidSince { since: String },
+
+    #[error("unknown `--since` ref `{since}`: does not resolve to an existing commit")]
+    UnknownSince { since: String },
+}
 
 /// Severity of a repository check finding.
 /// Ordered with `Error` before `Warn` so findings sort errors-first.
@@ -100,7 +116,48 @@ impl CheckReport {
 /// command fails). Every contract, backlog, and Git hygiene issue is reported as a finding so
 /// independent checks still run.
 pub fn run_check(repo_root: &Path) -> Result<CheckReport> {
+    run_check_inner(repo_root, None)
+}
+
+/// Same as [`run_check`], plus an audit of first-parent commits in `<since>..HEAD`.
+/// Fails with [`CheckError`] when `since` is syntactically invalid or does not resolve to a commit.
+pub fn run_check_since(repo_root: &Path, since: &str) -> Result<CheckReport> {
+    run_check_inner(repo_root, Some(since))
+}
+
+fn resolve_since_ref(repo_root: &Path, since: &str) -> Result<String> {
+    if validate_base_ref(since).is_err() || since.contains("..") {
+        return Err(CheckError::InvalidSince {
+            since: since.to_string(),
+        }
+        .into());
+    }
+    if !head_exists(repo_root)? {
+        return Err(Error::Git {
+            command: "git rev-parse HEAD".to_string(),
+            message: "HEAD does not resolve to a readable commit".to_string(),
+        });
+    }
+    let spec = format!("{since}^{{commit}}");
+    let Ok(out) = git_output(repo_root, &["rev-parse", "--verify", "--quiet", &spec]) else {
+        return Err(CheckError::UnknownSince {
+            since: since.to_string(),
+        }
+        .into());
+    };
+    let resolved = out.trim();
+    if resolved.is_empty() || resolved.contains('\n') {
+        return Err(CheckError::UnknownSince {
+            since: since.to_string(),
+        }
+        .into());
+    }
+    Ok(resolved.to_string())
+}
+
+fn run_check_inner(repo_root: &Path, since: Option<&str>) -> Result<CheckReport> {
     let top_level = ensure_worktree_root(repo_root)?;
+    let since_oid = since.map(|s| resolve_since_ref(repo_root, s)).transpose()?;
     let mut findings = Vec::new();
 
     let config = match ProjectConfig::load(repo_root) {
@@ -132,6 +189,10 @@ pub fn run_check(repo_root: &Path) -> Result<CheckReport> {
                 let mut local = Vec::new();
                 if let Some(resolved_base) = check_base_branch(repo_root, &config, &mut local) {
                     check_git_hygiene(repo_root, &top_level, &config, &resolved_base, &mut local)?;
+                }
+                if let Some(oid) = since_oid.as_deref() {
+                    let commits = query_delivery_commits(repo_root, oid, &config.trailer)?;
+                    local.extend(audit_delivery_commits(&commits, &config));
                 }
                 Ok(local)
             });

@@ -56,5 +56,5 @@ Tests that touch Git must create isolated temporary repositories under `std::env
 
 ## Commits & work items
 - Follow Conventional Commits (`<type>(<scope>): <subject>`).
-- When delivering a work item from `docs/work-items/<ID>.md`, remove that file in the delivery commit and include the trailer `Work-Item: <ID>`.
+- Lots are delivered with `kalibr finish <ID> -m "<type>(<scope>): <subject>"` from the lot's worktree (one commit: implementation + fiche removal from `docs/work-items/<ID>.md` + `Work-Item: <ID>` trailer); never commit or merge a lot by hand.
 - Never commit, push, or start a work item without explicit user approval.

@@ -51,7 +51,11 @@ enum Command {
     /// Show the parsed project delivery contract (`.delivery.toml`).
     Config,
     /// Run read-only repository health and delivery contract checks.
-    Check,
+    Check {
+        /// Audit first-parent delivery commits in `<REF>..HEAD`.
+        #[arg(long, value_name = "REF")]
+        since: Option<String>,
+    },
     /// Scaffold a new work item Markdown file under `<work_items_dir>`.
     New {
         id: String,
@@ -99,6 +103,7 @@ enum Command {
         dry_run: bool,
     },
     /// Show empirical delivery metrics (throughput, per-model success/speed, review verdicts, diff ratio).
+    #[command(hide = true)]
     Stats {
         #[arg(long, default_value_t = 14)]
         days: u32,
@@ -248,7 +253,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Check => Ok(check_cmd::check(&cli.repo, cli.json)?),
+        Command::Check { since } => Ok(check_cmd::check(&cli.repo, cli.json, since.as_deref())?),
         Command::New {
             id,
             title,
