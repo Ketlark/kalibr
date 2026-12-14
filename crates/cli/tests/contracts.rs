@@ -313,6 +313,25 @@ fn check_new_contract(envelope: &Value) -> Result<(), String> {
     check_work_item_contract("new.data", data)
 }
 
+fn check_update_check_contract(envelope: &Value) -> Result<(), String> {
+    let data = check_ok_envelope("update --check", envelope)?;
+    let obj = check_exact_keys(
+        "update.data",
+        data,
+        &["current", "install_method", "latest", "update_available"],
+    )?;
+    require_str("update.data", obj, "current")?;
+    require_nullable_str("update.data", obj, "latest")?;
+    require_bool("update.data", obj, "update_available")?;
+    let method = require_str("update.data", obj, "install_method")?;
+    if !matches!(method, "installer" | "cargo" | "unknown") {
+        return Err(breaking_change(format!(
+            "`update.data.install_method` has unexpected value `{method}`"
+        )));
+    }
+    Ok(())
+}
+
 fn check_check_contract(envelope: &Value) -> Result<(), String> {
     let data = check_ok_envelope("check", envelope)?;
     let obj = check_exact_keys(
@@ -863,6 +882,35 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
 }
 
 #[test]
+fn guard_3_update_wire_contract_schema_v1() {
+    let dir = TempDir::new("contract-update");
+    let bare = dir.path().join("remote.git");
+    let bare_str = bare.to_str().unwrap_or_default();
+    let init_out = common::git_command()
+        .args(["init", "-q", "--bare", bare_str])
+        .output()
+        .unwrap_or_else(|e| panic!("git init --bare failed: {e}"));
+    assert!(init_out.status.success());
+
+    let seed = TempRepo::new();
+    seed.commit_empty("seed");
+    seed.git(&["tag", "v99.0.0"]);
+    seed.git(&["push", "-q", bare_str, "HEAD:refs/heads/main", "--tags"]);
+
+    let args = ["--json", "update", "--check"];
+    let out = common::kalibr_command(&dir)
+        .env("KALIBR_UPDATE_REPO", &bare)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("kalibr update --check failed: {e}"));
+    assert!(out.status.success(), "update --check failed");
+    let json = parse_json(&out, &args);
+    if let Err(msg) = check_update_check_contract(&json) {
+        panic!("{msg}");
+    }
+}
+
+#[test]
 fn guard_3_negative_fixtures_catch_contract_breaks() {
     let valid_item = json!({
         "meta": {
@@ -1225,5 +1273,54 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                     && !msg.contains("document in docs/architecture.md")
         ),
         "expected retyped ready.data.items to fail, got {res:?}"
+    );
+
+    // Update added, removed, and invalid install_method fixtures.
+    let update_added = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "current": "0.1.0",
+            "latest": "0.2.0",
+            "update_available": true,
+            "install_method": "installer",
+            "extra": 1
+        }
+    });
+    let res = check_update_check_contract(&update_added);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("added")
+                    && msg.contains("extra")
+                    && msg.contains("update.data")
+                    && msg.contains("document in docs/architecture.md")
+                    && msg.contains("update contracts.rs")
+                    && !msg.contains("bump schema_version")
+        ),
+        "expected added key in update.data to fail, got {res:?}"
+    );
+
+    let update_bad_method = json!({
+        "schema_version": 1,
+        "ok": true,
+        "data": {
+            "current": "0.1.0",
+            "latest": null,
+            "update_available": false,
+            "install_method": "brew"
+        }
+    });
+    let res = check_update_check_contract(&update_bad_method);
+    assert!(
+        matches!(
+            &res,
+            Err(msg)
+                if msg.contains("breaking change")
+                    && msg.contains("install_method")
+                    && msg.contains("bump schema_version")
+        ),
+        "expected unknown install_method to fail, got {res:?}"
     );
 }

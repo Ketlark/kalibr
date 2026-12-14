@@ -239,6 +239,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
                           Evaluate the review policy for the current diff
   finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
+  update [--check]        Check for updates or run the installed updater
   stats [--days <N>]      (planned) Delivery metrics
   mcp                     Serve the delivery loop as MCP tools over stdio (see `For AI agents`)
 ```

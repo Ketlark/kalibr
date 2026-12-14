@@ -238,7 +238,7 @@ jobs:
 
           echo "- Scratch repo \`kalibr init\` + \`kalibr check\`: passed" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upgrade via kalibr-update and verify new version (Unix)
+      - name: Upgrade and verify new version (Unix)
         if: runner.os != 'Windows' && steps.tags.outputs.previous_tag != ''
         shell: bash
         env:
@@ -252,14 +252,23 @@ jobs:
           trap 'rm -f "$updater_log"' EXIT
 
           set +e
-          kalibr-update --tag "$TARGET_TAG" >"$updater_log" 2>&1
-          updater_status=$?
+          if kalibr update --help >/dev/null 2>&1; then
+            echo "Running kalibr update" >"$updater_log"
+            kalibr update >>"$updater_log" 2>&1
+            updater_status=$?
+            updater_cmd="kalibr update"
+          else
+            echo "Falling back to kalibr-update --tag ${TARGET_TAG}" >"$updater_log"
+            kalibr-update --tag "$TARGET_TAG" >>"$updater_log" 2>&1
+            updater_status=$?
+            updater_cmd="kalibr-update --tag ${TARGET_TAG}"
+          fi
           set -e
 
           cat "$updater_log"
           {
             echo ""
-            echo "#### Updater Output (\`kalibr-update --tag ${TARGET_TAG}\`, exit ${updater_status})"
+            echo "#### Updater Output (\`${updater_cmd}\`, exit ${updater_status})"
             echo '```text'
             cat "$updater_log"
             echo '```'
@@ -284,7 +293,7 @@ jobs:
             exit 1
           fi
 
-      - name: Upgrade via kalibr-update and verify new version (Windows)
+      - name: Upgrade and verify new version (Windows)
         if: runner.os == 'Windows' && steps.tags.outputs.previous_tag != ''
         shell: pwsh
         env:
@@ -294,13 +303,30 @@ jobs:
           AXOUPDATER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Continue"
-          $updaterOutput = (& kalibr-update --tag $env:TARGET_TAG 2>&1 | Out-String)
-          $updaterExit = $LASTEXITCODE
+          & kalibr update --help *> $null
+          if ($LASTEXITCODE -eq 0) {
+            $updaterCmd = "kalibr update"
+            $updaterOutput = (& kalibr update 2>&1 | Out-String)
+            $updaterExit = $LASTEXITCODE
+            if ($updaterExit -eq 0) {
+              $deadline = (Get-Date).AddMinutes(5)
+              while ((Get-Date) -lt $deadline) {
+                if (-not (Get-Process -Name "kalibr-update" -ErrorAction SilentlyContinue)) {
+                  break
+                }
+                Start-Sleep -Seconds 2
+              }
+            }
+          } else {
+            $updaterCmd = "kalibr-update --tag $env:TARGET_TAG"
+            $updaterOutput = (& kalibr-update --tag $env:TARGET_TAG 2>&1 | Out-String)
+            $updaterExit = $LASTEXITCODE
+          }
           Write-Host $updaterOutput
 
           @(
             ""
-            "#### Updater Output (``kalibr-update --tag $env:TARGET_TAG``, exit $updaterExit)"
+            "#### Updater Output (``$updaterCmd``, exit $updaterExit)"
             '```text'
             $updaterOutput.TrimEnd()
             '```'

@@ -4,8 +4,8 @@ mod rules;
 
 pub(crate) use process::run_git;
 pub use process::{
-    GIT_CONFIG_OVERRIDE_ENV, GIT_REPO_SELECTION_ENV, GitRun, git_output, git_run, inert_git_config,
-    scrub_git_env,
+    GIT_CONFIG_OVERRIDE_ENV, GIT_REPO_SELECTION_ENV, GitRun, git_output, git_run,
+    git_run_with_timeout, inert_git_config, scrub_git_env,
 };
 pub(crate) use repo::parse_worktrees;
 pub use repo::{

@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 
@@ -77,11 +79,12 @@ enum GitStdin<'a> {
 
 /// Single private spawn core for every `git` subprocess in `kalibr-core`.
 fn spawn_git<V: AsRef<OsStr>>(
-    repo_root: &Path,
+    repo_root: Option<&Path>,
     config: &[String],
     args: &[&str],
     env: &[(&str, V)],
     stdin: GitStdin<'_>,
+    timeout: Option<Duration>,
 ) -> Result<Output> {
     let command = format!("git {}", args.join(" "));
     let mut cmd = Command::new("git");
@@ -89,16 +92,19 @@ fn spawn_git<V: AsRef<OsStr>>(
     for (key, value) in env {
         cmd.env(key, value);
     }
-    cmd.arg("-C").arg(repo_root).args(config).args(args);
+    if let Some(root) = repo_root {
+        cmd.arg("-C").arg(root);
+    }
+    cmd.args(config).args(args);
 
     let (stdio, pipe_mode) = match stdin {
-        GitStdin::Output => {
+        GitStdin::Output if timeout.is_none() => {
             return cmd.output().map_err(|source| Error::Git {
                 command,
                 message: format!("failed to spawn git: {source}"),
             });
         }
-        GitStdin::Null => (Stdio::null(), None),
+        GitStdin::Output | GitStdin::Null => (Stdio::null(), None),
         GitStdin::CheckedPipe(bytes) => (Stdio::piped(), Some(bytes)),
     };
 
@@ -126,9 +132,117 @@ fn spawn_git<V: AsRef<OsStr>>(
         }
     }
 
-    child.wait_with_output().map_err(|source| Error::Git {
-        command,
-        message: format!("failed to wait for git: {source}"),
+    match timeout {
+        Some(limit) => wait_with_timeout(child, &command, limit),
+        None => child.wait_with_output().map_err(|source| Error::Git {
+            command,
+            message: format!("failed to wait for git: {source}"),
+        }),
+    }
+}
+
+enum PipeStream {
+    Stdout,
+    Stderr,
+}
+
+fn spawn_pipe_reader(
+    name: &str,
+    pipe: Option<impl Read + Send + 'static>,
+    stream: PipeStream,
+    tx: mpsc::Sender<(PipeStream, Vec<u8>)>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut reader) = pipe {
+                let _ = reader.read_to_end(&mut buf);
+            }
+            let _ = tx.send((stream, buf));
+        })
+        .map(|_| ())
+}
+
+fn wait_with_timeout(mut child: Child, command: &str, timeout: Duration) -> Result<Output> {
+    let (tx, rx) = mpsc::channel();
+    if let Err(err) = spawn_pipe_reader(
+        "kalibr-git-stdout",
+        child.stdout.take(),
+        PipeStream::Stdout,
+        tx.clone(),
+    ) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::Git {
+            command: command.to_string(),
+            message: format!("failed to spawn git stdout reader thread: {err}"),
+        });
+    }
+    if let Err(err) = spawn_pipe_reader(
+        "kalibr-git-stderr",
+        child.stderr.take(),
+        PipeStream::Stderr,
+        tx,
+    ) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::Git {
+            command: command.to_string(),
+            message: format!("failed to spawn git stderr reader thread: {err}"),
+        });
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut poll_interval = Duration::from_millis(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::Git {
+                        command: command.to_string(),
+                        message: format!("timed out after {} ms", timeout.as_millis()),
+                    });
+                }
+                std::thread::sleep(poll_interval.min(deadline - now));
+                poll_interval = (poll_interval * 2).min(Duration::from_millis(25));
+            }
+            Err(source) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Git {
+                    command: command.to_string(),
+                    message: format!("failed to wait for git: {source}"),
+                });
+            }
+        }
+    };
+
+    let mut stdout = None;
+    let mut stderr = None;
+    while stdout.is_none() || stderr.is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok((PipeStream::Stdout, buf)) => stdout = Some(buf),
+            Ok((PipeStream::Stderr, buf)) => stderr = Some(buf),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(Error::Git {
+                    command: command.to_string(),
+                    message: format!("timed out after {} ms", timeout.as_millis()),
+                });
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    Ok(Output {
+        status,
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
     })
 }
 
@@ -162,7 +276,7 @@ pub(crate) fn run_git(
         Some(bytes) => GitStdin::CheckedPipe(bytes),
         None => GitStdin::Null,
     };
-    let output = spawn_git(repo_root, config, args, env, mode)?;
+    let output = spawn_git(Some(repo_root), config, args, env, mode, None)?;
     require_success(args, output)
 }
 
@@ -170,7 +284,7 @@ pub(crate) fn run_git(
 /// Fails with `Error::Git` on spawn failure or non-zero exit (stderr trimmed in the message).
 pub fn git_output(repo_root: &Path, args: &[&str]) -> Result<String> {
     let env: [(&str, &str); 0] = [];
-    let output = spawn_git(repo_root, &[], args, &env, GitStdin::Output)?;
+    let output = spawn_git(Some(repo_root), &[], args, &env, GitStdin::Output, None)?;
     let stdout = require_success(args, output)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
@@ -212,7 +326,23 @@ impl GitRun {
 /// stdin. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor` or
 /// `git commit` branch on it; only a spawn failure is an `Error::Git`.
 pub fn git_run(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<GitRun> {
-    let output = spawn_git(repo_root, &[], args, env, GitStdin::Output)?;
+    let output = spawn_git(Some(repo_root), &[], args, env, GitStdin::Output, None)?;
+    Ok(GitRun {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// Run `git` (with `-C <repo_root>` when provided) with `env` applied after the environment scrub,
+/// null stdin, and a wall-clock `timeout`. On timeout, kills the child and returns `Error::Git`.
+pub fn git_run_with_timeout(
+    repo_root: Option<&Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<GitRun> {
+    let output = spawn_git(repo_root, &[], args, env, GitStdin::Null, Some(timeout))?;
     Ok(GitRun {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

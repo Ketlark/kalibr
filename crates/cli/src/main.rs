@@ -4,14 +4,16 @@ mod gate_cmd;
 mod mcp;
 mod output;
 mod review_cmd;
+mod update;
 mod work_items_cmd;
 
+use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use kalibr_core::config::{ProjectConfig, upsert_agents_md};
-use kalibr_core::error::{Error, Result};
+use kalibr_core::error::Error;
 use kalibr_core::work_item::NewWorkItemInput;
 
 use crate::output::{Envelope, output_failed, wants_json, write_err_line, write_json, write_line};
@@ -101,8 +103,41 @@ enum Command {
         #[arg(long, default_value_t = 14)]
         days: u32,
     },
+    /// Check for a newer kalibr release or run the installed updater.
+    Update {
+        /// Only check for updates without running the updater.
+        #[arg(long)]
+        check: bool,
+    },
     /// Start the synchronous JSON-RPC stdio MCP server for AI coding agents (serves `--repo`).
     Mcp,
+}
+
+#[derive(Debug)]
+enum CliError {
+    Core(Error),
+    Message(String),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(err) => err.fmt(f),
+            Self::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl From<Error> for CliError {
+    fn from(err: Error) -> Self {
+        Self::Core(err)
+    }
+}
+
+impl From<String> for CliError {
+    fn from(msg: String) -> Self {
+        Self::Message(msg)
+    }
 }
 
 fn main() -> ExitCode {
@@ -125,6 +160,9 @@ fn main() -> ExitCode {
         // The caller never received the result: report it and override any other exit code.
         let _ = write_err_line("error: failed to write output to stdout");
         return ExitCode::FAILURE;
+    }
+    if code == ExitCode::SUCCESS {
+        update::maybe_run_update_notice(&cli.command, cli.json);
     }
     code
 }
@@ -151,7 +189,7 @@ fn usage_error(err: &clap::Error) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run(cli: &Cli) -> Result<ExitCode> {
+fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
     match &cli.command {
         Command::Init { force, agents } => {
             let report = ProjectConfig::init_in(&cli.repo, *force)?;
@@ -210,7 +248,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Check => check_cmd::check(&cli.repo, cli.json),
+        Command::Check => Ok(check_cmd::check(&cli.repo, cli.json)?),
         Command::New {
             id,
             title,
@@ -218,32 +256,44 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             rank,
             lane,
             depends_on,
-        } => work_items_cmd::new_item(
-            &cli.repo,
-            cli.json,
-            NewWorkItemInput {
-                id: id.clone(),
-                title: title.clone(),
-                priority: (*priority).into(),
-                rank: *rank,
-                lane: lane.clone(),
-                depends_on: depends_on.clone(),
-            },
-        )
-        .map(|()| ExitCode::SUCCESS),
-        Command::Ready => work_items_cmd::ready(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
-        Command::Board => work_items_cmd::board(&cli.repo, cli.json).map(|()| ExitCode::SUCCESS),
-        Command::Show { id } => {
-            work_items_cmd::show(&cli.repo, cli.json, id).map(|()| ExitCode::SUCCESS)
+        } => {
+            work_items_cmd::new_item(
+                &cli.repo,
+                cli.json,
+                NewWorkItemInput {
+                    id: id.clone(),
+                    title: title.clone(),
+                    priority: (*priority).into(),
+                    rank: *rank,
+                    lane: lane.clone(),
+                    depends_on: depends_on.clone(),
+                },
+            )?;
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Gate { base } => gate_cmd::gate(&cli.repo, cli.json, base.as_deref()),
-        Command::Review { action } => review_cmd::review(&cli.repo, cli.json, action),
+        Command::Ready => {
+            work_items_cmd::ready(&cli.repo, cli.json)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Board => {
+            work_items_cmd::board(&cli.repo, cli.json)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Show { id } => {
+            work_items_cmd::show(&cli.repo, cli.json, id)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Gate { base } => Ok(gate_cmd::gate(&cli.repo, cli.json, base.as_deref())?),
+        Command::Review { action } => Ok(review_cmd::review(&cli.repo, cli.json, action)?),
         Command::Finish {
             id,
             message,
             dry_run,
-        } => finish_cmd::finish(&cli.repo, cli.json, id, message, *dry_run),
-        Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER")),
+        } => Ok(finish_cmd::finish(
+            &cli.repo, cli.json, id, message, *dry_run,
+        )?),
+        Command::Stats { .. } => Err(not_implemented("stats", "CORE-METRICS-LEDGER").into()),
+        Command::Update { check } => Ok(update::update(cli.json, *check)?),
         Command::Mcp => match mcp::serve(&cli.repo) {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(err) => {
