@@ -3,6 +3,7 @@ name = "kalibr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 description = "CLI and MCP server for kalibr — Git-native, model-agnostic delivery engine."
 

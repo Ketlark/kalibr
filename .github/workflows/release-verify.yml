@@ -1,0 +1,325 @@
+name: Release Verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to install and verify (e.g. v0.1.0-rc.1 or v0.1.0)"
+        required: true
+        type: string
+      previous_version:
+        description: "Optional previous release tag to install first and upgrade from via kalibr-update"
+        required: false
+        default: ""
+        type: string
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_PREVIOUS_VERSION: ${{ inputs.previous_version }}
+      WORKFLOW_RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      REPO_SLUG: ${{ github.repository }}
+    steps:
+      - name: Resolve target and initial release tags
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+
+          tag_regex='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+
+          # Returns 0 iff SemVer tag $1 is strictly less than SemVer tag $2.
+          semver_lt() {
+            local a="${1#v}" b="${2#v}"
+            local a_core="${a%%-*}" b_core="${b%%-*}"
+            local a_pre="" b_pre=""
+            [[ "$a" == *-* ]] && a_pre="${a#*-}"
+            [[ "$b" == *-* ]] && b_pre="${b#*-}"
+
+            local a_maj a_min a_pat b_maj b_min b_pat
+            IFS="." read -r a_maj a_min a_pat <<< "$a_core"
+            IFS="." read -r b_maj b_min b_pat <<< "$b_core"
+
+            local i
+            for i in "$a_maj:$b_maj" "$a_min:$b_min" "$a_pat:$b_pat"; do
+              local x="${i%%:*}" y="${i##*:}"
+              if (( 10#$x < 10#$y )); then return 0; fi
+              if (( 10#$x > 10#$y )); then return 1; fi
+            done
+
+            # Core versions equal: prerelease < release
+            if [[ -z "$a_pre" && -z "$b_pre" ]]; then return 1; fi
+            if [[ -z "$a_pre" ]]; then return 1; fi
+            if [[ -z "$b_pre" ]]; then return 0; fi
+
+            local -a ap bp
+            IFS="." read -r -a ap <<< "$a_pre"
+            IFS="." read -r -a bp <<< "$b_pre"
+            local max=$(( ${#ap[@]} > ${#bp[@]} ? ${#ap[@]} : ${#bp[@]} ))
+            for (( i = 0; i < max; i++ )); do
+              if (( i >= ${#ap[@]} )); then return 0; fi
+              if (( i >= ${#bp[@]} )); then return 1; fi
+              local p="${ap[$i]}" q="${bp[$i]}"
+              [[ "$p" == "$q" ]] && continue
+              local p_num=0 q_num=0
+              [[ "$p" =~ ^[0-9]+$ ]] && p_num=1
+              [[ "$q" =~ ^[0-9]+$ ]] && q_num=1
+              if (( p_num && q_num )); then
+                if (( 10#$p < 10#$q )); then return 0; else return 1; fi
+              elif (( p_num != q_num )); then
+                if (( p_num )); then return 0; else return 1; fi
+              else
+                if [[ "$p" < "$q" ]]; then return 0; else return 1; fi
+              fi
+            done
+            return 1
+          }
+
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            target_tag="$INPUT_VERSION"
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            target_tag="$WORKFLOW_RUN_HEAD_BRANCH"
+          else
+            echo "::error::Unable to determine release tag for event '$EVENT_NAME'"
+            exit 1
+          fi
+
+          if [[ ! "$target_tag" =~ $tag_regex ]]; then
+            echo "::error::Invalid target tag '$target_tag' (expected vMAJOR.MINOR.PATCH[-PRERELEASE])"
+            exit 1
+          fi
+
+          previous_tag="${INPUT_PREVIOUS_VERSION:-}"
+          if [ -n "$previous_tag" ]; then
+            if [[ ! "$previous_tag" =~ $tag_regex ]]; then
+              echo "::error::Invalid previous_version tag '$previous_tag' (expected vMAJOR.MINOR.PATCH[-PRERELEASE])"
+              exit 1
+            fi
+            if ! semver_lt "$previous_tag" "$target_tag"; then
+              echo "::error::previous_version '$previous_tag' must be strictly older than version '$target_tag'"
+              exit 1
+            fi
+            initial_tag="$previous_tag"
+          else
+            initial_tag="$target_tag"
+          fi
+
+          {
+            echo "target_tag=$target_tag"
+            echo "target_version=${target_tag#v}"
+            echo "previous_tag=$previous_tag"
+            echo "initial_tag=$initial_tag"
+            echo "initial_version=${initial_tag#v}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install release via shell installer (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          INITIAL_TAG: ${{ steps.tags.outputs.initial_tag }}
+          INITIAL_VERSION: ${{ steps.tags.outputs.initial_version }}
+          TARGET_TAG: ${{ steps.tags.outputs.target_tag }}
+        run: |
+          set -euo pipefail
+          installer_url="https://github.com/${REPO_SLUG}/releases/download/${INITIAL_TAG}/kalibr-installer.sh"
+          echo "Installing from $installer_url"
+          curl --proto '=https' --tlsv1.2 -LsSf "$installer_url" | sh
+
+          bin_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$bin_dir:$PATH"
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+          kalibr_path="$(command -v kalibr)"
+          updater_path="$(command -v kalibr-update)"
+          actual_version="$(kalibr --version)"
+          expected_version="kalibr ${INITIAL_VERSION}"
+          echo "kalibr_path=$kalibr_path"
+          echo "updater_path=$updater_path"
+          echo "kalibr --version -> $actual_version"
+
+          if [ "$actual_version" != "$expected_version" ]; then
+            echo "::error::Expected '$expected_version', got '$actual_version'"
+            exit 1
+          fi
+
+          receipt_path="${XDG_CONFIG_HOME:-$HOME/.config}/kalibr/kalibr-receipt.json"
+          {
+            echo "### Release Verification (${RUNNER_OS})"
+            echo "- Target tag: \`${TARGET_TAG}\`"
+            echo "- Initial tag installed: \`${INITIAL_TAG}\`"
+            echo "- \`kalibr\` path: \`${kalibr_path}\`"
+            echo "- \`kalibr-update\` path: \`${updater_path}\`"
+            echo "- Receipt path: \`${receipt_path}\` (exists: $([ -f "$receipt_path" ] && echo yes || echo no))"
+            echo "- Initial \`kalibr --version\`: \`${actual_version}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install release via PowerShell installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          INITIAL_TAG: ${{ steps.tags.outputs.initial_tag }}
+          INITIAL_VERSION: ${{ steps.tags.outputs.initial_version }}
+          TARGET_TAG: ${{ steps.tags.outputs.target_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installerUrl = "https://github.com/$env:REPO_SLUG/releases/download/$env:INITIAL_TAG/kalibr-installer.ps1"
+          Write-Host "Installing from $installerUrl"
+          $script = Invoke-RestMethod -Uri $installerUrl
+          Invoke-Expression $script
+
+          $binDir = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME "bin" } else { Join-Path $HOME ".cargo\bin" }
+          if (Test-Path $binDir) {
+            $env:PATH = "$binDir;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $binDir
+          }
+
+          $kalibrPath = (Get-Command kalibr).Source
+          $updaterPath = (Get-Command kalibr-update).Source
+          $actualVersion = (& kalibr --version).Trim()
+          $expectedVersion = "kalibr $env:INITIAL_VERSION"
+          Write-Host "kalibr_path=$kalibrPath"
+          Write-Host "updater_path=$updaterPath"
+          Write-Host "kalibr --version -> $actualVersion"
+
+          if ($actualVersion -ne $expectedVersion) {
+            throw "Expected '$expectedVersion', got '$actualVersion'"
+          }
+
+          $receiptBase = if ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME "kalibr" } else { Join-Path $env:LOCALAPPDATA "kalibr" }
+          $receiptPath = Join-Path $receiptBase "kalibr-receipt.json"
+          $receiptExists = if (Test-Path $receiptPath) { "yes" } else { "no" }
+          @(
+            "### Release Verification ($env:RUNNER_OS)"
+            "- Target tag: ``$env:TARGET_TAG``"
+            "- Initial tag installed: ``$env:INITIAL_TAG``"
+            "- ``kalibr`` path: ``$kalibrPath``"
+            "- ``kalibr-update`` path: ``$updaterPath``"
+            "- Receipt path: ``$receiptPath`` (exists: $receiptExists)"
+            "- Initial ``kalibr --version``: ``$actualVersion``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+      - name: Smoke test kalibr init and kalibr check in scratch git repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+
+          cd "$scratch"
+          git init -b main
+          git config user.name "Release Verify"
+          git config user.email "release-verify@example.com"
+          kalibr init
+          printf '\n[gate]\ncommand = "echo ok"\n' >> .delivery.toml
+          git add -A
+          git commit -m "chore: init delivery contract"
+          kalibr check
+
+          echo "- Scratch repo \`kalibr init\` + \`kalibr check\`: passed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upgrade via kalibr-update and verify new version (Unix)
+        if: runner.os != 'Windows' && steps.tags.outputs.previous_tag != ''
+        shell: bash
+        env:
+          TARGET_TAG: ${{ steps.tags.outputs.target_tag }}
+          TARGET_VERSION: ${{ steps.tags.outputs.target_version }}
+          INITIAL_VERSION: ${{ steps.tags.outputs.initial_version }}
+          AXOUPDATER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          updater_log="$(mktemp)"
+          trap 'rm -f "$updater_log"' EXIT
+
+          set +e
+          kalibr-update --tag "$TARGET_TAG" >"$updater_log" 2>&1
+          updater_status=$?
+          set -e
+
+          cat "$updater_log"
+          {
+            echo ""
+            echo "#### Updater Output (\`kalibr-update --tag ${TARGET_TAG}\`, exit ${updater_status})"
+            echo '```text'
+            cat "$updater_log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$updater_status" -ne 0 ]; then
+            exit "$updater_status"
+          fi
+
+          actual_version="$(kalibr --version)"
+          initial_expected="kalibr ${INITIAL_VERSION}"
+          expected_version="kalibr ${TARGET_VERSION}"
+          echo "Post-upgrade kalibr --version -> $actual_version"
+          echo "- Post-upgrade \`kalibr --version\`: \`${actual_version}\`" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$actual_version" = "$initial_expected" ]; then
+            echo "::error::kalibr --version did not change from initial '$initial_expected'"
+            exit 1
+          fi
+          if [ "$actual_version" != "$expected_version" ]; then
+            echo "::error::Expected '$expected_version' after update, got '$actual_version'"
+            exit 1
+          fi
+
+      - name: Upgrade via kalibr-update and verify new version (Windows)
+        if: runner.os == 'Windows' && steps.tags.outputs.previous_tag != ''
+        shell: pwsh
+        env:
+          TARGET_TAG: ${{ steps.tags.outputs.target_tag }}
+          TARGET_VERSION: ${{ steps.tags.outputs.target_version }}
+          INITIAL_VERSION: ${{ steps.tags.outputs.initial_version }}
+          AXOUPDATER_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          $updaterOutput = (& kalibr-update --tag $env:TARGET_TAG 2>&1 | Out-String)
+          $updaterExit = $LASTEXITCODE
+          Write-Host $updaterOutput
+
+          @(
+            ""
+            "#### Updater Output (``kalibr-update --tag $env:TARGET_TAG``, exit $updaterExit)"
+            '```text'
+            $updaterOutput.TrimEnd()
+            '```'
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+          if ($updaterExit -ne 0) {
+            exit $updaterExit
+          }
+
+          $ErrorActionPreference = "Stop"
+          $actualVersion = (& kalibr --version).Trim()
+          $initialExpected = "kalibr $env:INITIAL_VERSION"
+          $expectedVersion = "kalibr $env:TARGET_VERSION"
+          Write-Host "Post-upgrade kalibr --version -> $actualVersion"
+          "- Post-upgrade ``kalibr --version``: ``$actualVersion``" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+          if ($actualVersion -eq $initialExpected) {
+            throw "kalibr --version did not change from initial '$initialExpected'"
+          }
+          if ($actualVersion -ne $expectedVersion) {
+            throw "Expected '$expectedVersion' after update, got '$actualVersion'"
+          }

@@ -63,7 +63,27 @@ kalibr owns exactly that layer, and nothing else:
 
 ## Install
 
-Requires Rust **1.88+** and Git on `PATH`.
+Requires Git on `PATH`.
+
+### Prebuilt binaries (recommended)
+
+**macOS & Linux (shell):**
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Ketlark/kalibr/releases/latest/download/kalibr-installer.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/Ketlark/kalibr/releases/latest/download/kalibr-installer.ps1 | iex"
+```
+
+The installer places `kalibr` and the standalone updater `kalibr-update` into `$CARGO_HOME/bin` (default `~/.cargo/bin` on Unix, `%USERPROFILE%\.cargo\bin` on Windows) and records an install receipt so you can upgrade later with `kalibr-update` (pass `--prerelease` or `--tag <tag>` for release candidates). To install a specific release or release candidate, replace `latest/download` with `download/<tag>` (for example `releases/download/v0.1.0-rc.1/kalibr-installer.sh`).
+
+### From source (`cargo install`)
+
+Requires Rust **1.88+** and Git on `PATH`:
 
 ```sh
 # From GitHub
@@ -72,6 +92,30 @@ cargo install --git https://github.com/Ketlark/kalibr kalibr
 # From a local checkout
 git clone https://github.com/Ketlark/kalibr && cd kalibr
 cargo install --path crates/cli
+```
+
+### Uninstall
+
+If installed via the prebuilt installer, remove the binaries and the install receipt:
+
+```sh
+# macOS / Linux
+rm -f "${CARGO_HOME:-$HOME/.cargo}/bin/kalibr" "${CARGO_HOME:-$HOME/.cargo}/bin/kalibr-update"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/kalibr"
+```
+
+```powershell
+# Windows (PowerShell)
+$binDir = if ($env:CARGO_HOME) { "$env:CARGO_HOME\bin" } else { "$HOME\.cargo\bin" }
+Remove-Item -Force -ErrorAction SilentlyContinue "$binDir\kalibr.exe", "$binDir\kalibr-update.exe"
+$receiptDir = if ($env:XDG_CONFIG_HOME) { "$env:XDG_CONFIG_HOME\kalibr" } else { "$env:LOCALAPPDATA\kalibr" }
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $receiptDir
+```
+
+If installed via `cargo install`:
+
+```sh
+cargo uninstall kalibr
 ```
 
 ## Quickstart
