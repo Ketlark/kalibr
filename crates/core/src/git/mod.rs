@@ -9,9 +9,9 @@ pub use process::{
 };
 pub(crate) use repo::parse_worktrees;
 pub use repo::{
-    BaseBranchFacts, DeliveryCommit, DeliveryLogEntry, GitPaths, NumstatEntry, ensure_git_repo,
-    ensure_worktree_root, git_paths, head_exists, query_base_branch_facts, query_delivery_commits,
-    query_delivery_log, read_git_blobs,
+    BaseBranchFacts, CommitLogEntry, DeliveryCommit, DeliveryLogEntry, GitPaths, NumstatEntry,
+    ensure_git_repo, ensure_worktree_root, git_paths, head_exists, query_base_branch_facts,
+    query_commit_log, query_delivery_commits, query_delivery_log, read_git_blobs,
 };
 pub use rules::{
     IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS,

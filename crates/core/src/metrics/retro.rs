@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    DeliveryRecord, StatsWindow, median_f64, median_u32, share_ratio, test_to_prod_ratio,
-    window_start,
+    DeliveryRecord, ReworkOutcome, StatsWindow, median_f64, median_u32, share_ratio,
+    test_to_prod_ratio, window_start,
 };
 
 /// Default lookback window for `kalibr retro` and MCP `delivery_retro`.
@@ -50,6 +50,14 @@ pub struct ModelLaneRow {
     /// Median per-delivery `test_lines_added / prod_lines_added`, counting only deliveries with
     /// `prod_lines_added > 0`.
     pub median_test_to_prod_ratio: Option<f64>,
+    /// Deliveries of this row reverted by a later commit naming them in `This reverts commit`
+    /// (exact).
+    pub deliveries_reverted: u32,
+    /// Deliveries of this row followed within 14 days by a Conventional Commit `fix` touching at
+    /// least one of their prod paths (approximate: no line-level attribution).
+    pub deliveries_reworked: u32,
+    /// Always `true`: `deliveries_reworked` is a path-overlap heuristic, not proof of a defect.
+    pub rework_is_approximate: bool,
     /// `true` when `deliveries < MIN_SAMPLES`.
     pub insufficient_data: bool,
 }
@@ -93,6 +101,8 @@ struct MatrixAcc {
     first_round_accepts: u32,
     rounds: Vec<u32>,
     test_to_prod_ratios: Vec<f64>,
+    reverted: u32,
+    reworked: u32,
 }
 
 #[derive(Default)]
@@ -104,8 +114,14 @@ struct ReviewerAcc {
 }
 
 /// Aggregate `records` falling in `[now_unix - days * 86400, now_unix]` into a [`RetroReport`].
-/// Pure and order-invariant over `records`.
-pub fn aggregate_retro(records: &[DeliveryRecord], days: u32, now_unix: u64) -> RetroReport {
+/// `rework` maps delivery commit ids to their [`ReworkOutcome`] (absent = neither). Pure and
+/// order-invariant over `records`.
+pub fn aggregate_retro(
+    records: &[DeliveryRecord],
+    rework: &BTreeMap<String, ReworkOutcome>,
+    days: u32,
+    now_unix: u64,
+) -> RetroReport {
     let since_unix = window_start(days, now_unix);
     let mut deliveries: u32 = 0;
     let mut tooling_deliveries: u32 = 0;
@@ -141,6 +157,9 @@ pub fn aggregate_retro(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
         ) {
             cell.test_to_prod_ratios.push(ratio);
         }
+        let outcome = rework.get(&rec.commit).copied().unwrap_or_default();
+        cell.reverted = cell.reverted.saturating_add(u32::from(outcome.reverted));
+        cell.reworked = cell.reworked.saturating_add(u32::from(outcome.reworked));
 
         if let Some(ref reviewer) = rec.reviewer_model {
             let rev = reviewer_map.entry(reviewer.clone()).or_default();
@@ -167,6 +186,9 @@ pub fn aggregate_retro(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
             median_review_rounds: median_u32(&mut acc.rounds),
             first_round_accept_rate: share_ratio(acc.first_round_accepts, acc.rounds_recorded),
             median_test_to_prod_ratio: median_f64(&mut acc.test_to_prod_ratios),
+            deliveries_reverted: acc.reverted,
+            deliveries_reworked: acc.reworked,
+            rework_is_approximate: true,
             insufficient_data: acc.deliveries < MIN_SAMPLES,
         })
         .collect();

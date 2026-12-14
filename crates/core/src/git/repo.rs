@@ -380,8 +380,26 @@ pub fn query_delivery_log(
          %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)%x00\
          %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x1f)"
     );
-    // Git's approxidate treats `@0` as invalid/now, so omit `--since` / `--until` when `0` and
-    // always enforce exact inclusive `[since_unix, until_unix]` bounds after parsing.
+    let raw = run_numstat_log(repo_root, &format_arg, since_unix, until_unix)?;
+    Ok(parse_delivery_log(&raw)
+        .into_iter()
+        .filter(|entry| {
+            !entry.work_items.is_empty()
+                && entry.committed_at_unix >= since_unix
+                && entry.committed_at_unix <= until_unix
+        })
+        .collect())
+}
+
+/// Run `git log --numstat -z` over non-merge commits reachable from `HEAD` with `format_arg`,
+/// restricted by committer date. Callers still enforce exact inclusive bounds after parsing.
+fn run_numstat_log(
+    repo_root: &Path,
+    format_arg: &str,
+    since_unix: u64,
+    until_unix: u64,
+) -> Result<Vec<u8>> {
+    // Git's approxidate treats `@0` as invalid/now, so omit `--since` / `--until` when `0`.
     let since_arg = (since_unix > 0).then(|| format!("--since=@{since_unix}"));
     let until_arg = (until_unix > 0).then(|| format!("--until=@{until_unix}"));
     let mut args = vec![
@@ -392,7 +410,7 @@ pub fn query_delivery_log(
         "--ignore-submodules=none",
         "--numstat",
         "-z",
-        &format_arg,
+        format_arg,
     ];
     if let Some(ref since) = since_arg {
         args.push(since);
@@ -401,15 +419,100 @@ pub fn query_delivery_log(
         args.push(until);
     }
     args.push("HEAD");
-    let raw = run_git(repo_root, &[], &args, &[], None)?;
-    Ok(parse_delivery_log(&raw)
+    run_git(repo_root, &[], &args, &[], None)
+}
+
+/// Parse the trailing `--numstat -z` items of one `git log` record (leading newlines and empty
+/// items skipped, binary `-` counts read as `0`).
+fn parse_numstat_items<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<NumstatEntry> {
+    let mut numstat = Vec::new();
+    for item_raw in items {
+        let item = String::from_utf8_lossy(item_raw);
+        let stripped = item.trim_start_matches(['\n', '\r']);
+        if stripped.is_empty() {
+            continue;
+        }
+        let mut fields = stripped.splitn(3, '\t');
+        let (Some(added_raw), Some(deleted_raw), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        numstat.push(NumstatEntry {
+            added: added_raw.trim().parse::<u32>().unwrap_or(0),
+            deleted: deleted_raw.trim().parse::<u32>().unwrap_or(0),
+            path: path.to_string(),
+        });
+    }
+    numstat
+}
+
+/// Any non-merge commit's facts from `git log --numstat -z`, used by the `metrics` rework signal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitLogEntry {
+    pub oid: String,
+    pub committed_at_unix: u64,
+    /// Full commit message (`%B`), subject first.
+    pub message: String,
+    pub numstat: Vec<NumstatEntry>,
+}
+
+/// Query every non-merge commit reachable from `HEAD` within `[since_unix, until_unix]`
+/// (committer date) with its full message and `--numstat` entries. Returns an empty list on an
+/// unborn `HEAD`.
+pub fn query_commit_log(
+    repo_root: &Path,
+    since_unix: u64,
+    until_unix: u64,
+) -> Result<Vec<CommitLogEntry>> {
+    if !head_exists(repo_root)? {
+        return Ok(Vec::new());
+    }
+    let raw = run_numstat_log(
+        repo_root,
+        "--format=%x1e%H%x00%ct%x00%B%x00",
+        since_unix,
+        until_unix,
+    )?;
+    Ok(parse_commit_log(&raw)
         .into_iter()
         .filter(|entry| {
-            !entry.work_items.is_empty()
-                && entry.committed_at_unix >= since_unix
-                && entry.committed_at_unix <= until_unix
+            entry.committed_at_unix >= since_unix && entry.committed_at_unix <= until_unix
         })
         .collect())
+}
+
+/// Parse NUL/RS-delimited `git log --numstat -z` output produced by [`query_commit_log`].
+pub(crate) fn parse_commit_log(raw: &[u8]) -> Vec<CommitLogEntry> {
+    let mut entries = Vec::new();
+    for record in raw.split(|&b| b == 0x1e) {
+        let mut parts = record.split(|&b| b == 0);
+        let oid = parts
+            .next()
+            .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
+            .unwrap_or_default();
+        let committed_at_unix = parts
+            .next()
+            .and_then(|raw| String::from_utf8_lossy(raw).trim().parse::<u64>().ok());
+        let message = parts
+            .next()
+            .map(|raw| String::from_utf8_lossy(raw).into_owned());
+        let (false, Some(committed_at_unix), Some(message)) =
+            (oid.is_empty(), committed_at_unix, message)
+        else {
+            continue;
+        };
+        entries.push(CommitLogEntry {
+            oid,
+            committed_at_unix,
+            message,
+            numstat: parse_numstat_items(parts),
+        });
+    }
+    entries
 }
 
 /// Parse NUL/RS-delimited `git log --numstat -z` output produced by [`query_delivery_log`].
@@ -447,31 +550,6 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
             .filter(|&rounds| rounds >= 1);
         let review_issues = parts.next().map(parse_review_issues).unwrap_or_default();
 
-        let mut numstat = Vec::new();
-        for item_raw in parts {
-            let item = String::from_utf8_lossy(item_raw);
-            let stripped = item.trim_start_matches(['\n', '\r']);
-            if stripped.is_empty() {
-                continue;
-            }
-            let mut fields = stripped.splitn(3, '\t');
-            let (Some(added_raw), Some(deleted_raw), Some(path)) =
-                (fields.next(), fields.next(), fields.next())
-            else {
-                continue;
-            };
-            if path.is_empty() {
-                continue;
-            }
-            let added = added_raw.trim().parse::<u32>().unwrap_or(0);
-            let deleted = deleted_raw.trim().parse::<u32>().unwrap_or(0);
-            numstat.push(NumstatEntry {
-                added,
-                deleted,
-                path: path.to_string(),
-            });
-        }
-
         entries.push(DeliveryLogEntry {
             oid,
             committed_at_unix,
@@ -480,7 +558,7 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
             reviewer_model,
             review_rounds,
             review_issues,
-            numstat,
+            numstat: parse_numstat_items(parts),
         });
     }
     entries
@@ -771,6 +849,47 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     reviewer_model: Some("m2".to_string()),
                     review_rounds: None,
                     review_issues: vec!["scope".to_string(), "spec_drift".to_string()],
+                    numstat: vec![],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_commit_log_with_multiline_messages_numstat_and_empty_commits() {
+        assert!(parse_commit_log(b"").is_empty());
+
+        let raw = concat!(
+            // Real framing: `%B` ends with a newline, then the `%x00` and the `-z` terminator.
+            "\x1e1111111111111111111111111111111111111111\01700000100\0feat: a\n\nbody\n\nThis reverts commit abc.\n\0\0\n3\t1\tsrc/a b.rs\0-\t-\tlogo.png\0",
+            "\x1e2222222222222222222222222222222222222222\01700000200\0chore: empty\n\0\0",
+            // Unparseable timestamp: record skipped.
+            "\x1e3333333333333333333333333333333333333333\0nope\0fix: x\n\0\0",
+        );
+        assert_eq!(
+            parse_commit_log(raw.as_bytes()),
+            vec![
+                CommitLogEntry {
+                    oid: "1111111111111111111111111111111111111111".to_string(),
+                    committed_at_unix: 1_700_000_100,
+                    message: "feat: a\n\nbody\n\nThis reverts commit abc.\n".to_string(),
+                    numstat: vec![
+                        NumstatEntry {
+                            added: 3,
+                            deleted: 1,
+                            path: "src/a b.rs".to_string(),
+                        },
+                        NumstatEntry {
+                            added: 0,
+                            deleted: 0,
+                            path: "logo.png".to_string(),
+                        },
+                    ],
+                },
+                CommitLogEntry {
+                    oid: "2222222222222222222222222222222222222222".to_string(),
+                    committed_at_unix: 1_700_000_200,
+                    message: "chore: empty\n".to_string(),
                     numstat: vec![],
                 },
             ]

@@ -423,10 +423,10 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 
 ### Delivery retro (`kalibr retro`)
 
-`kalibr retro [--days N] [--json]` (default `30` days; `days >= 1`) reuses the same `collect_deliveries` Git query as `kalibr stats` (no second Git query) and computes three deterministic steering signals over `&[DeliveryRecord]`:
+`kalibr retro [--days N] [--json]` (default `30` days; `days >= 1`) reuses the same `collect_deliveries` Git query as `kalibr stats` plus one extra `git log` for the rework columns (below; skipped when the window holds no delivery), and computes three deterministic steering signals over `&[DeliveryRecord]`:
 
 - **Constants**: `MIN_SAMPLES = 5`, `TOOLING_SHARE_THRESHOLD = 0.20` (`lane == "tooling"`).
-- **Signal 1 (`matrix`)**: groups by `(impl_model, lane)`, ordered by `(deliveries desc, named before null, impl_model asc, lane asc)`. Reports `deliveries`, `reviewed`, `first_round_accepts`, `median_review_rounds`, `first_round_accept_rate` (`first_round_accepts` over deliveries carrying `Review-Rounds`, `null` when none), `median_test_to_prod_ratio` (median of per-delivery `test_lines_added / prod_lines_added` over deliveries with `prod_lines_added > 0`, `null` when none), and `insufficient_data` (`deliveries < 5`).
+- **Signal 1 (`matrix`)**: groups by `(impl_model, lane)`, ordered by `(deliveries desc, named before null, impl_model asc, lane asc)`. Reports `deliveries`, `reviewed`, `first_round_accepts`, `median_review_rounds`, `first_round_accept_rate` (`first_round_accepts` over deliveries carrying `Review-Rounds`, `null` when none), `median_test_to_prod_ratio` (median of per-delivery `test_lines_added / prod_lines_added` over deliveries with `prod_lines_added > 0`, `null` when none), the rework counts `deliveries_reverted` / `deliveries_reworked` with the constant `rework_is_approximate: true` (see **Rework**), and `insufficient_data` (`deliveries < 5`).
 - **Signal 2 (`reviewers`)**: groups by `reviewer_model`, ordered by `(reviews desc, reviewer_model asc)`. Reports `reviews`, `first_round_accepts` (`review_rounds == 1`), `multi_round_reviews` (`review_rounds > 1`), `first_round_accept_rate`, `multi_round_rate` (over reviews carrying `Review-Rounds`, `null` when none), and `insufficient_data` (`reviews < 5`).
 - **Signal 3 (`alerts`)**: typed `RetroAlert` enum serialized snake_case. When the window has at least `5` deliveries (`insufficient_data == false`) and `tooling_deliveries / deliveries > 0.20`, emits `{"tooling_share_high": {"share": <f64>, "threshold": 0.2}}`. A window with fewer than `5` deliveries sets `insufficient_data = true` and raises no alert.
 
@@ -454,6 +454,9 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
         "median_review_rounds": 1.0,
         "first_round_accept_rate": 0.6666666666666666,
         "median_test_to_prod_ratio": 0.5,
+        "deliveries_reverted": 0,
+        "deliveries_reworked": 1,
+        "rework_is_approximate": true,
         "insufficient_data": true
       }
     ],
@@ -478,6 +481,16 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
     ]
   }
 }
+```
+
+**Rework (`matrix[].deliveries_reverted`, `deliveries_reworked`, `rework_is_approximate`).** A delivery that is reverted or fixed shortly after merging did not really stick; Git already records both. One extra `git log --no-merges --numstat` (`query_commit_log`, shared framing with the delivery log) reads every commit from the window start to the window end plus `REWORK_DAYS = 14` days; `metrics::find_rework` then matches deliveries against it as a pure function over plain commit facts (oid, committer time, message, changed paths), with no Git access.
+
+- **`deliveries_reverted` (exact)**: the delivery's full commit id appears in a `This reverts commit <oid>` line of another commit reachable from `HEAD`.
+- **`deliveries_reworked` (approximate)**: another commit, committed strictly after the delivery and at most 14 days later (inclusive), whose subject is a Conventional Commit `fix` (`fix:`, `fix(<scope>):`, optionally with a `!`), and which changes at least one **prod** path the delivery changed. Prod = not a test path (same rule as `stats`) and not under `work_items_dir`. A later delivery commit with a `fix` subject can count. There is no blame, line-level attribution, or fiche/issue text reading, so a `fix` that merely touches the same file counts: hence `rework_is_approximate` (always `true`).
+- A delivery can be both. Counts follow the row's deliveries; `insufficient_data` applies as for the other row signals. No alert is raised on rework.
+
+```json
+{ "deliveries_reverted": 0, "deliveries_reworked": 1, "rework_is_approximate": true }
 ```
 
 ## 4. JSON wire contract (`--json`)

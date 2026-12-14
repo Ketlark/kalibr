@@ -60,8 +60,8 @@ fn print_report(report: &RetroReport) {
         let _ = write_line("");
         let _ = write_line("model x lane:");
         let _ = write_line(&format!(
-            "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {}",
-            "model", "lane", "del", "med-r", "1st", "med-t/p", "note"
+            "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {:>4} {:>4} {}",
+            "model", "lane", "del", "med-r", "1st", "med-t/p", "rev", "rwk~", "note"
         ));
         for row in &report.matrix {
             let model = row.impl_model.as_deref().unwrap_or("(unrecorded)");
@@ -78,8 +78,16 @@ fn print_report(report: &RetroReport) {
                 ""
             };
             let _ = write_line(&format!(
-                "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {}",
-                model, row.lane, row.deliveries, med_r, accept, med_tp, note
+                "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {:>4} {:>4} {}",
+                model,
+                row.lane,
+                row.deliveries,
+                med_r,
+                accept,
+                med_tp,
+                row.deliveries_reverted,
+                row.deliveries_reworked,
+                note
             ));
         }
     }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::git::NumstatEntry;
+use crate::git::{CommitLogEntry, NumstatEntry};
 
 use super::*;
 
@@ -363,7 +363,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
 #[test]
 fn aggregate_retro_empty_input() {
     let now = 1_700_000_000;
-    let report = aggregate_retro(&[], DEFAULT_RETRO_DAYS, now);
+    let report = aggregate_retro(&[], &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(
         report,
         RetroReport {
@@ -486,7 +486,17 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
         ),
     ];
 
-    let report = aggregate_retro(&records, 30, now);
+    // Rework facts: C-2 reverted, C-3 reworked, C-4 both, G-1 reworked; OLD is outside the window
+    // so its outcome must not leak into any row.
+    let outcome = |reverted, reworked| ReworkOutcome { reverted, reworked };
+    let rework = BTreeMap::from([
+        ("oid-OLD".to_string(), outcome(true, true)),
+        ("oid-C-2".to_string(), outcome(true, false)),
+        ("oid-C-3".to_string(), outcome(false, true)),
+        ("oid-C-4".to_string(), outcome(true, true)),
+        ("oid-G-1".to_string(), outcome(false, true)),
+    ]);
+    let report = aggregate_retro(&records, &rework, 30, now);
     assert_eq!(report.deliveries, 7);
     assert!(!report.insufficient_data);
     assert_eq!(report.tooling_deliveries, 0);
@@ -505,6 +515,9 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 median_review_rounds: Some(1.0),
                 first_round_accept_rate: Some(0.6),
                 median_test_to_prod_ratio: Some(1.25),
+                deliveries_reverted: 2,
+                deliveries_reworked: 2,
+                rework_is_approximate: true,
                 insufficient_data: false,
             },
             ModelLaneRow {
@@ -516,6 +529,9 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 median_review_rounds: None,
                 first_round_accept_rate: None,
                 median_test_to_prod_ratio: Some(1.0),
+                deliveries_reverted: 0,
+                deliveries_reworked: 1,
+                rework_is_approximate: true,
                 insufficient_data: true,
             },
             ModelLaneRow {
@@ -527,6 +543,9 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 median_review_rounds: None,
                 first_round_accept_rate: None,
                 median_test_to_prod_ratio: None,
+                deliveries_reverted: 0,
+                deliveries_reworked: 0,
+                rework_is_approximate: true,
                 insufficient_data: true,
             },
         ]
@@ -558,7 +577,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
 
     let mut reversed = records;
     reversed.reverse();
-    assert_eq!(aggregate_retro(&reversed, 30, now), report);
+    assert_eq!(aggregate_retro(&reversed, &rework, 30, now), report);
 }
 
 #[test]
@@ -584,7 +603,7 @@ fn aggregate_retro_insufficient_data_boundary_4_vs_5() {
 
     // 4 deliveries: window insufficient_data=true, matrix row insufficient_data=true,
     // reviewer insufficient_data=true, and NO alert even at 100% tooling share.
-    let four = aggregate_retro(&make(4), DEFAULT_RETRO_DAYS, now);
+    let four = aggregate_retro(&make(4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(four.deliveries, 4);
     assert!(four.insufficient_data);
     assert_eq!(four.tooling_deliveries, 4);
@@ -595,7 +614,7 @@ fn aggregate_retro_insufficient_data_boundary_4_vs_5() {
 
     // 5 deliveries: window, matrix row, and reviewer all cross MIN_SAMPLES (5) -> sufficient,
     // and tooling share (100% > 20%) now raises the alert.
-    let five = aggregate_retro(&make(5), DEFAULT_RETRO_DAYS, now);
+    let five = aggregate_retro(&make(5), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(five.deliveries, 5);
     assert!(!five.insufficient_data);
     assert!(!five.matrix[0].insufficient_data);
@@ -644,18 +663,18 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
     };
 
     // Exactly 20% (1/5 and 2/10): must NOT raise an alert.
-    let exact_5 = aggregate_retro(&build(1, 4), DEFAULT_RETRO_DAYS, now);
+    let exact_5 = aggregate_retro(&build(1, 4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(exact_5.tooling_deliveries, 1);
     assert_eq!(exact_5.tooling_share, Some(0.20));
     assert!(exact_5.alerts.is_empty());
 
-    let exact_10 = aggregate_retro(&build(2, 8), DEFAULT_RETRO_DAYS, now);
+    let exact_10 = aggregate_retro(&build(2, 8), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(exact_10.tooling_deliveries, 2);
     assert_eq!(exact_10.tooling_share, Some(0.20));
     assert!(exact_10.alerts.is_empty());
 
     // Just above 20%: 5/24 (~20.83%) and 6/29 (~20.69%).
-    let above_24 = aggregate_retro(&build(5, 19), DEFAULT_RETRO_DAYS, now);
+    let above_24 = aggregate_retro(&build(5, 19), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(above_24.tooling_deliveries, 5);
     assert_eq!(above_24.deliveries, 24);
     assert_eq!(
@@ -666,7 +685,7 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
         }]
     );
 
-    let above_29 = aggregate_retro(&build(6, 23), DEFAULT_RETRO_DAYS, now);
+    let above_29 = aggregate_retro(&build(6, 23), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
     assert_eq!(
         above_29.alerts,
         vec![RetroAlert::ToolingShareHigh {
@@ -686,4 +705,184 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
             }
         }))
     );
+}
+
+const DAY: u64 = 86_400;
+const WORK_ITEMS: &str = "docs/work-items";
+
+fn commit(oid: &str, at: u64, message: &str, paths: &[&str]) -> CommitLogEntry {
+    CommitLogEntry {
+        oid: oid.to_string(),
+        committed_at_unix: at,
+        message: message.to_string(),
+        numstat: paths
+            .iter()
+            .map(|path| NumstatEntry {
+                added: 1,
+                deleted: 0,
+                path: (*path).to_string(),
+            })
+            .collect(),
+    }
+}
+
+const D1_OID: &str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+const OTHER_OID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Delivery `d1` at `T0` touching `src/a.rs`, a test file and its deleted fiche, plus `later`
+/// commits; returns `d1`'s outcome (`None` when neither signal fired).
+fn outcome_of_d1(later: Vec<CommitLogEntry>) -> Option<ReworkOutcome> {
+    let at = 1_700_000_000;
+    let mut delivery = record("D1", at, "core", None, None, None, &[], (1, 0), (1, 0));
+    delivery.commit = D1_OID.to_string();
+    let mut commits = vec![commit(
+        D1_OID,
+        at,
+        "feat(core): add a\n\nWork-Item: D1",
+        &["src/a.rs", "tests/a.rs", "docs/work-items/D1.md"],
+    )];
+    commits.extend(later);
+    find_rework(&[delivery], &commits, WORK_ITEMS)
+        .get(D1_OID)
+        .copied()
+}
+
+const REWORKED: ReworkOutcome = ReworkOutcome {
+    reverted: false,
+    reworked: true,
+};
+
+#[test]
+fn fix_subject_is_a_conventional_commit_fix_type_only() {
+    for yes in [
+        "fix: x",
+        "fix(core): x",
+        "fix(core)!: x",
+        "fix!: x",
+        "fix(a-b/c): x\n\nbody",
+    ] {
+        assert!(is_fix_subject(yes), "{yes}");
+    }
+    for no in [
+        "feat: x",
+        "fixup! fix: x",
+        "fixes: x",
+        "fix x",
+        "fix(): x",
+        "fix(core: x",
+        "Fix: x",
+        "Revert \"fix: x\"",
+        "chore: x\n\nfix: y",
+        "",
+    ] {
+        assert!(!is_fix_subject(no), "{no}");
+    }
+}
+
+#[test]
+fn revert_naming_the_exact_delivery_sha_counts_as_reverted() {
+    let at = 1_700_000_000;
+    let revert = |oid: &str, target: &str| {
+        commit(
+            oid,
+            at + DAY,
+            &format!("Revert \"feat(core): add a\"\n\nThis reverts commit {target}."),
+            &["src/other.rs"],
+        )
+    };
+    // Exact: touches no delivery path, yet counts.
+    assert_eq!(
+        outcome_of_d1(vec![revert("r1", D1_OID)]),
+        Some(ReworkOutcome {
+            reverted: true,
+            reworked: false
+        })
+    );
+    // A different sha or a mere prefix of the delivery sha is not a revert of it.
+    assert_eq!(outcome_of_d1(vec![revert("r2", OTHER_OID)]), None);
+    assert_eq!(outcome_of_d1(vec![revert("r3", &D1_OID[..39])]), None);
+    // A revert sitting beyond the 14-day rework horizon is still a revert.
+    let mut late = revert("r4", D1_OID);
+    late.committed_at_unix = at + 40 * DAY;
+    assert_eq!(
+        outcome_of_d1(vec![late]),
+        Some(ReworkOutcome {
+            reverted: true,
+            reworked: false
+        })
+    );
+}
+
+#[test]
+fn fix_on_a_delivery_prod_path_counts_on_day_13_not_day_15() {
+    let at = 1_700_000_000;
+    let fix = |oid: &str, delay: u64| commit(oid, at + delay, "fix(core): patch a", &["src/a.rs"]);
+    assert_eq!(outcome_of_d1(vec![fix("f13", 13 * DAY)]), Some(REWORKED));
+    // The 14-day boundary is inclusive to the second.
+    assert_eq!(outcome_of_d1(vec![fix("f14", 14 * DAY)]), Some(REWORKED));
+    assert_eq!(outcome_of_d1(vec![fix("f14b", 14 * DAY + 1)]), None);
+    assert_eq!(outcome_of_d1(vec![fix("f15", 15 * DAY)]), None);
+    // Only commits strictly after the delivery count.
+    assert_eq!(outcome_of_d1(vec![fix("f0", 0)]), None);
+}
+
+#[test]
+fn fix_touching_only_tests_fiches_or_another_lots_files_does_not_count() {
+    let at = 1_700_000_000 + DAY;
+    let fix = |paths: &[&str]| commit("f1", at, "fix(core): patch", paths);
+    // Test files and fiches are excluded on both sides.
+    assert_eq!(outcome_of_d1(vec![fix(&["tests/a.rs"])]), None);
+    assert_eq!(outcome_of_d1(vec![fix(&["docs/work-items/D1.md"])]), None);
+    // Another lot's files only.
+    assert_eq!(outcome_of_d1(vec![fix(&["src/b.rs", "tests/b.rs"])]), None);
+    // One shared prod path among unrelated ones is enough.
+    assert_eq!(
+        outcome_of_d1(vec![fix(&["src/b.rs", "tests/a.rs", "src/a.rs"])]),
+        Some(REWORKED)
+    );
+}
+
+#[test]
+fn feat_or_other_non_fix_commit_on_the_same_file_does_not_count() {
+    let at = 1_700_000_000 + DAY;
+    for message in [
+        "feat(core): extend a",
+        "refactor: a",
+        "chore: touch a",
+        "docs: a",
+        "Revert \"fix: a\"",
+    ] {
+        let later = commit("c1", at, message, &["src/a.rs"]);
+        assert_eq!(outcome_of_d1(vec![later]), None, "{message}");
+    }
+}
+
+#[test]
+fn a_later_delivery_commit_with_a_fix_subject_counts_as_rework() {
+    let at = 1_700_000_000;
+    let d1 = record("D1", at, "core", None, None, None, &[], (1, 0), (1, 0));
+    let d2 = record(
+        "D2",
+        at + 2 * DAY,
+        "core",
+        None,
+        None,
+        None,
+        &[],
+        (1, 0),
+        (0, 0),
+    );
+    let commits = vec![
+        commit("oid-D1", at, "feat(core): a", &["src/a.rs"]),
+        commit(
+            "oid-D2",
+            at + 2 * DAY,
+            "fix(core): b\n\nWork-Item: D2",
+            &["src/a.rs"],
+        ),
+    ];
+    let found = find_rework(&[d1, d2], &commits, WORK_ITEMS);
+    // D1 is reworked by D2; D2 is not reworked by D1 (earlier) nor by itself.
+    assert_eq!(found.get("oid-D1"), Some(&REWORKED));
+    assert_eq!(found.get("oid-D2"), None);
 }

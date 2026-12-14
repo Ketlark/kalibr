@@ -5,11 +5,12 @@
 
 mod aggregate;
 mod retro;
+mod rework;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,8 @@ use thiserror::Error;
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::{
-    ensure_worktree_root, is_valid_trailer_token, query_delivery_log, read_git_blobs,
+    ensure_worktree_root, is_valid_trailer_token, query_commit_log, query_delivery_log,
+    read_git_blobs,
 };
 use crate::work_item::{parse_work_item, portable_path, work_items_dir_problem};
 
@@ -30,6 +32,7 @@ pub use retro::{
     DEFAULT_RETRO_DAYS, MIN_SAMPLES, ModelLaneRow, RetroAlert, RetroReport, ReviewerEffectiveness,
     TOOLING_LANE, TOOLING_SHARE_THRESHOLD, aggregate_retro,
 };
+pub use rework::{REWORK_DAYS, ReworkOutcome, find_rework, is_fix_subject, rework_deadline};
 
 /// Default lookback window for `kalibr stats` and MCP `delivery_stats`.
 pub const DEFAULT_STATS_DAYS: u32 = 14;
@@ -133,6 +136,17 @@ pub fn collect_deliveries(
     days: u32,
     now_unix: u64,
 ) -> Result<Vec<DeliveryRecord>> {
+    collect_deliveries_at_root(repo_root, config, days, now_unix).map(|(_, records)| records)
+}
+
+/// [`collect_deliveries`] that also returns the resolved worktree root, so callers needing a
+/// second Git query do not resolve it twice.
+fn collect_deliveries_at_root(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    days: u32,
+    now_unix: u64,
+) -> Result<(PathBuf, Vec<DeliveryRecord>)> {
     if days == 0 {
         return Err(MetricsError::InvalidDays.into());
     }
@@ -154,7 +168,7 @@ pub fn collect_deliveries(
     let since_unix = window_start(days, now_unix);
     let entries = query_delivery_log(&top, &config.trailer, since_unix, now_unix)?;
     if entries.is_empty() {
-        return Ok(Vec::new());
+        return Ok((top, Vec::new()));
     }
 
     let work_items_dir = portable_path(Path::new(&config.work_items_dir));
@@ -190,7 +204,7 @@ pub fn collect_deliveries(
             test_lines_deleted: counts.test_deleted,
         });
     }
-    Ok(records)
+    Ok((top, records))
 }
 
 /// Collect deliveries for the window `[now_unix - days * 86400, now_unix]` and aggregate them into
@@ -206,15 +220,26 @@ pub fn compute_stats(
 }
 
 /// Collect deliveries for the window `[now_unix - days * 86400, now_unix]` and compute steering
-/// signals into a [`RetroReport`]. Reuses [`collect_deliveries`] with no second Git query.
+/// signals into a [`RetroReport`]. Reuses the [`collect_deliveries`] query plus one extra
+/// `git log` over the window plus [`REWORK_DAYS`] days for the rework signals (skipped when the
+/// window holds no delivery).
 pub fn compute_retro(
     repo_root: &Path,
     config: &ProjectConfig,
     days: u32,
     now_unix: u64,
 ) -> Result<RetroReport> {
-    let records = collect_deliveries(repo_root, config, days, now_unix)?;
-    Ok(aggregate_retro(&records, days, now_unix))
+    let (top, records) = collect_deliveries_at_root(repo_root, config, days, now_unix)?;
+    let rework = if records.is_empty() {
+        BTreeMap::new()
+    } else {
+        let since_unix = window_start(days, now_unix);
+        let until_unix = rework_deadline(now_unix);
+        let commits = query_commit_log(&top, since_unix, until_unix)?;
+        let work_items_dir = portable_path(Path::new(&config.work_items_dir));
+        find_rework(&records, &commits, &work_items_dir)
+    };
+    Ok(aggregate_retro(&records, &rework, days, now_unix))
 }
 
 fn lane_from_fiche_blob(path: &str, blob: Option<&[u8]>) -> String {

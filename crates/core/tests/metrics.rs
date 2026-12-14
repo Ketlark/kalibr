@@ -96,7 +96,7 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     assert!(fs::remove_file(repo.root().join("docs/work-items/CLI-1.md")).is_ok());
     repo.write("src/cli.rs", "fn run() {}\nfn fmt() {}\n"); // +2 prod
     repo.write("src/cli_test.rs", "fn check() {}\n"); // +1 test
-    commit_at(
+    let cli_1_sha = commit_at(
         &repo,
         now - 2 * day,
         "feat(cli): add cli\n\nWork-Item: CLI-1",
@@ -109,6 +109,21 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
         &repo,
         now - day,
         "fix(core): broken fiche\n\nWork-Item: BROKEN-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1",
+    );
+
+    // 5b) Post-delivery rework: a `fix` on CORE-1's prod file 3 days after its delivery, and a
+    // revert of CLI-1 (touching an unrelated file, so only the exact signal can match it).
+    // BROKEN-1 is itself a `fix(core)` delivery, but it only touches a test file: no rework.
+    repo.write(
+        "src/engine.rs",
+        "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\nfn e() {}\n",
+    );
+    commit_at(&repo, now - 2 * day, "fix(core): patch engine");
+    repo.write("src/unrelated.rs", "fn u() {}\n");
+    commit_at(
+        &repo,
+        now - day / 2,
+        &format!("Revert \"feat(cli): add cli\"\n\nThis reverts commit {cli_1_sha}."),
     );
 
     // 6) Merge commit inside window carrying a trailer -> excluded (`--no-merges`).
@@ -216,6 +231,24 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     };
     assert_eq!(retro.deliveries, 3);
     assert!(retro.insufficient_data);
+    // Rework: CORE-1 (claude-opus, core) reworked by the day-3 fix; CLI-1 (unrecorded, cli)
+    // reverted; BROKEN-1 untouched (matrix order: model-recorded rows before unrecorded). Every row flags the approximate heuristic.
+    let rework: Vec<(&str, u32, u32)> = retro
+        .matrix
+        .iter()
+        .map(|row| {
+            (
+                row.lane.as_str(),
+                row.deliveries_reverted,
+                row.deliveries_reworked,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rework,
+        [("core", 0, 1), (UNKNOWN_LANE, 0, 0), ("cli", 1, 0)]
+    );
+    assert!(retro.matrix.iter().all(|row| row.rework_is_approximate));
     assert!(retro.alerts.is_empty());
     assert_eq!(retro.reviewers.len(), 1);
     assert_eq!(retro.reviewers[0].reviewer_model, "gpt-5");

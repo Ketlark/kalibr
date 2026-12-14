@@ -529,6 +529,8 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
             row,
             &[
                 "deliveries",
+                "deliveries_reverted",
+                "deliveries_reworked",
                 "first_round_accept_rate",
                 "first_round_accepts",
                 "impl_model",
@@ -537,6 +539,7 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
                 "median_review_rounds",
                 "median_test_to_prod_ratio",
                 "reviewed",
+                "rework_is_approximate",
             ],
         )?;
         require_nullable_str(&ctx, m, "impl_model")?;
@@ -547,6 +550,9 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
         require_nullable_number(&ctx, m, "median_review_rounds")?;
         require_nullable_number(&ctx, m, "first_round_accept_rate")?;
         require_nullable_number(&ctx, m, "median_test_to_prod_ratio")?;
+        require_u64(&ctx, m, "deliveries_reverted")?;
+        require_u64(&ctx, m, "deliveries_reworked")?;
+        require_bool(&ctx, m, "rework_is_approximate")?;
         require_bool(&ctx, m, "insufficient_data")?;
     }
 

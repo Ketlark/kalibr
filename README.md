@@ -59,7 +59,7 @@ kalibr owns exactly that layer, and nothing else:
 | `kalibr update [--check]` | Check Git release tags and run the installed `kalibr-update` updater (with optional 24h consent prompt) | ✅ available |
 | `kalibr mcp` | Synchronous JSON-RPC stdio MCP server: the delivery loop, stats, and retro as 10 tools | ✅ available |
 | `kalibr stats [--days N]` | Per-model, per-lane, and per-reviewer delivery metrics from Git trailers and `--numstat` | ✅ available |
-| `kalibr retro [--days N]` | Evidence-based steering signals (model × lane matrix, reviewer effectiveness, tooling-share alert) from Git delivery history | ✅ available |
+| `kalibr retro [--days N]` | Evidence-based steering signals (model × lane matrix with revert/rework counts, reviewer effectiveness, tooling-share alert) from Git delivery history | ✅ available |
 | Paseo plugin | Finish panel (preview, then one-commit delivery) plus kalibr tools and workflow instructions for agents, in [`adapters/paseo/`](adapters/paseo/) (install from a checkout: `paseo plugin install <path>/adapters/paseo`) | ✅ available (smoke-tested on Paseo 0.21.2, see its README) |
 
 ## Install

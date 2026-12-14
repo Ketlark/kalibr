@@ -10,7 +10,7 @@ use crate::git::NumstatEntry;
 
 use super::{DeliveryRecord, LaneStats, ModelStats, ReviewerStats, StatsReport, StatsWindow};
 
-const SECONDS_PER_DAY: u64 = 86_400;
+pub(super) const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Line churn split into production and test files (work-item paths excluded, binary = 0).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
