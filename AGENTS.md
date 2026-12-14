@@ -24,7 +24,9 @@
 - **Scoped errors behind stable envelopes.** Define slice-specific error enums (`WorkItemError`, `GateError`, `ReviewError`) inside their slices and wrap them on `error::Error` with `#[error(transparent)]` + `#[from]` so `Display` strings and JSON envelopes stay stable.
 - **No sibling utility grabs.** Never call another feature slice's `pub(crate)` helper; promote genuinely shared helpers to the `git/` kernel instead.
 - **Fail fast on out-of-scope states.** Prefer an explicit `Err(UnsupportedRepoState)` or validation error over elaborate workarounds for exotic Git or input states not asked for by the work item.
-- **Reviewers check simplicity as well as correctness.** Cross-family reviewers also flag speculative abstractions or unrequested edge-case plumbing while keeping core invariants and acceptance criteria intact.
+- **Orchestrate Git, don't reimplement it.** Prefer standard Git commands (`rebase`, `commit`, `merge --ff-only`, `push`, single `update-ref`) over custom multi-step plumbing transactions (`write-tree`/`commit-tree`/`read-tree` + manual filesystem collision probing and custom rollback engines).
+- **Short design check before big lots.** Before coding a new core subsystem or multi-step workflow, outline the approach in ~10 lines (state machine, Git/OS primitives used, explicit non-goals) so over-engineered designs are caught before code is written.
+- **Reviewers check simplicity as well as correctness; cap review loops at 3 rounds.** Cross-family reviewers flag speculative abstractions or unrequested edge-case plumbing while keeping core invariants intact. If a lot still needs `fix_before_merge` after 3 rounds, stop piling patches: step back, simplify the design, or escalate to the user.
 
 ## Testing rules
 Rationale and evidence: `docs/testing-strategy.md`.

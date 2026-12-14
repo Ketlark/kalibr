@@ -4,7 +4,7 @@ title = "Append-only outcome metrics ledger and delivery stats command"
 priority = "p1"
 rank = 40
 lane = "core"
-depends_on = ["CORE-ATOMIC-FINISH", "CORE-MODULE-SLICES"]
+depends_on = ["CORE-FINISH-SIMPLIFY"]
 source = ["docs/architecture.md §1"]
 +++
 

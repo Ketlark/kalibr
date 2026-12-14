@@ -4,16 +4,16 @@ title = "Targeted simplification pass on heavy slices without weakening invarian
 priority = "p2"
 rank = 65
 lane = "core"
-depends_on = ["CORE-MODULE-SLICES"]
-source = ["AGENTS.md", "docs/work-items/CORE-MODULE-SLICES.md"]
+depends_on = ["CORE-FINISH-SIMPLIFY"]
+source = ["AGENTS.md", "docs/work-items/CORE-FINISH-SIMPLIFY.md"]
 +++
 
-After `CORE-MODULE-SLICES` separates `kalibr-core` into readable submodules, run a focused simplification pass over the heaviest areas (`finish/`, `review/`, `check/`, and `crates/core/tests/invariants.rs`) to trim accidental complexity accumulated during cross-family review rounds.
+After `CORE-FINISH-SIMPLIFY` cleans up `finish/`, run a focused simplification pass over the remaining heavy areas (`review/`, `check/`, and `crates/core/tests/invariants.rs`) to trim accidental complexity accumulated during cross-family review rounds.
 
-The goal is clarity and maintainability, not hitting an arbitrary line-count target. Keep every core invariant, rollback guarantee, and documented CLI/JSON contract intact.
+The goal is clarity and maintainability, not hitting an arbitrary line-count target. Keep every core invariant and documented CLI/JSON contract intact.
 
 ## Scope
-- Audit the largest submodules in `finish/`, `review/`, `check/`, and `crates/core/tests/invariants.rs` for:
+- Audit the largest remaining files (`review/snapshot.rs`, `review/policy.rs`, `check/`, and `crates/core/tests/invariants.rs` at ~1,700 LOC) for:
   - duplicated validation, parsing, or Git-query boilerplate that can share a single helper;
   - speculative abstractions, dead branches, or redundant intermediate structs/wrappers;
   - disproportionate plumbing for exotic Git states that are not required by any work item and can be replaced cleanly by a fail-fast `Err(UnsupportedRepoState)` (only when no documented contract requires full support).
