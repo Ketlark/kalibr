@@ -10,7 +10,7 @@ One small synchronous Rust binary, with a stable JSON contract that any agent, I
 [![CI](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
-[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-blue.svg)](CHANGELOG.md)
+[![Release v0.2.1](https://img.shields.io/badge/release-v0.2.1-blue.svg)](CHANGELOG.md)
 [![JSON schema v1](https://img.shields.io/badge/json-schema__version%201-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
 [Why](#why-kalibr) · [Features](#features) · [Install](#install) · [Quickstart](#quickstart) · [Documentation](#documentation) · [Contributing](#contributing)

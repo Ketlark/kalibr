@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+### Added
+- **Attribution without a review (`kalibr finish --impl-model / --impl-thinking`)**: `kalibr finish` and MCP `finish_item` accept optional `impl_model` and `impl_thinking` arguments, validated in `pre_flight` with the same model and thinking-level rules as `review record` (`FailureReason::InvalidAttribution`, including refusing `impl_thinking` without `impl_model`). When no current accepted review receipt exists, `finish` writes `Impl-Model` (and `Impl-Thinking` when present) onto the delivery commit so `kalibr stats` and `kalibr retro` attribute unreviewed deliveries too; a current accepted receipt always takes precedence.
+- **Delivered-item history (`kalibr show <ID>`)**: `kalibr show` and MCP `show_item` now retrieve a delivered item's historical fiche from its delivering commit's first parent (`<oid>^:<work_items_dir>/<ID>.md`) and return it with `state: "delivered"` and the additive nullable field `delivered_commit` (`null` on open items, full 40- or 64-character hex OID on delivered items). Open/reopened items still take precedence, `Board::get` stays strict for `review` and `finish`, and `delivered_commits` now reads `git log` with unambiguous NUL-delimited framing (`git::query_trailer_commits`).
+
+### Changed
+- **Non-ready priorities (`kalibr ready` / `board`)**: `later` and `waiting` items are excluded from `kalibr ready` and MCP `list_ready_items` (only actionable `p0`/`p1`/`p2` items are offered as ready work), and `kalibr board` human output separates them into a `DEFERRED` section while keeping `board --json` `schema_version = 1`, dependency resolution, cycle detection, and explicit `show`/`finish` by ID unchanged.
+
 ## [0.2.0] - 2026-12-15
 
 ### Changed

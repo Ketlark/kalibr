@@ -6,6 +6,12 @@ The roadmap *is* the backlog: run `kalibr board` in this repository for the live
 
 See [`CHANGELOG.md`](CHANGELOG.md) for full release notes.
 
+### 0.2.1 (2026-12-15)
+
+- **Attribution without a review**: `kalibr finish --impl-model / --impl-thinking` and MCP `finish_item` attach `Impl-Model` / `Impl-Thinking` to unreviewed deliveries (while an accepted review receipt takes precedence), so `stats` and `retro` cover deliveries outside `[review].required_on`.
+- **Non-ready priorities**: `later` and `waiting` items stay out of `kalibr ready` / `list_ready_items` and appear under `DEFERRED` in human `kalibr board`, with `schema_version = 1` unchanged.
+- **Delivered-item history**: `kalibr show <ID>` and MCP `show_item` return the historical fiche from `<commit>^` with `state: "delivered"` and additive `delivered_commit`, backed by NUL-framed trailer lookup (`git::query_trailer_commits`).
+
 ### 0.2.0 (2026-12-15)
 
 - **Delivery metrics**: `kalibr stats [--days N]` and MCP `delivery_stats` computing per-model, per-lane, and per-reviewer metrics from Git trailers and `--numstat`, with NUL-framed history hardening.
@@ -39,7 +45,6 @@ Candidates, not commitments: an idea becomes planned work only once it has a wor
 
 ### Evidence quality
 
-- **Attribution without a review** (S): `finish --impl-model/--impl-thinking`, so deliveries outside `[review].required_on` still carry `Impl-Model`; a receipt takes precedence. Today most deliveries in this repository have no model attached.
 - **Minimum kalibr version** (S): `min_kalibr_version` in `.delivery.toml`, checked by `check` and surfaced by adapters, so an outdated binary cannot deliver without the evidence trailers a newer contract expects.
 - **Exact rework links** (M): a `reworks = ["ID"]` frontmatter key becomes a `Reworks: <ID>` trailer and an exact rework count in `retro`, next to the 14-day path heuristic.
 - **Reviewer escape rate** (S, after rework links): per reviewer, the share of accepted deliveries later reworked or reverted.
@@ -56,9 +61,8 @@ Candidates, not commitments: an idea becomes planned work only once it has a wor
 ### Authoring and integrations
 
 - **Backlog writes over MCP** (S/M): `new --body-file` and an MCP `create_item` tool, so reviewers file follow-ups without leaving the host.
-- **Non-ready priorities** (S): items whose priority says they wait (`waiting`, `later`) stay out of `ready`.
 - **Workflow text from the binary** (S): serve the agent workflow section through MCP `instructions` and `config --json`, removing the copy the Paseo plugin keeps.
-- **Delivered-item history** (S/M): `show <ID>` on a delivered item returns its fiche from the delivery commit's parent; `kalibr log --since <tag>` lists deliveries as release-note material.
+- **Release-note delivery log** (S): `kalibr log --since <tag>` lists deliveries as release-note material.
 - **CI check** (S): a GitHub Action that runs `check --since` on pull requests and annotates findings.
 - **Verifiable reviews in `pr` mode** (M): a `Review-Fingerprint` trailer that `check --since` recomputes from the delivered tree.
 
