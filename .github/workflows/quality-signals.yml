@@ -273,18 +273,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
-          # A missed mutant makes cargo-mutants exit non-zero.
-          cache-on-failure: true
       - name: Run one shard of the workspace mutation suite
         shell: bash
         # See mutants-diff: re-enable incremental compilation for the per-mutant rebuilds.
         env:
           CARGO_INCREMENTAL: "1"
+        # Missed mutants (exit 2) and timeouts (exit 3) are the report, read from the
+        # summary and artifact: they leave the shard green. Any other non-zero exit
+        # (bad config, failing baseline build or tests) fails it.
         run: |
+          set +e
           cargo mutants --workspace \
             --shard ${{ matrix.shard }}/8 \
             -j 2 \
             --no-times
+          code=$?
+          case "$code" in
+            0) ;;
+            2|3) echo "::warning::cargo-mutants exited $code (missed or timed-out mutants); see the shard summary." ;;
+            *) exit "$code" ;;
+          esac
       - name: Summarize full mutation results
         if: always()
         shell: bash
