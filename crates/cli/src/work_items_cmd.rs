@@ -55,7 +55,7 @@ pub fn new_item(repo: &Path, json: bool, input: NewWorkItemInput) -> Result<()> 
     Ok(())
 }
 
-/// `kalibr ready`: open items whose dependencies are all delivered.
+/// `kalibr ready`: actionable (`p0`/`p1`/`p2`) open items whose dependencies are all delivered.
 pub fn ready(repo: &Path, json: bool) -> Result<()> {
     let board = load_board(repo)?;
     let items = board.ready();
@@ -71,18 +71,24 @@ pub fn ready(repo: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `kalibr board`: every open item grouped by state, plus dependency cycles.
+/// `kalibr board`: every open item grouped as ready, deferred (`later`/`waiting`, dependencies
+/// met) or blocked, plus delivered IDs and dependency cycles.
 pub fn board(repo: &Path, json: bool) -> Result<()> {
     let board = load_board(repo)?;
     if json {
         write_json(&Envelope::ok(&board));
         return Ok(());
     }
-    for (state, label) in [
-        (WorkItemState::Ready, "READY"),
-        (WorkItemState::Blocked, "BLOCKED"),
+    let blocked = board
+        .items
+        .iter()
+        .filter(|i| i.state == WorkItemState::Blocked)
+        .collect();
+    for (label, group) in [
+        ("READY", board.ready_items().collect::<Vec<&WorkItem>>()),
+        ("DEFERRED", board.deferred_items().collect()),
+        ("BLOCKED", blocked),
     ] {
-        let group: Vec<&WorkItem> = board.items.iter().filter(|i| i.state == state).collect();
         write_line(&format!("{label} ({})", group.len()));
         for item in group {
             write_line(&format!("  {}", item_line(item)));

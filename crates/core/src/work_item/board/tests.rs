@@ -60,6 +60,10 @@ fn board_ids(items: &[WorkItem]) -> Vec<&str> {
     items.iter().map(|i| i.meta.id.as_str()).collect()
 }
 
+fn deferred_ids(board: &Board) -> Vec<&str> {
+    board.deferred_items().map(|i| i.meta.id.as_str()).collect()
+}
+
 #[test]
 fn resolve_board_lists_unmet_dependencies_sorted_and_deduplicated() {
     let board = resolve_board(
@@ -199,6 +203,95 @@ fn find_cycles_matches_reachability_oracle_for_all_512_three_vertex_graphs() {
 
         assert_eq!(find_cycles(&items), expected, "graph mask={mask:#011b}");
     }
+}
+
+#[test]
+fn ready_offers_only_actionable_priorities_and_deferred_lists_the_rest() {
+    let board = resolve_board(
+        vec![
+            parsed_item("P0", Priority::P0, 1, &[]),
+            parsed_item("P1", Priority::P1, 1, &[]),
+            parsed_item("P2", Priority::P2, 1, &[]),
+            parsed_item("LATER", Priority::Later, 1, &[]),
+            parsed_item("WAIT", Priority::Waiting, 1, &[]),
+        ],
+        BTreeSet::new(),
+    );
+    assert_eq!(board_ids(&board.ready()), vec!["P0", "P1", "P2"]);
+    assert_eq!(deferred_ids(&board), vec!["LATER", "WAIT"]);
+    // Deferred items stay on the board, ready by dependency state.
+    assert_eq!(
+        board_ids(&board.items),
+        vec!["P0", "P1", "P2", "LATER", "WAIT"]
+    );
+    for id in ["LATER", "WAIT"] {
+        let Ok(item) = board.get(id) else {
+            panic!("expected {id} on board");
+        };
+        assert_eq!(item.state, WorkItemState::Ready, "{id}");
+        assert!(item.unmet_dependencies.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn deferred_items_with_unmet_dependencies_are_blocked_and_in_neither_list() {
+    let board = resolve_board(
+        vec![
+            parsed_item("L", Priority::Later, 1, &["GHOST"]),
+            parsed_item("W", Priority::Waiting, 1, &["L"]),
+        ],
+        BTreeSet::new(),
+    );
+    assert!(board.ready().is_empty());
+    assert!(deferred_ids(&board).is_empty());
+    for id in ["L", "W"] {
+        let Ok(item) = board.get(id) else {
+            panic!("expected {id} on board");
+        };
+        assert_eq!(item.state, WorkItemState::Blocked, "{id}");
+    }
+}
+
+#[test]
+fn actionable_item_depending_on_open_deferred_item_stays_blocked() {
+    let board = resolve_board(
+        vec![
+            parsed_item("A", Priority::P1, 1, &["L"]),
+            parsed_item("B", Priority::P0, 1, &["W"]),
+            parsed_item("L", Priority::Later, 1, &[]),
+            parsed_item("W", Priority::Waiting, 1, &[]),
+        ],
+        BTreeSet::new(),
+    );
+    assert!(board.ready().is_empty());
+    assert_eq!(deferred_ids(&board), vec!["L", "W"]);
+    for (id, dep) in [("A", "L"), ("B", "W")] {
+        let Ok(item) = board.get(id) else {
+            panic!("expected {id} on board");
+        };
+        assert_eq!(item.state, WorkItemState::Blocked, "{id}");
+        assert_eq!(item.unmet_dependencies, vec![dep.to_string()], "{id}");
+    }
+}
+
+#[test]
+fn cycles_through_deferred_items_are_still_reported() {
+    let board = resolve_board(
+        vec![
+            parsed_item("L", Priority::Later, 1, &["W"]),
+            parsed_item("W", Priority::Waiting, 1, &["L"]),
+            parsed_item("S", Priority::Later, 2, &["S"]),
+        ],
+        BTreeSet::new(),
+    );
+    assert_eq!(
+        board.cycles,
+        vec![
+            vec!["L".to_string(), "W".to_string()],
+            vec!["S".to_string()]
+        ]
+    );
+    assert!(deferred_ids(&board).is_empty());
 }
 
 #[test]

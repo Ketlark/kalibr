@@ -354,6 +354,34 @@ fn full_delivery_loop_over_stdio() {
     session.finish();
 }
 
+/// `list_ready_items` shares `ready --json`'s filter: deferred and blocked items are not offered.
+#[test]
+#[ignore = "slow"]
+fn list_ready_items_excludes_later_and_waiting_items() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.write_item("A", "rank = 1\n", "Body\n");
+    repo.write_item("L", "priority = \"later\"\n", "Body\n");
+    repo.write_item("W", "priority = \"waiting\"\n", "Body\n");
+    repo.write_item("D", "depends_on = [\"L\"]\n", "Body\n");
+    repo.commit_all("chore: seed");
+    let mut session = Session::start(&repo);
+    session.initialize();
+
+    let ready = session.call("list_ready_items", json!({}));
+    assert_eq!(ready["isError"], false);
+    let ids: Vec<&str> = payload(&ready)["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|i| i["meta"]["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["A"]);
+    let board = session.call("board", json!({}));
+    assert_eq!(payload(&board)["items"].as_array().map(Vec::len), Some(4));
+    session.finish();
+}
+
 /// One session with a failing gate: malformed input never ends it, and a failed gate is a tool
 /// error with nothing but JSON-RPC lines on stdout.
 #[test]

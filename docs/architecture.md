@@ -268,7 +268,8 @@ Rules:
 - Frontmatter starts with a `+++` line (after an optional UTF-8 BOM; CRLF line endings are normalized to LF) and closes at the first subsequent `+++` line (checked across up to 64 candidate `+++` lines) whose preceding text parses as valid TOML (falling back to the first `+++` line when no candidate is valid TOML), so bare `+++` lines inside TOML multiline strings (`"""` / `'''`) are skipped while `+++` lines in the Markdown body remain in the body.
 - Filename stem must match `id` (`<ID>.md`).
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
-- An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`.
+- An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`. `state` depends on dependencies only, never on `priority`.
+- `kalibr ready` and MCP `list_ready_items` offer only actionable priorities (`Priority::is_actionable`: `p0`, `p1`, `p2`): `later` / `waiting` items are deferred by intent and excluded even when `state = "ready"` (`Board::ready`). They stay open (dependents remain blocked, cycles through them are reported) and remain reachable by ID through `show` / `finish`.
 
 ### JSON payloads: new / ready / board / show
 
@@ -276,9 +277,9 @@ All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `dat
 
 - `kalibr new <ID> --title <t> [--priority p0|p1|p2|later|waiting] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, or a title containing a line break.
 
-- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"`, ordered by `(priority, rank, id)`.
+- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"` and priority `p0`, `p1` or `p2` (never `later` / `waiting`), ordered by `(priority, rank, id)`; `{ "items": [] }` when none (human: `no ready work items`).
 - `kalibr board --json` → `{ "items": [WorkItem, ...], "delivered": [ID, ...], "cycles": [[ID, ...], ...] }`:
-  - `items`: every open item (file present), ordered by `(priority, rank, id)`;
+  - `items`: every open item (file present, `later` / `waiting` included, each with its dependency-resolved `state`), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY` (actionable), `DEFERRED` (`later` / `waiting` with met dependencies), `BLOCKED`, `DELIVERED` and `CYCLES`;
   - `delivered`: sorted IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD` (empty on an unborn `HEAD`);
   - `cycles`: dependency cycles among open items; each cycle and the list are sorted, a self-dependency is a cycle of one. Items in a cycle are `blocked`; cycles are reported, never a hard error.
 - `kalibr show <ID> --json` → one `WorkItem`; it is an error envelope (`ok = false`) when the ID has no open file. An ID that has an open file is shown normally even if it also appears in `delivered` (a reopened item).

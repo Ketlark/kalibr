@@ -8,7 +8,7 @@ One Markdown file per item, at `<work_items_dir>/<ID>.md`, with a `+++` TOML fro
 | --- | --- | --- | --- |
 | `id` | string | yes | Must equal the filename stem. Unique. |
 | `title` | string | yes | Single-line short title. |
-| `priority` | `p0` \| `p1` \| `p2` \| `later` \| `waiting` | yes | Board order: priority, then `rank`, then `id`. |
+| `priority` | `p0` \| `p1` \| `p2` \| `later` \| `waiting` | yes | Board order: priority, then `rank`, then `id`. `later` and `waiting` are deferred by intent: never offered as ready work. |
 | `rank` | unsigned integer (`0`–`4294967295`) | no (`0`) | Lower comes first within a priority. |
 | `lane` | string | no (`"feature"`) | Free-form stream (`core`, `cli`, `adapter`, …). |
 | `depends_on` | list of IDs | no | Dependency graph. |
@@ -19,7 +19,8 @@ The body is free-form Markdown: context, acceptance criteria, objective metrics.
 ## Delivered, ready, blocked
 
 - **Delivered**: a commit reachable from `HEAD` carries the trailer `<trailer>: <ID>` (default `Work-Item`). The delivery commit also removes the item file.
-- **Ready**: an open item (file present) whose every dependency is delivered *and* no longer open.
+- **Ready**: an open item (file present) with an actionable priority (`p0`, `p1`, `p2`) whose every dependency is delivered *and* no longer open. `kalibr ready` and the MCP `list_ready_items` return only these.
+- **Deferred**: an open `later` or `waiting` item whose dependencies are met. Its `state` stays `ready` in JSON, but it is not offered as next work; `kalibr board` lists it under `DEFERRED`. It still counts as open for its dependents (they stay blocked) and can be targeted by ID with `show` and `finish`.
 - **Blocked**: anything else, with `unmet_dependencies` listing the reasons. Unknown IDs count as unmet. A reopened item (file present again despite an old trailer) is open and keeps its dependents blocked.
 - **Cycles** are reported on the board and never crash a command.
 

@@ -64,13 +64,24 @@ impl Board {
         Ok(board)
     }
 
-    /// Open items whose dependencies are all satisfied, in board order.
+    /// Actionable open items (`p0`, `p1`, `p2`) whose dependencies are all satisfied, in board
+    /// order. `later` and `waiting` items are excluded even when their dependencies are met.
     pub fn ready(&self) -> Vec<WorkItem> {
+        self.ready_items().cloned().collect()
+    }
+
+    /// Borrowed view of [`Board::ready`].
+    pub fn ready_items(&self) -> impl Iterator<Item = &WorkItem> {
         self.items
             .iter()
-            .filter(|item| item.state == WorkItemState::Ready)
-            .cloned()
-            .collect()
+            .filter(|item| item.state == WorkItemState::Ready && item.meta.priority.is_actionable())
+    }
+
+    /// `later` / `waiting` open items whose dependencies are all satisfied, in board order.
+    pub fn deferred_items(&self) -> impl Iterator<Item = &WorkItem> {
+        self.items.iter().filter(|item| {
+            item.state == WorkItemState::Ready && !item.meta.priority.is_actionable()
+        })
     }
 
     /// Look up an open work item by ID.

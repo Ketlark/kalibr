@@ -82,9 +82,9 @@ envelope is `ok: true` even on exit 1: read `data.ok` (false when a check failed
         #[arg(long = "depends-on")]
         depends_on: Vec<String>,
     },
-    /// List ready work items (dependencies satisfied, not yet delivered).
+    /// List ready work items (dependencies satisfied, priority p0/p1/p2; later/waiting are excluded).
     Ready,
-    /// Show the full work-item board grouped by priority and state.
+    /// Show the full work-item board: READY, DEFERRED (later/waiting), BLOCKED, DELIVERED and cycles.
     Board,
     /// Show details of one work item by ID.
     Show { id: String },

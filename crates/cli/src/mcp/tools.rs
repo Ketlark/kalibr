@@ -168,8 +168,9 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool(
             "list_ready_items",
-            "List the open work items that are ready to start (every dependency delivered), \
-             best first. Call this to pick the next piece of work. Returns `{items: [...]}`.",
+            "List the open work items that are ready to start (every dependency delivered, \
+             priority p0, p1 or p2; `later` and `waiting` items are excluded), best first. \
+             Call this to pick the next piece of work. Returns `{items: [...]}`.",
             schema(&json!({}), &[]),
             true,
         ),

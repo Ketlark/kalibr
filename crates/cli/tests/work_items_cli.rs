@@ -183,6 +183,130 @@ fn ready_empty_and_board_delivered_human_output() {
     assert!(board.lines().any(|line| line == "  A"), "{board}");
 }
 
+fn deferred_repo() -> TempRepo {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.write_item("A", "rank = 1\n", "Body A\n");
+    repo.write_item("L", "priority = \"later\"\nrank = 1\n", "Body L\n");
+    repo.write_item("W", "priority = \"waiting\"\nrank = 2\n", "Body W\n");
+    repo.write_item(
+        "D",
+        "priority = \"p1\"\nrank = 3\ndepends_on = [\"L\"]\n",
+        "Body D\n",
+    );
+    repo.commit_empty("chore: seed");
+    repo
+}
+
+#[test]
+fn ready_excludes_later_and_waiting_items_in_json_and_human_output() {
+    let repo = deferred_repo();
+    let (json_out, human_out) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&repo, &["--json", "ready"]));
+        let h = s.spawn(|| kalibr(&repo, &["ready"]));
+        let Ok(j) = j.join() else {
+            panic!("ready --json worker panicked");
+        };
+        let Ok(h) = h.join() else {
+            panic!("ready worker panicked");
+        };
+        (j, h)
+    });
+    let value = parse_json(&json_out);
+    let ids: Vec<&str> = value["data"]["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|i| i["meta"]["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["A"]);
+    let human = String::from_utf8_lossy(&human_out.stdout).into_owned();
+    assert!(human.contains("A [p0/1] ready"), "{human}");
+    assert!(!human.contains("Title of L"), "{human}");
+    assert!(!human.contains("Title of W"), "{human}");
+    assert!(!human.contains("Title of D"), "{human}");
+}
+
+#[test]
+fn ready_is_empty_when_only_deferred_or_blocked_items_remain() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.write_item("L", "priority = \"later\"\n", "Body L\n");
+    repo.write_item("W", "priority = \"waiting\"\n", "Body W\n");
+    repo.write_item("B", "depends_on = [\"L\"]\n", "Body B\n");
+    repo.commit_empty("chore: seed");
+    let (json_out, human_out) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&repo, &["--json", "ready"]));
+        let h = s.spawn(|| kalibr(&repo, &["ready"]));
+        let Ok(j) = j.join() else {
+            panic!("ready --json worker panicked");
+        };
+        let Ok(h) = h.join() else {
+            panic!("ready worker panicked");
+        };
+        (j, h)
+    });
+    assert_eq!(
+        parse_json(&json_out)["data"],
+        serde_json::json!({ "items": [] })
+    );
+    assert_eq!(human_out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&human_out.stdout),
+        "no ready work items\n"
+    );
+}
+
+#[test]
+fn board_separates_deferred_items_from_ready_and_keeps_json_states() {
+    let repo = deferred_repo();
+    let (json_out, human_out) = std::thread::scope(|s| {
+        let j = s.spawn(|| kalibr(&repo, &["--json", "board"]));
+        let h = s.spawn(|| kalibr(&repo, &["board"]));
+        let Ok(j) = j.join() else {
+            panic!("board --json worker panicked");
+        };
+        let Ok(h) = h.join() else {
+            panic!("board worker panicked");
+        };
+        (j, h)
+    });
+    // JSON: every open item, with its dependency-resolved state (no new state variant).
+    let value = parse_json(&json_out);
+    let states: Vec<(&str, &str)> = value["data"]["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|i| Some((i["meta"]["id"].as_str()?, i["state"].as_str()?)))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("A", "ready"),
+            ("D", "blocked"),
+            ("L", "ready"),
+            ("W", "ready")
+        ]
+    );
+
+    let board = String::from_utf8_lossy(&human_out.stdout).into_owned();
+    let lines: Vec<&str> = board.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "READY (1)",
+            "  A [p0/1] ready Title of A",
+            "DEFERRED (2)",
+            "  L [later/1] ready Title of L",
+            "  W [waiting/2] ready Title of W",
+            "BLOCKED (1)",
+            "  D [p1/3] blocked Title of D (waiting on: L)",
+            "DELIVERED (0)",
+        ],
+        "{board}"
+    );
+}
+
 #[test]
 fn board_reports_cycles() {
     let repo = TempRepo::new();

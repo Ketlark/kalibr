@@ -10,8 +10,8 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   config                  Print the parsed delivery contract
   new <ID> --title <T> [--priority <P>] [--rank <N>] [--lane <L>] [--depends-on <ID>...]
                           Scaffold a new work item under <work_items_dir>
-  ready                   Open items whose dependencies are all delivered
-  board                   All open items, delivered IDs and dependency cycles
+  ready                   Actionable (p0, p1, p2) open items whose dependencies are all delivered; later/waiting items are excluded
+  board                   All open items (READY, DEFERRED for later/waiting, BLOCKED), delivered IDs and dependency cycles
   show <ID>               One open work item (errors with the delivering commit if already delivered)
   gate [--base <REF>]     Run the repository quality gate
   check [--since <REF>]   Lint the repository contract, backlog, Git hygiene, and optional `--since` delivery history (read-only)
@@ -67,8 +67,8 @@ Example, `kalibr --json gate`:
 | `init` | `{ config_path, work_items_path, base_branch, gate }` |
 | `config` | the parsed `.delivery.toml` |
 | `new` | `WorkItem` (same shape as `show`) |
-| `ready` | `{ "items": [WorkItem] }` |
-| `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` |
+| `ready` | `{ "items": [WorkItem] }` (`p0`/`p1`/`p2` items with `state = "ready"` only) |
+| `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` (every open item, `later`/`waiting` included) |
 | `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies }` |
 | `gate` | `GateReport` (above) |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |

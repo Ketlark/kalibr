@@ -48,6 +48,12 @@ pub enum Priority {
 }
 
 impl Priority {
+    /// Whether an item at this priority may be offered as next work (`p0`, `p1`, `p2`);
+    /// `later` and `waiting` are deferred by intent.
+    pub const fn is_actionable(self) -> bool {
+        matches!(self, Self::P0 | Self::P1 | Self::P2)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::P0 => "p0",

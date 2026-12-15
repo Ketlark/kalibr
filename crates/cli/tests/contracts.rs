@@ -1020,6 +1020,8 @@ required_on = ["crates/core/**"]
     );
     repo.write_item("A", "rank = 1\n", "Body A\n");
     repo.write_item("B", "rank = 2\ndepends_on = [\"A\"]\n", "Body B\n");
+    // Deferred by intent: on the board with `state = "ready"`, never offered by `ready`.
+    repo.write_item("L", "priority = \"later\"\nrank = 3\n", "Body L\n");
 
     // One fixture, every command run concurrently (each is an independent read-only process).
     // The gate invocation is Unix-only (`exit 0` is run through `sh -c`); everything else is portable.
@@ -1085,20 +1087,25 @@ required_on = ["crates/core/**"]
     if let Err(msg) = check_ready_contract(&ready_json) {
         panic!("{msg}");
     }
+    // `ready` offers actionable priorities only: `L` (`later`, dependencies met) is excluded.
     assert_eq!(
         ready_json["data"]["items"].as_array().map(Vec::len),
         Some(1)
     );
+    assert_eq!(ready_json["data"]["items"][0]["meta"]["id"], "A");
 
     assert!(board_out.status.success(), "board failed");
     let board_json = parse_json(&board_out, &["--json", "board"]);
     if let Err(msg) = check_board_contract(&board_json) {
         panic!("{msg}");
     }
+    // `board.items` still holds every open item, deferred ones included, with the same states.
     assert_eq!(
         board_json["data"]["items"].as_array().map(Vec::len),
-        Some(2)
+        Some(3)
     );
+    assert_eq!(board_json["data"]["items"][2]["meta"]["id"], "L");
+    assert_eq!(board_json["data"]["items"][2]["state"], "ready");
 
     assert!(show_out.status.success(), "show B failed");
     let show_json = parse_json(&show_out, &["--json", "show", "B"]);
