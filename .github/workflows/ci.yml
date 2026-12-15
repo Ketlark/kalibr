@@ -56,9 +56,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # Installs the toolchain, components and targets pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -107,6 +106,9 @@ jobs:
     name: msrv (1.88)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Overrides rust-toolchain.toml so this job really builds with the MSRV.
+      RUSTUP_TOOLCHAIN: "1.88"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88

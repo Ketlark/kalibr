@@ -126,9 +126,10 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
+      # Toolchain pinned in rust-toolchain.toml, plus the coverage component.
+      - run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@0.9.4
@@ -214,7 +215,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No changes under \`crates/**/src/**\`; skipping diff mutation run." >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
         if: steps.src-diff.outputs.changed == 'true'
       - uses: taiki-e/install-action@v2
         if: steps.src-diff.outputs.changed == 'true'
@@ -266,7 +267,7 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154

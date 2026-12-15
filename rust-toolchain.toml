@@ -1,0 +1,8 @@
+# One Rust version for every machine and CI job, so fmt and clippy (`-D warnings`) agree
+# everywhere. Bump it on purpose, in its own commit, fixing any new lints. MSRV stays
+# `rust-version` in Cargo.toml and is checked by the `msrv` CI job.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-analyzer"]
+# `cfg(windows)` code is linted locally with `--target x86_64-pc-windows-msvc` (see AGENTS.md).
+targets = ["x86_64-pc-windows-msvc"]

@@ -49,7 +49,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -- --include-ignored
 ```
 
-CI also lints the `cfg(windows)` code. Check it locally without linking (one-time setup: `rustup target add x86_64-pc-windows-msvc`):
+CI also lints the `cfg(windows)` code. Check it locally without linking (the target comes with the toolchain pinned in `rust-toolchain.toml`):
 ```sh
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
