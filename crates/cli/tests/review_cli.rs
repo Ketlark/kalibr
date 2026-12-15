@@ -66,7 +66,16 @@ fn record_json_returns_the_receipt_and_status_agrees() {
     let repo = changed_repo();
     let mut args = vec!["--json"];
     args.extend(RECORD);
-    args.extend(["--rounds", "2", "--summary", "all good"]);
+    args.extend([
+        "--impl-thinking",
+        "high",
+        "--reviewer-thinking",
+        "medium",
+        "--rounds",
+        "2",
+        "--summary",
+        "all good",
+    ]);
     let value = parse_json(&kalibr(&repo, &args));
     assert_eq!(value["ok"], true);
     let data = &value["data"];
@@ -74,7 +83,9 @@ fn record_json_returns_the_receipt_and_status_agrees() {
     let receipt = &data["receipt"];
     assert_eq!(receipt["work_item"], "A");
     assert_eq!(receipt["impl_model"], "claude-opus");
+    assert_eq!(receipt["impl_thinking"], "high");
     assert_eq!(receipt["reviewer_model"], "codex/gpt-6.2-sol");
+    assert_eq!(receipt["reviewer_thinking"], "medium");
     assert_eq!(receipt["impl_family"], "anthropic");
     assert_eq!(receipt["reviewer_family"], "openai");
     assert_eq!(receipt["verdict"], "accept");
@@ -110,6 +121,8 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
             "A",
             "--impl",
             "claude-opus",
+            "--impl-thinking",
+            "high",
             "--reviewer",
             "gpt-5",
             "--verdict",
@@ -123,6 +136,7 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
     assert_eq!(out.status.code(), Some(0));
     let blocked = String::from_utf8_lossy(&out.stdout);
     assert!(blocked.contains(": blocked "), "{blocked}");
+    assert!(blocked.contains("claude-opus@high"), "{blocked}");
     assert!(blocked.contains("issues: bug, tests"), "{blocked}");
     assert!(blocked.contains("history: 1 prior round(s)"), "{blocked}");
 }
@@ -130,7 +144,7 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
 #[test]
 fn errors_exit_nonzero_with_an_error_envelope() {
     let repo = changed_repo();
-    let cases: [&[&str]; 4] = [
+    let cases: [&[&str]; 5] = [
         &["--json", "review", "status", "NOPE"],
         &["--json", "review", "status", "A", "--base=-x"],
         &[
@@ -158,6 +172,20 @@ fn errors_exit_nonzero_with_an_error_envelope() {
             "accept",
             "--issue",
             "bug",
+        ],
+        &[
+            "--json",
+            "review",
+            "record",
+            "A",
+            "--impl",
+            "claude-opus",
+            "--impl-thinking",
+            "INVALID",
+            "--reviewer",
+            "gpt-5",
+            "--verdict",
+            "accept",
         ],
     ];
     let verdict_args: &[&str] = &[

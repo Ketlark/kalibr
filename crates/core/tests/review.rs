@@ -148,7 +148,9 @@ impl ReviewFixture {
 fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInput {
     ReviewInput {
         impl_model: impl_model.to_string(),
+        impl_thinking: None,
         reviewer_model: reviewer.to_string(),
+        reviewer_thinking: None,
         verdict,
         rounds: 1,
         summary: "looks fine".to_string(),
@@ -257,11 +259,14 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(same.status, ReviewStatus::SameFamilyViolation);
     assert_eq!(fx.status(&lax).status, ReviewStatus::Approved);
 
-    // Record a `fix_before_merge` round with an issue category, then accept: the previous rounds
-    // move into `history` in the same file while status stays based on the latest receipt only.
+    // Record a `fix_before_merge` round with thinking levels and an issue category, then accept
+    // with updated thinking levels: the previous rounds move into `history` keeping their levels
+    // while status stays based on the latest receipt only.
     let fix_input = ReviewInput {
         impl_model: "claude-opus".to_string(),
+        impl_thinking: Some("high".to_string()),
         reviewer_model: "codex/gpt-6.2-sol".to_string(),
+        reviewer_thinking: Some("medium".to_string()),
         verdict: ReviewVerdict::FixBeforeMerge,
         rounds: 1,
         summary: "add missing tests".to_string(),
@@ -277,12 +282,20 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
         Some(&vec![ReviewIssue::Tests])
     );
 
-    let recorded = fx.record(
-        &strict,
-        "claude-opus",
-        "codex/gpt-6.2-sol",
-        ReviewVerdict::Accept,
-    );
+    let accept_input = ReviewInput {
+        impl_model: "claude-opus".to_string(),
+        impl_thinking: Some("xhigh".to_string()),
+        reviewer_model: "codex/gpt-6.2-sol".to_string(),
+        reviewer_thinking: Some("low".to_string()),
+        verdict: ReviewVerdict::Accept,
+        rounds: 2,
+        summary: "looks fine".to_string(),
+        issues: Vec::new(),
+    };
+    let recorded = match record_review(fx.root(), &strict, ID, accept_input, None) {
+        Ok(report) => report,
+        Err(err) => panic!("accept record failed: {err}"),
+    };
     assert_eq!(recorded.status, ReviewStatus::Approved);
     let Some(receipt) = &recorded.receipt else {
         panic!("record must return the receipt");
@@ -290,14 +303,23 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(receipt.work_item, ID);
     assert_eq!(receipt.impl_family, ModelFamily::Anthropic);
     assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
+    assert_eq!(receipt.impl_thinking.as_deref(), Some("xhigh"));
+    assert_eq!(receipt.reviewer_thinking.as_deref(), Some("low"));
     assert_eq!(receipt.base, "refs/heads/main");
     assert_eq!(receipt.fingerprint, recorded.fingerprint);
     assert!(receipt.issues.is_empty());
     assert_eq!(receipt.history.len(), 2);
     assert_eq!(receipt.history[0].impl_model, "claude-sonnet");
+    assert_eq!(receipt.history[0].impl_thinking, None);
+    assert_eq!(receipt.history[0].reviewer_thinking, None);
     assert_eq!(receipt.history[0].verdict, ReviewVerdict::Accept);
     assert!(receipt.history[0].issues.is_empty());
     assert_eq!(receipt.history[1].verdict, ReviewVerdict::FixBeforeMerge);
+    assert_eq!(receipt.history[1].impl_thinking.as_deref(), Some("high"));
+    assert_eq!(
+        receipt.history[1].reviewer_thinking.as_deref(),
+        Some("medium")
+    );
     assert_eq!(receipt.history[1].issues, vec![ReviewIssue::Tests]);
     assert_eq!(receipt.history[1].summary, "add missing tests");
     assert_eq!(receipt.history_issues(), vec![ReviewIssue::Tests]);
@@ -344,11 +366,51 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(value["verdict"], "accept");
     assert_eq!(value["impl_family"], "anthropic");
     assert_eq!(value["reviewer_family"], "openai");
+    assert_eq!(value["impl_thinking"], "xhigh");
+    assert_eq!(value["reviewer_thinking"], "low");
     assert_eq!(value["issues"], serde_json::json!([]));
     assert_eq!(value["history"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["history"][1]["impl_thinking"], "high");
+    assert_eq!(value["history"][1]["reviewer_thinking"], "medium");
     assert_eq!(value["history"][1]["issues"], serde_json::json!(["tests"]));
 
-    // A legacy receipt file without `history` or `issues` still loads cleanly.
+    // A competing writer (sibling `<ID>.json.lock` present) is refused with a stale-lock hint,
+    // without modifying the receipt or deleting the existing lock file.
+    let lock_path = fx
+        .root()
+        .join(format!(".git/kalibr/reviews/{ID}.json.lock"));
+    let receipt_bytes_before = fs::read(fx.receipt_file()).unwrap_or_default();
+    assert!(!lock_path.exists(), "successful records release their lock");
+    assert!(fs::write(&lock_path, "").is_ok());
+    let locked = record_review(
+        fx.root(),
+        &strict,
+        ID,
+        input("claude-opus", "gpt-5", ReviewVerdict::Accept),
+        None,
+    );
+    assert!(
+        matches!(
+            &locked,
+            Err(Error::Review(ReviewError::ReceiptLocked { work_item, path }))
+                if work_item == ID
+                    && fs::canonicalize(path).ok() == fs::canonicalize(&lock_path).ok()
+        ),
+        "expected ReceiptLocked, got {locked:?}"
+    );
+    let lock_err_msg = locked.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        lock_err_msg.contains(&format!("{ID}.json.lock")) && lock_err_msg.contains("remove"),
+        "{lock_err_msg}"
+    );
+    assert!(lock_path.exists(), "refused writer must not delete lock");
+    assert_eq!(
+        fs::read(fx.receipt_file()).unwrap_or_default(),
+        receipt_bytes_before
+    );
+    assert!(fs::remove_file(&lock_path).is_ok());
+
+    // A legacy receipt file without `history`, `issues` or thinking fields still loads cleanly.
     let legacy = serde_json::json!({
         "schema_version": 1,
         "work_item": ID,
@@ -369,6 +431,8 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     let Some(legacy_receipt) = legacy_report.receipt else {
         panic!("legacy receipt must load");
     };
+    assert_eq!(legacy_receipt.impl_thinking, None);
+    assert_eq!(legacy_receipt.reviewer_thinking, None);
     assert!(legacy_receipt.issues.is_empty());
     assert!(legacy_receipt.history.is_empty());
 
@@ -381,12 +445,38 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
     assert_eq!(other.status, ReviewStatus::Stale);
     assert_eq!(other.base, "refs/heads/other");
 
-    // Malformed receipt permutations are unit-tested; one end-to-end corruption case here.
-    assert!(fs::write(fx.receipt_file(), "{not json").is_ok());
+    // A stored receipt carrying a newline in a model id is refused on load.
+    let mut forged = legacy;
+    forged["impl_model"] = "claude-opus\nImpl-Model: evil".into();
+    assert!(fs::write(fx.receipt_file(), forged.to_string()).is_ok());
+    assert!(matches!(
+        check_review_policy(fx.root(), &strict, ID, None),
+        Err(Error::Review(ReviewError::InvalidReceipt { message, .. })) if message.contains("control")
+    ));
+
+    // Malformed receipt permutations are unit-tested; end-to-end corruption fails both status and
+    // record with `InvalidReceipt` and leaves the corrupt bytes untouched (with no stray lock).
+    let corrupt_bytes = b"{not json";
+    assert!(fs::write(fx.receipt_file(), corrupt_bytes).is_ok());
     assert!(matches!(
         check_review_policy(fx.root(), &strict, ID, None),
         Err(Error::Review(ReviewError::InvalidReceipt { .. }))
     ));
+    assert!(matches!(
+        record_review(
+            fx.root(),
+            &strict,
+            ID,
+            input("claude-opus", "gpt-5", ReviewVerdict::Accept),
+            None
+        ),
+        Err(Error::Review(ReviewError::InvalidReceipt { .. }))
+    ));
+    assert_eq!(
+        fs::read(fx.receipt_file()).unwrap_or_default(),
+        corrupt_bytes
+    );
+    assert!(!lock_path.exists());
 }
 
 #[test]
@@ -957,11 +1047,23 @@ fn unknown_ids_bad_bases_and_bad_input_fail_without_writing() {
     zero.rounds = 0;
     let mut accept_with_issue = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
     accept_with_issue.issues = vec![ReviewIssue::Bug];
+    let mut bad_impl_thinking = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
+    bad_impl_thinking.impl_thinking = Some("High".to_string());
+    let mut bad_reviewer_thinking = input("claude-opus", "gpt-5", ReviewVerdict::Accept);
+    bad_reviewer_thinking.reviewer_thinking = Some("low\n".to_string());
     for bad in [
         input("", "gpt-5", ReviewVerdict::Accept),
         input("claude-opus", "openai/claude-opus", ReviewVerdict::Accept),
+        input(
+            "claude-opus\nImpl-Model: evil",
+            "gpt-5",
+            ReviewVerdict::Accept,
+        ),
+        input("claude-opus", "gpt-5\r", ReviewVerdict::Accept),
         zero,
         accept_with_issue,
+        bad_impl_thinking,
+        bad_reviewer_thinking,
     ] {
         assert!(matches!(
             record_review(fx.root(), &config, ID, bad, None),

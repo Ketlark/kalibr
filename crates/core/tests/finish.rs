@@ -264,9 +264,34 @@ fn approve_with_issues(
     rounds: u32,
     issues: &[ReviewIssue],
 ) -> ReviewStatus {
+    approve_full(
+        repo,
+        impl_model,
+        None,
+        reviewer_model,
+        None,
+        verdict,
+        rounds,
+        issues,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approve_full(
+    repo: &TempRepo,
+    impl_model: &str,
+    impl_thinking: Option<&str>,
+    reviewer_model: &str,
+    reviewer_thinking: Option<&str>,
+    verdict: ReviewVerdict,
+    rounds: u32,
+    issues: &[ReviewIssue],
+) -> ReviewStatus {
     let input = ReviewInput {
         impl_model: impl_model.to_string(),
+        impl_thinking: impl_thinking.map(str::to_string),
         reviewer_model: reviewer_model.to_string(),
+        reviewer_thinking: reviewer_thinking.map(str::to_string),
         verdict,
         rounds,
         summary: String::new(),
@@ -736,6 +761,26 @@ fn message_gate_item_and_trailer_refusals_run_nothing() {
         (
             run_with(
                 root,
+                &config,
+                ID,
+                "feat(core): x\n\nImpl-Thinking: high",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
+                &config,
+                ID,
+                "feat(core): x\n\n  reviewer-thinking : medium",
+                false,
+            ),
+            FailureReason::TrailerInMessage,
+        ),
+        (
+            run_with(
+                root,
                 &ProjectConfig {
                     gate: None,
                     ..config.clone()
@@ -1149,7 +1194,8 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     );
     assert!(root.join(ITEM).exists());
 
-    // Round 1 asks for fixes with `--issue tests`; round 2 accepts: finish writes `Review-Issues: tests`.
+    // Round 1 asks for fixes with `--issue tests`; round 2 accepts with thinking levels: finish
+    // writes `Review-Issues: tests` followed by `Impl-Thinking` and `Reviewer-Thinking`.
     assert_eq!(
         approve_with_issues(
             &repo,
@@ -1162,7 +1208,16 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
         ReviewStatus::Blocked
     );
     assert_eq!(
-        approve_with(&repo, "claude-opus", "gpt-5", ReviewVerdict::Accept, 2),
+        approve_full(
+            &repo,
+            "claude-opus",
+            Some("high"),
+            "gpt-5",
+            Some("medium"),
+            ReviewVerdict::Accept,
+            2,
+            &[],
+        ),
         ReviewStatus::Approved
     );
     let done = run_in(root, false);
@@ -1172,7 +1227,7 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     assert_eq!(
         commit_trailers(&repo, &commit),
         format!(
-            "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests"
+            "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests\nImpl-Thinking: high\nReviewer-Thinking: medium"
         )
     );
     assert_delivered(root);

@@ -233,7 +233,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   show <ID>               One open work item
   gate [--base <REF>]     Run the repository quality gate
   check [--since <REF>]   Lint the repository contract, backlog, Git hygiene, and optional `--since` delivery history (read-only)
-  review record <ID> --impl <MODEL> --reviewer <MODEL> --verdict <V> [--rounds <N>] [--summary <S>] [--base <REF>]
+  review record <ID> --impl <MODEL> [--impl-thinking <LEVEL>] --reviewer <MODEL> [--reviewer-thinking <LEVEL>] --verdict <V> [--rounds <N>] [--summary <S>] [--base <REF>]
                           Record a review receipt bound to the current diff
   review status <ID> [--base <REF>]
                           Evaluate the review policy for the current diff
@@ -288,7 +288,7 @@ Example, `kalibr --json gate`:
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
 | `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration, commit_paths }` |
-| `stats` | `{ window: { days, since_unix, until_unix }, deliveries, by_model, by_lane, by_reviewer }` |
+| `stats` | `{ window: { days, since_unix, until_unix }, deliveries, by_model, by_model_thinking, by_lane, by_reviewer, by_reviewer_thinking }` |
 | `retro` | `{ window: { days, since_unix, until_unix }, deliveries, insufficient_data, tooling_deliveries, tooling_share, matrix, reviewers, alerts }` |
 
 Full field-level contract: [`docs/architecture.md`](docs/architecture.md).
@@ -349,7 +349,7 @@ kalibr is designed to be driven by coding agents. If you are one, this section i
 | `check` | `check --json` | lint the contract and backlog |
 | `run_gate {base?}` | `gate --json` | verify your work (output captured) |
 | `review_status {id, base?}` | `review status --json` | is a cross-family review still needed? |
-| `review_record {id, impl_model, reviewer_model, verdict, rounds?, summary?, base?}` | `review record --json` | record the reviewer's verdict |
+| `review_record {id, impl_model, impl_thinking?, reviewer_model, reviewer_thinking?, verdict, rounds?, summary?, base?}` | `review record --json` | record the reviewer's verdict |
 | `finish_item {id, message, dry_run?}` | `finish --json` | deliver; normally called by the host/orchestrator, not the implementing agent (`dry_run` previews `commit_paths`) |
 | `delivery_stats {days?}` | `stats --json` | empirical delivery stats from Git trailers and numstat (read-only) |
 | `delivery_retro {days?}` | `retro --json` | evidence-based steering signals from Git delivery history (read-only) |

@@ -158,7 +158,9 @@ fn record(
         work_item: id.to_string(),
         lane: lane.to_string(),
         impl_model: impl_model.map(str::to_string),
+        impl_thinking: None,
         reviewer_model: reviewer_model.map(str::to_string),
+        reviewer_thinking: None,
         review_rounds,
         review_issues: review_issues.iter().map(|s| (*s).to_string()).collect(),
         prod_lines_added: prod.0,
@@ -182,10 +184,115 @@ fn aggregate_stats_empty_input() {
             },
             deliveries: 0,
             by_model: vec![],
+            by_model_thinking: vec![],
             by_lane: vec![],
             by_reviewer: vec![],
+            by_reviewer_thinking: vec![],
         }
     );
+}
+
+fn with_thinking(
+    mut rec: DeliveryRecord,
+    impl_thinking: Option<&str>,
+    reviewer_thinking: Option<&str>,
+) -> DeliveryRecord {
+    rec.impl_thinking = impl_thinking.map(str::to_string);
+    rec.reviewer_thinking = reviewer_thinking.map(str::to_string);
+    rec
+}
+
+#[test]
+fn stats_thinking_views_split_the_same_model_by_level_and_keep_the_model_views_unchanged() {
+    let now = 1_750_000_000;
+    let rec = |id: &str, rounds: u32, thinking: (Option<&str>, Option<&str>)| {
+        with_thinking(
+            record(
+                id,
+                now - 100,
+                "core",
+                Some("claude-opus"),
+                Some("gpt-5"),
+                Some(rounds),
+                &[],
+                (10, 0),
+                (5, 0),
+            ),
+            thinking.0,
+            thinking.1,
+        )
+    };
+    let records = vec![
+        rec("H-1", 1, (Some("high"), Some("medium"))),
+        rec("H-2", 1, (Some("high"), Some("medium"))),
+        rec("L-1", 2, (Some("low"), Some("high"))),
+        rec("N-1", 3, (None, None)),
+    ];
+
+    let stats = aggregate_stats(&records, 14, now);
+
+    // Model-only views: one row each, exactly as before the thinking levels existed.
+    assert_eq!(stats.by_model.len(), 1);
+    assert_eq!(stats.by_model[0].deliveries, 4);
+    assert_eq!(stats.by_reviewer.len(), 1);
+    assert_eq!(stats.by_reviewer[0].reviews, 4);
+    assert_eq!(stats.by_reviewer[0].first_round_accepts, 2);
+
+    // Detail views: same model at two levels gives two rows, a missing level is its own `null`
+    // row sorted after the named ones.
+    let levels: Vec<(Option<&str>, u32)> = stats
+        .by_model_thinking
+        .iter()
+        .map(|r| (r.thinking.as_deref(), r.stats.deliveries))
+        .collect();
+    assert_eq!(levels, [(Some("high"), 2), (Some("low"), 1), (None, 1)]);
+    assert_eq!(
+        stats.by_model_thinking[0].stats.median_review_rounds,
+        Some(1.0)
+    );
+    let reviewer_levels: Vec<(Option<&str>, u32, u32)> = stats
+        .by_reviewer_thinking
+        .iter()
+        .map(|r| {
+            (
+                r.thinking.as_deref(),
+                r.stats.reviews,
+                r.stats.first_round_accepts,
+            )
+        })
+        .collect();
+    assert_eq!(
+        reviewer_levels,
+        [(Some("medium"), 2, 2), (Some("high"), 1, 0), (None, 1, 0)]
+    );
+
+    // The detail rows add back up to the model rows.
+    let total: u32 = stats
+        .by_model_thinking
+        .iter()
+        .map(|r| r.stats.deliveries)
+        .sum();
+    assert_eq!(total, stats.by_model[0].deliveries);
+
+    // JSON: `thinking` sits next to the flattened model fields, `null` when missing.
+    let json = serde_json::to_value(&stats).unwrap_or_default();
+    assert_eq!(json["by_model_thinking"][0]["model"], "claude-opus");
+    assert_eq!(json["by_model_thinking"][0]["thinking"], "high");
+    assert_eq!(json["by_model_thinking"][0]["deliveries"], 2);
+    assert_eq!(
+        json["by_model_thinking"][2]["thinking"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        json["by_reviewer_thinking"][2]["thinking"],
+        serde_json::Value::Null
+    );
+    assert!(json["by_model"][0].get("thinking").is_none());
+    assert!(json["by_reviewer"][0].get("thinking").is_none());
+
+    let mut reversed = records;
+    reversed.reverse();
+    assert_eq!(aggregate_stats(&reversed, 14, now), stats);
 }
 
 #[test]

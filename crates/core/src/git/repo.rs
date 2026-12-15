@@ -6,8 +6,8 @@ use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Error, Result};
 use crate::git::process::{git_output, git_run, run_git};
 use crate::git::rules::{
-    IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEWER_MODEL_TRAILER,
-    is_valid_trailer_token,
+    IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
+    REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER, is_valid_trailer_token,
 };
 
 /// Read-only Git facts used to detect `base_branch` during `kalibr init`.
@@ -375,7 +375,9 @@ pub struct DeliveryLogEntry {
     pub committed_at_unix: u64,
     pub work_items: Vec<String>,
     pub impl_model: Option<String>,
+    pub impl_thinking: Option<String>,
     pub reviewer_model: Option<String>,
+    pub reviewer_thinking: Option<String>,
     pub review_rounds: Option<u32>,
     pub review_issues: Vec<String>,
     pub numstat: Vec<NumstatEntry>,
@@ -400,7 +402,9 @@ pub fn query_delivery_log(
          %(trailers:key={IMPL_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
          %(trailers:key={REVIEWER_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
          %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x1f)"
+         %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={IMPL_THINKING_TRAILER},valueonly,unfold,separator=%x1f)%x00\
+         %(trailers:key={REVIEWER_THINKING_TRAILER},valueonly,unfold,separator=%x1f)"
     );
     let raw = run_numstat_log(repo_root, &format_arg, since_unix, until_unix)?;
     Ok(parse_delivery_log(&raw)
@@ -571,13 +575,21 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
             .and_then(|val| val.parse::<u32>().ok())
             .filter(|&rounds| rounds >= 1);
         let review_issues = parts.next().map(parse_review_issues).unwrap_or_default();
+        let impl_thinking = parts
+            .next()
+            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
+        let reviewer_thinking = parts
+            .next()
+            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
 
         entries.push(DeliveryLogEntry {
             oid,
             committed_at_unix,
             work_items,
             impl_model,
+            impl_thinking,
             reviewer_model,
+            reviewer_thinking,
             review_rounds,
             review_issues,
             numstat: parse_numstat_items(parts),
@@ -816,12 +828,12 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
         assert!(parse_delivery_log(b"").is_empty());
 
         let raw = concat!(
-            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0tests, bug , tests\0",
+            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0tests, bug , tests\0high\0medium\0",
             "\n12\t3\tsrc/lib.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
-            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0",
+            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0\0\0",
             "\n5\t0\ttests/a.rs\0",
             // Invalid rounds (0 or non-numeric) becomes None; empty diff stays empty.
-            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\x1fspec_drift\0",
+            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\x1fspec_drift\0low\0\0",
         );
         assert_eq!(
             parse_delivery_log(raw.as_bytes()),
@@ -831,7 +843,9 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     committed_at_unix: 1_700_000_100,
                     work_items: vec!["CORE-1".to_string()],
                     impl_model: Some("claude-opus".to_string()),
+                    impl_thinking: Some("high".to_string()),
                     reviewer_model: Some("gpt-5".to_string()),
+                    reviewer_thinking: Some("medium".to_string()),
                     review_rounds: Some(2),
                     review_issues: vec!["bug".to_string(), "tests".to_string()],
                     numstat: vec![
@@ -857,7 +871,9 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     committed_at_unix: 1_700_000_200,
                     work_items: vec!["CORE-2".to_string()],
                     impl_model: None,
+                    impl_thinking: None,
                     reviewer_model: None,
+                    reviewer_thinking: None,
                     review_rounds: None,
                     review_issues: vec![],
                     numstat: vec![NumstatEntry {
@@ -871,7 +887,9 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                     committed_at_unix: 1_700_000_300,
                     work_items: vec!["CORE-3".to_string()],
                     impl_model: Some("m1".to_string()),
+                    impl_thinking: Some("low".to_string()),
                     reviewer_model: Some("m2".to_string()),
+                    reviewer_thinking: None,
                     review_rounds: None,
                     review_issues: vec!["scope".to_string(), "spec_drift".to_string()],
                     numstat: vec![],

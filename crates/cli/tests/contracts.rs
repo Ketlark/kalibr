@@ -403,7 +403,15 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
     let obj = check_exact_keys(
         "stats.data",
         data,
-        &["by_lane", "by_model", "by_reviewer", "deliveries", "window"],
+        &[
+            "by_lane",
+            "by_model",
+            "by_model_thinking",
+            "by_reviewer",
+            "by_reviewer_thinking",
+            "deliveries",
+            "window",
+        ],
     )?;
     require_u64("stats.data", obj, "deliveries")?;
 
@@ -421,35 +429,11 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
 
     let by_model = require_array("stats.data", obj, "by_model")?;
     for (idx, row) in by_model.iter().enumerate() {
-        let ctx = format!("stats.data.by_model[{idx}]");
-        let m = check_exact_keys(
-            &ctx,
-            row,
-            &[
-                "deliveries",
-                "first_round_accepts",
-                "median_review_rounds",
-                "model",
-                "prod_lines_added",
-                "prod_lines_deleted",
-                "review_issues",
-                "reviewed",
-                "test_lines_added",
-                "test_lines_deleted",
-                "test_to_prod_ratio",
-            ],
-        )?;
-        require_nullable_str(&ctx, m, "model")?;
-        require_u64(&ctx, m, "deliveries")?;
-        require_u64(&ctx, m, "reviewed")?;
-        require_u64(&ctx, m, "first_round_accepts")?;
-        require_nullable_number(&ctx, m, "median_review_rounds")?;
-        require_u64(&ctx, m, "prod_lines_added")?;
-        require_u64(&ctx, m, "prod_lines_deleted")?;
-        require_u64(&ctx, m, "test_lines_added")?;
-        require_u64(&ctx, m, "test_lines_deleted")?;
-        require_nullable_number(&ctx, m, "test_to_prod_ratio")?;
-        require_u64_map(&ctx, m, "review_issues")?;
+        check_model_stats_row(&format!("stats.data.by_model[{idx}]"), row, false)?;
+    }
+    let by_model_thinking = require_array("stats.data", obj, "by_model_thinking")?;
+    for (idx, row) in by_model_thinking.iter().enumerate() {
+        check_model_stats_row(&format!("stats.data.by_model_thinking[{idx}]"), row, true)?;
     }
 
     let by_lane = require_array("stats.data", obj, "by_lane")?;
@@ -479,12 +463,67 @@ fn check_stats_contract(envelope: &Value) -> Result<(), String> {
 
     let by_reviewer = require_array("stats.data", obj, "by_reviewer")?;
     for (idx, row) in by_reviewer.iter().enumerate() {
-        let ctx = format!("stats.data.by_reviewer[{idx}]");
-        let r = check_exact_keys(&ctx, row, &["first_round_accepts", "model", "reviews"])?;
-        require_str(&ctx, r, "model")?;
-        require_u64(&ctx, r, "reviews")?;
-        require_u64(&ctx, r, "first_round_accepts")?;
+        check_reviewer_stats_row(&format!("stats.data.by_reviewer[{idx}]"), row, false)?;
     }
+    let by_reviewer_thinking = require_array("stats.data", obj, "by_reviewer_thinking")?;
+    for (idx, row) in by_reviewer_thinking.iter().enumerate() {
+        check_reviewer_stats_row(
+            &format!("stats.data.by_reviewer_thinking[{idx}]"),
+            row,
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+/// A `by_model` row; the `by_model_thinking` detail rows carry one extra nullable `thinking`.
+fn check_model_stats_row(ctx: &str, row: &Value, with_thinking: bool) -> Result<(), String> {
+    let mut keys = vec![
+        "deliveries",
+        "first_round_accepts",
+        "median_review_rounds",
+        "model",
+        "prod_lines_added",
+        "prod_lines_deleted",
+        "review_issues",
+        "reviewed",
+        "test_lines_added",
+        "test_lines_deleted",
+        "test_to_prod_ratio",
+    ];
+    if with_thinking {
+        keys.push("thinking");
+    }
+    let m = check_exact_keys(ctx, row, &keys)?;
+    require_nullable_str(ctx, m, "model")?;
+    if with_thinking {
+        require_nullable_str(ctx, m, "thinking")?;
+    }
+    require_u64(ctx, m, "deliveries")?;
+    require_u64(ctx, m, "reviewed")?;
+    require_u64(ctx, m, "first_round_accepts")?;
+    require_nullable_number(ctx, m, "median_review_rounds")?;
+    require_u64(ctx, m, "prod_lines_added")?;
+    require_u64(ctx, m, "prod_lines_deleted")?;
+    require_u64(ctx, m, "test_lines_added")?;
+    require_u64(ctx, m, "test_lines_deleted")?;
+    require_nullable_number(ctx, m, "test_to_prod_ratio")?;
+    require_u64_map(ctx, m, "review_issues")
+}
+
+/// A `by_reviewer` row; the `by_reviewer_thinking` detail rows carry one extra nullable `thinking`.
+fn check_reviewer_stats_row(ctx: &str, row: &Value, with_thinking: bool) -> Result<(), String> {
+    let mut keys = vec!["first_round_accepts", "model", "reviews"];
+    if with_thinking {
+        keys.push("thinking");
+    }
+    let r = check_exact_keys(ctx, row, &keys)?;
+    require_str(ctx, r, "model")?;
+    if with_thinking {
+        require_nullable_str(ctx, r, "thinking")?;
+    }
+    require_u64(ctx, r, "reviews")?;
+    require_u64(ctx, r, "first_round_accepts")?;
     Ok(())
 }
 
@@ -685,10 +724,12 @@ fn check_review_contract(
                     "history",
                     "impl_family",
                     "impl_model",
+                    "impl_thinking",
                     "issues",
                     "recorded_at_unix",
                     "reviewer_family",
                     "reviewer_model",
+                    "reviewer_thinking",
                     "rounds",
                     "summary",
                     "verdict",
@@ -697,7 +738,9 @@ fn check_review_contract(
             )?;
             require_str(&receipt_ctx, receipt, "work_item")?;
             require_str(&receipt_ctx, receipt, "impl_model")?;
+            require_nullable_str(&receipt_ctx, receipt, "impl_thinking")?;
             require_str(&receipt_ctx, receipt, "reviewer_model")?;
+            require_nullable_str(&receipt_ctx, receipt, "reviewer_thinking")?;
             require_str(&receipt_ctx, receipt, "impl_family")?;
             require_str(&receipt_ctx, receipt, "reviewer_family")?;
             let verdict = require_str(&receipt_ctx, receipt, "verdict")?;
@@ -721,16 +764,20 @@ fn check_review_contract(
                     &[
                         "fingerprint",
                         "impl_model",
+                        "impl_thinking",
                         "issues",
                         "recorded_at_unix",
                         "reviewer_model",
+                        "reviewer_thinking",
                         "rounds",
                         "summary",
                         "verdict",
                     ],
                 )?;
                 require_str(&round_ctx, round, "impl_model")?;
+                require_nullable_str(&round_ctx, round, "impl_thinking")?;
                 require_str(&round_ctx, round, "reviewer_model")?;
+                require_nullable_str(&round_ctx, round, "reviewer_thinking")?;
                 let round_verdict = require_str(&round_ctx, round, "verdict")?;
                 if !matches!(round_verdict, "accept" | "fix_before_merge" | "block") {
                     return Err(breaking_change(format!(
@@ -1155,8 +1202,12 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
         "A",
         "--impl",
         "claude-opus",
+        "--impl-thinking",
+        "high",
         "--reviewer",
         "gpt-5",
+        "--reviewer-thinking",
+        "medium",
         "--verdict",
         "fix_before_merge",
         "--issue",
@@ -1235,7 +1286,7 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     repo.write("crates/core/a.rs", "fn a() {}\nfn b() {}\n");
     repo.write("crates/core/tests/a.rs", "fn t() {}\n");
     repo.commit_all(
-        "feat(core): deliver A\n\nWork-Item: A\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests",
+        "feat(core): deliver A\n\nWork-Item: A\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests\nImpl-Thinking: high\nReviewer-Thinking: medium",
     );
     let stats_args = ["--json", "stats"];
     let stats_out = kalibr(&repo, &stats_args);
@@ -1256,6 +1307,14 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     assert_eq!(
         stats_json["data"]["by_reviewer"].as_array().map(Vec::len),
         Some(1)
+    );
+    assert_eq!(
+        stats_json["data"]["by_model_thinking"][0]["thinking"],
+        "high"
+    );
+    assert_eq!(
+        stats_json["data"]["by_reviewer_thinking"][0]["thinking"],
+        "medium"
     );
 
     // Populated `retro --json` contract check (non-empty matrix, reviewers, and tooling alert).
@@ -1607,7 +1666,9 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "receipt": {
                 "work_item": "A",
                 "impl_model": "claude-opus",
+                "impl_thinking": null,
                 "reviewer_model": "gpt-5",
+                "reviewer_thinking": null,
                 "impl_family": "anthropic",
                 "reviewer_family": "openai",
                 "verdict": "accept",
@@ -1652,7 +1713,9 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "receipt": {
                 "work_item": "A",
                 "impl_model": "claude-opus",
+                "impl_thinking": null,
                 "reviewer_model": "gpt-5",
+                "reviewer_thinking": null,
                 "impl_family": "anthropic",
                 "reviewer_family": "openai",
                 "rounds": 1,
@@ -1756,8 +1819,10 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "window": { "days": 14, "since_unix": 1, "until_unix": 2 },
             "deliveries": 0,
             "by_model": [],
+            "by_model_thinking": [],
             "by_lane": [],
             "by_reviewer": [],
+            "by_reviewer_thinking": [],
             "extra": 1
         }
     });
@@ -1794,8 +1859,10 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "test_lines_deleted": 0,
                 "review_issues": {}
             }],
+            "by_model_thinking": [],
             "by_lane": [],
-            "by_reviewer": []
+            "by_reviewer": [],
+            "by_reviewer_thinking": []
         }
     });
     let res = check_stats_contract(&stats_removed);

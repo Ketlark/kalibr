@@ -14,8 +14,9 @@ pub use repo::{
     query_commit_log, query_delivery_commits, query_delivery_log, read_git_blobs,
 };
 pub use rules::{
-    IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS,
-    REVIEWER_MODEL_TRAILER, ScratchDir, ensure_temp_dir_outside_worktree, is_valid_trailer_token,
+    IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
+    REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER, ScratchDir,
+    ensure_temp_dir_outside_worktree, is_valid_trailer_token,
 };
 pub(crate) use rules::{
     check_existing_ancestors, refuse_symlink_file, shell_quote, validate_base_ref,

@@ -12,11 +12,15 @@ pub const IMPL_MODEL_TRAILER: &str = "Impl-Model";
 pub const REVIEWER_MODEL_TRAILER: &str = "Reviewer-Model";
 pub const REVIEW_ROUNDS_TRAILER: &str = "Review-Rounds";
 pub const REVIEW_ISSUES_TRAILER: &str = "Review-Issues";
-pub const REVIEW_TRAILERS: [&str; 4] = [
+pub const IMPL_THINKING_TRAILER: &str = "Impl-Thinking";
+pub const REVIEWER_THINKING_TRAILER: &str = "Reviewer-Thinking";
+pub const REVIEW_TRAILERS: [&str; 6] = [
     IMPL_MODEL_TRAILER,
     REVIEWER_MODEL_TRAILER,
     REVIEW_ROUNDS_TRAILER,
     REVIEW_ISSUES_TRAILER,
+    IMPL_THINKING_TRAILER,
+    REVIEWER_THINKING_TRAILER,
 ];
 
 /// `true` iff `trailer` matches `^[A-Za-z0-9][A-Za-z0-9-]*$`.

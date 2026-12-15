@@ -89,7 +89,7 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     commit_at(
         &repo,
         now - 5 * day,
-        "feat(core): add engine\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests",
+        "feat(core): add engine\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\nImpl-Thinking: high\nReviewer-Thinking: medium",
     );
 
     // 4) Delivery inside window WITHOUT review trailers -> `null` model bucket, `cli` lane.
@@ -164,8 +164,12 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     };
     let ids: Vec<&str> = records.iter().map(|r| r.work_item.as_str()).collect();
     assert_eq!(ids, ["BROKEN-1", "CLI-1", "CORE-1"]);
+    assert_eq!(records[0].impl_thinking, None);
+    assert_eq!(records[0].reviewer_thinking, None);
     assert!(records[0].review_issues.is_empty());
     assert!(records[1].review_issues.is_empty());
+    assert_eq!(records[2].impl_thinking.as_deref(), Some("high"));
+    assert_eq!(records[2].reviewer_thinking.as_deref(), Some("medium"));
     assert_eq!(records[2].review_issues, ["bug", "tests"]);
 
     let report = match compute_stats(repo.root(), &config, 14, now) {
@@ -223,6 +227,44 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     assert_eq!(report.by_reviewer[0].model, "gpt-5");
     assert_eq!(report.by_reviewer[0].reviews, 2);
     assert_eq!(report.by_reviewer[0].first_round_accepts, 1);
+
+    // The thinking detail views split the same deliveries; `by_model` / `by_reviewer` are unchanged.
+    let model_levels: Vec<(Option<&str>, Option<&str>, u32)> = report
+        .by_model_thinking
+        .iter()
+        .map(|r| {
+            (
+                r.stats.model.as_deref(),
+                r.thinking.as_deref(),
+                r.stats.deliveries,
+            )
+        })
+        .collect();
+    assert_eq!(
+        model_levels,
+        [
+            (Some("claude-opus"), Some("high"), 1),
+            (Some("claude-opus"), None, 1),
+            (None, None, 1),
+        ]
+    );
+    assert_eq!(report.by_model_thinking[0].stats.review_issues.len(), 2);
+    let reviewer_levels: Vec<(&str, Option<&str>, u32, u32)> = report
+        .by_reviewer_thinking
+        .iter()
+        .map(|r| {
+            (
+                r.stats.model.as_str(),
+                r.thinking.as_deref(),
+                r.stats.reviews,
+                r.stats.first_round_accepts,
+            )
+        })
+        .collect();
+    assert_eq!(
+        reviewer_levels,
+        [("gpt-5", Some("medium"), 1, 0), ("gpt-5", None, 1, 1)]
+    );
 
     // `compute_retro` reads the exact same deliveries and marks <5 deliveries insufficient_data.
     let retro = match compute_retro(repo.root(), &config, 14, now) {

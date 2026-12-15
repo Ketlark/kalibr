@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 
 use crate::git::NumstatEntry;
 
-use super::{DeliveryRecord, LaneStats, ModelStats, ReviewerStats, StatsReport, StatsWindow};
+use super::{
+    DeliveryRecord, LaneStats, ModelStats, ModelThinkingStats, ReviewerStats,
+    ReviewerThinkingStats, StatsReport, StatsWindow,
+};
 
 pub(super) const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -142,6 +145,53 @@ struct ModelAcc {
     test_deleted: u64,
 }
 
+impl ModelAcc {
+    fn add(&mut self, rec: &DeliveryRecord) {
+        self.deliveries = self.deliveries.saturating_add(1);
+        if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
+            self.reviewed = self.reviewed.saturating_add(1);
+        }
+        if let Some(rounds) = rec.review_rounds {
+            if rounds == 1 {
+                self.first_round_accepts = self.first_round_accepts.saturating_add(1);
+            }
+            self.rounds.push(rounds);
+        }
+        for issue in &rec.review_issues {
+            let count = self.review_issues.entry(issue.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        self.prod_added = self
+            .prod_added
+            .saturating_add(u64::from(rec.prod_lines_added));
+        self.prod_deleted = self
+            .prod_deleted
+            .saturating_add(u64::from(rec.prod_lines_deleted));
+        self.test_added = self
+            .test_added
+            .saturating_add(u64::from(rec.test_lines_added));
+        self.test_deleted = self
+            .test_deleted
+            .saturating_add(u64::from(rec.test_lines_deleted));
+    }
+
+    fn into_stats(mut self, model: Option<String>) -> ModelStats {
+        ModelStats {
+            model,
+            deliveries: self.deliveries,
+            reviewed: self.reviewed,
+            first_round_accepts: self.first_round_accepts,
+            median_review_rounds: median_u32(&mut self.rounds),
+            prod_lines_added: self.prod_added,
+            prod_lines_deleted: self.prod_deleted,
+            test_lines_added: self.test_added,
+            test_lines_deleted: self.test_deleted,
+            test_to_prod_ratio: test_to_prod_ratio(self.test_added, self.prod_added),
+            review_issues: self.review_issues,
+        }
+    }
+}
+
 #[derive(Default)]
 struct LaneAcc {
     deliveries: u32,
@@ -157,89 +207,57 @@ struct ReviewerAcc {
     first_round_accepts: u32,
 }
 
-/// Aggregate `records` falling in `[now_unix - days * 86400, now_unix]` into a [`StatsReport`].
-/// Pure and order-invariant over `records`.
-pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> StatsReport {
-    let since_unix = window_start(days, now_unix);
-    let mut deliveries: u32 = 0;
-    let mut models: BTreeMap<Option<String>, ModelAcc> = BTreeMap::new();
-    let mut lanes: BTreeMap<String, LaneAcc> = BTreeMap::new();
-    let mut reviewers: BTreeMap<String, ReviewerAcc> = BTreeMap::new();
-
-    for rec in records {
-        if rec.delivered_at_unix < since_unix || rec.delivered_at_unix > now_unix {
-            continue;
-        }
-        deliveries = deliveries.saturating_add(1);
-
-        let model_acc = models.entry(rec.impl_model.clone()).or_default();
-        model_acc.deliveries = model_acc.deliveries.saturating_add(1);
-        if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
-            model_acc.reviewed = model_acc.reviewed.saturating_add(1);
-        }
-        if let Some(rounds) = rec.review_rounds {
-            if rounds == 1 {
-                model_acc.first_round_accepts = model_acc.first_round_accepts.saturating_add(1);
-            }
-            model_acc.rounds.push(rounds);
-        }
-        for issue in &rec.review_issues {
-            let count = model_acc.review_issues.entry(issue.clone()).or_insert(0);
-            *count = count.saturating_add(1);
-        }
-        model_acc.prod_added = model_acc
-            .prod_added
-            .saturating_add(u64::from(rec.prod_lines_added));
-        model_acc.prod_deleted = model_acc
-            .prod_deleted
-            .saturating_add(u64::from(rec.prod_lines_deleted));
-        model_acc.test_added = model_acc
-            .test_added
-            .saturating_add(u64::from(rec.test_lines_added));
-        model_acc.test_deleted = model_acc
-            .test_deleted
-            .saturating_add(u64::from(rec.test_lines_deleted));
-
-        let lane_acc = lanes.entry(rec.lane.clone()).or_default();
-        lane_acc.deliveries = lane_acc.deliveries.saturating_add(1);
-        lane_acc.prod_added = lane_acc
-            .prod_added
-            .saturating_add(u64::from(rec.prod_lines_added));
-        lane_acc.prod_deleted = lane_acc
-            .prod_deleted
-            .saturating_add(u64::from(rec.prod_lines_deleted));
-        lane_acc.test_added = lane_acc
-            .test_added
-            .saturating_add(u64::from(rec.test_lines_added));
-        lane_acc.test_deleted = lane_acc
-            .test_deleted
-            .saturating_add(u64::from(rec.test_lines_deleted));
-
-        if let Some(ref reviewer) = rec.reviewer_model {
-            let rev_acc = reviewers.entry(reviewer.clone()).or_default();
-            rev_acc.reviews = rev_acc.reviews.saturating_add(1);
-            if rec.review_rounds == Some(1) {
-                rev_acc.first_round_accepts = rev_acc.first_round_accepts.saturating_add(1);
-            }
+impl ReviewerAcc {
+    fn add(&mut self, rec: &DeliveryRecord) {
+        self.reviews = self.reviews.saturating_add(1);
+        if rec.review_rounds == Some(1) {
+            self.first_round_accepts = self.first_round_accepts.saturating_add(1);
         }
     }
 
-    let mut by_model: Vec<ModelStats> = models
-        .into_iter()
-        .map(|(model, mut acc)| ModelStats {
+    fn into_stats(self, model: String) -> ReviewerStats {
+        ReviewerStats {
             model,
-            deliveries: acc.deliveries,
-            reviewed: acc.reviewed,
-            first_round_accepts: acc.first_round_accepts,
-            median_review_rounds: median_u32(&mut acc.rounds),
-            prod_lines_added: acc.prod_added,
-            prod_lines_deleted: acc.prod_deleted,
-            test_lines_added: acc.test_added,
-            test_lines_deleted: acc.test_deleted,
-            test_to_prod_ratio: test_to_prod_ratio(acc.test_added, acc.prod_added),
-            review_issues: acc.review_issues,
-        })
+            reviews: self.reviews,
+            first_round_accepts: self.first_round_accepts,
+        }
+    }
+}
+
+/// The one grouping behind every `by_*` view: fold the records for which `key` yields a key into
+/// one accumulator per key.
+fn group_by<K: Ord, A: Default>(
+    window: &[&DeliveryRecord],
+    key: impl Fn(&DeliveryRecord) -> Option<K>,
+    add: impl Fn(&mut A, &DeliveryRecord),
+) -> BTreeMap<K, A> {
+    let mut groups: BTreeMap<K, A> = BTreeMap::new();
+    for rec in window {
+        if let Some(k) = key(rec) {
+            add(groups.entry(k).or_default(), rec);
+        }
+    }
+    groups
+}
+
+/// Aggregate `records` falling in `[now_unix - days * 86400, now_unix]` into a [`StatsReport`].
+/// Pure and order-invariant over `records`.
+///
+/// `by_model` / `by_reviewer` aggregate by model alone; `by_model_thinking` /
+/// `by_reviewer_thinking` split the same deliveries by `(model, thinking level)`.
+pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> StatsReport {
+    let since_unix = window_start(days, now_unix);
+    let window: Vec<&DeliveryRecord> = records
+        .iter()
+        .filter(|rec| rec.delivered_at_unix >= since_unix && rec.delivered_at_unix <= now_unix)
         .collect();
+    let deliveries = u32::try_from(window.len()).unwrap_or(u32::MAX);
+
+    let mut by_model: Vec<ModelStats> =
+        group_by(&window, |rec| Some(rec.impl_model.clone()), ModelAcc::add)
+            .into_iter()
+            .map(|(model, acc)| acc.into_stats(model))
+            .collect();
     by_model.sort_by(|a, b| {
         (Reverse(a.deliveries), a.model.is_none(), a.model.as_deref()).cmp(&(
             Reverse(b.deliveries),
@@ -248,6 +266,49 @@ pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
         ))
     });
 
+    let mut by_model_thinking: Vec<ModelThinkingStats> = group_by(
+        &window,
+        |rec| Some((rec.impl_model.clone(), rec.impl_thinking.clone())),
+        ModelAcc::add,
+    )
+    .into_iter()
+    .map(|((model, thinking), acc)| ModelThinkingStats {
+        thinking,
+        stats: acc.into_stats(model),
+    })
+    .collect();
+    by_model_thinking.sort_by(|a, b| {
+        let key = |r: &ModelThinkingStats| {
+            (
+                Reverse(r.stats.deliveries),
+                r.stats.model.is_none(),
+                r.stats.model.clone(),
+                r.thinking.is_none(),
+                r.thinking.clone(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+
+    let lanes: BTreeMap<String, LaneAcc> = group_by(
+        &window,
+        |rec| Some(rec.lane.clone()),
+        |acc: &mut LaneAcc, rec| {
+            acc.deliveries = acc.deliveries.saturating_add(1);
+            acc.prod_added = acc
+                .prod_added
+                .saturating_add(u64::from(rec.prod_lines_added));
+            acc.prod_deleted = acc
+                .prod_deleted
+                .saturating_add(u64::from(rec.prod_lines_deleted));
+            acc.test_added = acc
+                .test_added
+                .saturating_add(u64::from(rec.test_lines_added));
+            acc.test_deleted = acc
+                .test_deleted
+                .saturating_add(u64::from(rec.test_lines_deleted));
+        },
+    );
     let mut by_lane: Vec<LaneStats> = lanes
         .into_iter()
         .map(|(lane, acc)| LaneStats {
@@ -264,16 +325,40 @@ pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
         (Reverse(a.deliveries), a.lane.as_str()).cmp(&(Reverse(b.deliveries), b.lane.as_str()))
     });
 
-    let mut by_reviewer: Vec<ReviewerStats> = reviewers
-        .into_iter()
-        .map(|(model, acc)| ReviewerStats {
-            model,
-            reviews: acc.reviews,
-            first_round_accepts: acc.first_round_accepts,
-        })
-        .collect();
+    let mut by_reviewer: Vec<ReviewerStats> =
+        group_by(&window, |rec| rec.reviewer_model.clone(), ReviewerAcc::add)
+            .into_iter()
+            .map(|(model, acc)| acc.into_stats(model))
+            .collect();
     by_reviewer.sort_by(|a, b| {
         (Reverse(a.reviews), a.model.as_str()).cmp(&(Reverse(b.reviews), b.model.as_str()))
+    });
+
+    let mut by_reviewer_thinking: Vec<ReviewerThinkingStats> = group_by(
+        &window,
+        |rec| {
+            rec.reviewer_model
+                .clone()
+                .map(|model| (model, rec.reviewer_thinking.clone()))
+        },
+        ReviewerAcc::add,
+    )
+    .into_iter()
+    .map(|((model, thinking), acc)| ReviewerThinkingStats {
+        thinking,
+        stats: acc.into_stats(model),
+    })
+    .collect();
+    by_reviewer_thinking.sort_by(|a, b| {
+        let key = |r: &ReviewerThinkingStats| {
+            (
+                Reverse(r.stats.reviews),
+                r.stats.model.clone(),
+                r.thinking.is_none(),
+                r.thinking.clone(),
+            )
+        };
+        key(a).cmp(&key(b))
     });
 
     StatsReport {
@@ -284,7 +369,9 @@ pub fn aggregate_stats(records: &[DeliveryRecord], days: u32, now_unix: u64) -> 
         },
         deliveries,
         by_model,
+        by_model_thinking,
         by_lane,
         by_reviewer,
+        by_reviewer_thinking,
     }
 }

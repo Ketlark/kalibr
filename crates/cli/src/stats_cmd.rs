@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
-use kalibr_core::metrics::{StatsReport, compute_stats, now_unix};
+use kalibr_core::metrics::{ModelStats, ReviewerStats, StatsReport, compute_stats, now_unix};
 
 use crate::output::{Envelope, write_json, write_line};
 
@@ -33,41 +33,19 @@ fn print_report(report: &StatsReport) {
     if !report.by_model.is_empty() {
         let _ = write_line("");
         let _ = write_line("by model:");
-        let _ = write_line(&format!(
-            "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
-            "model", "del", "rev", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p", "issues"
-        ));
+        let _ = write_line(&model_header());
         for row in &report.by_model {
             let name = row.model.as_deref().unwrap_or("(unrecorded)");
-            let med = row
-                .median_review_rounds
-                .map_or_else(|| "-".to_string(), format_rounds);
-            let prod = format!("+{}/-{}", row.prod_lines_added, row.prod_lines_deleted);
-            let test = format!("+{}/-{}", row.test_lines_added, row.test_lines_deleted);
-            let ratio = row
-                .test_to_prod_ratio
-                .map_or_else(|| "-".to_string(), |r| format!("{r:.2}"));
-            let issues = if row.review_issues.is_empty() {
-                "-".to_string()
-            } else {
-                row.review_issues
-                    .iter()
-                    .map(|(k, v)| format!("{k}:{v}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            let _ = write_line(&format!(
-                "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
-                name,
-                row.deliveries,
-                row.reviewed,
-                row.first_round_accepts,
-                med,
-                prod,
-                test,
-                ratio,
-                issues
-            ));
+            let _ = write_line(&model_line(name, row));
+        }
+    }
+    if has_level(report.by_model_thinking.iter().map(|r| &r.thinking)) {
+        let _ = write_line("");
+        let _ = write_line("by model and thinking level:");
+        let _ = write_line(&model_header());
+        for row in &report.by_model_thinking {
+            let label = format_model_label(row.stats.model.as_deref(), row.thinking.as_deref());
+            let _ = write_line(&model_line(&label, &row.stats));
         }
     }
 
@@ -94,13 +72,75 @@ fn print_report(report: &StatsReport) {
     if !report.by_reviewer.is_empty() {
         let _ = write_line("");
         let _ = write_line("by reviewer:");
-        let _ = write_line(&format!("  {:<24} {:>4} {:>4}", "reviewer", "rev", "1st"));
+        let _ = write_line(&reviewer_header());
         for row in &report.by_reviewer {
-            let _ = write_line(&format!(
-                "  {:<24} {:>4} {:>4}",
-                row.model, row.reviews, row.first_round_accepts
-            ));
+            let _ = write_line(&reviewer_line(&row.model, row));
         }
+    }
+    if has_level(report.by_reviewer_thinking.iter().map(|r| &r.thinking)) {
+        let _ = write_line("");
+        let _ = write_line("by reviewer and thinking level:");
+        let _ = write_line(&reviewer_header());
+        for row in &report.by_reviewer_thinking {
+            let label = format_model_label(Some(&row.stats.model), row.thinking.as_deref());
+            let _ = write_line(&reviewer_line(&label, &row.stats));
+        }
+    }
+}
+
+/// `true` when any row carries a thinking level (otherwise the detail table would only repeat
+/// the model table).
+fn has_level<'a>(mut levels: impl Iterator<Item = &'a Option<String>>) -> bool {
+    levels.any(Option::is_some)
+}
+
+fn model_header() -> String {
+    format!(
+        "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+        "model", "del", "rev", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p", "issues"
+    )
+}
+
+fn model_line(name: &str, row: &ModelStats) -> String {
+    let med = row
+        .median_review_rounds
+        .map_or_else(|| "-".to_string(), format_rounds);
+    let prod = format!("+{}/-{}", row.prod_lines_added, row.prod_lines_deleted);
+    let test = format!("+{}/-{}", row.test_lines_added, row.test_lines_deleted);
+    let ratio = row
+        .test_to_prod_ratio
+        .map_or_else(|| "-".to_string(), |r| format!("{r:.2}"));
+    let issues = if row.review_issues.is_empty() {
+        "-".to_string()
+    } else {
+        row.review_issues
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+        name, row.deliveries, row.reviewed, row.first_round_accepts, med, prod, test, ratio, issues
+    )
+}
+
+fn reviewer_header() -> String {
+    format!("  {:<24} {:>4} {:>4}", "reviewer", "rev", "1st")
+}
+
+fn reviewer_line(name: &str, row: &ReviewerStats) -> String {
+    format!(
+        "  {:<24} {:>4} {:>4}",
+        name, row.reviews, row.first_round_accepts
+    )
+}
+
+pub(crate) fn format_model_label(model: Option<&str>, thinking: Option<&str>) -> String {
+    let base = model.unwrap_or("(unrecorded)");
+    match thinking {
+        Some(level) => format!("{base}@{level}"),
+        None => base.to_string(),
     }
 }
 

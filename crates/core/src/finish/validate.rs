@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::git::{
-    IMPL_MODEL_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER, REVIEW_TRAILERS,
-    REVIEWER_MODEL_TRAILER,
+    IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
+    REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER,
 };
 use crate::review::ReviewIssue;
 
@@ -15,6 +15,8 @@ pub(super) struct ReviewTrailers {
     pub(super) reviewer_model: String,
     pub(super) review_rounds: u32,
     pub(super) review_issues: Vec<ReviewIssue>,
+    pub(super) impl_thinking: Option<String>,
+    pub(super) reviewer_thinking: Option<String>,
 }
 
 /// Validate the Conventional Commit header (first line) of `message`:
@@ -79,7 +81,7 @@ pub fn find_trailer_injection(message: &str, trailer: &str) -> Option<usize> {
 
 /// 1-based line number and matched key of the first line of `message` starting with `trailer:`
 /// or any of the reserved review trailer keys (`Impl-Model:`, `Reviewer-Model:`, `Review-Rounds:`,
-/// `Review-Issues:`).
+/// `Review-Issues:`, `Impl-Thinking:`, `Reviewer-Thinking:`).
 pub(super) fn find_reserved_trailer_injection<'a>(
     message: &str,
     trailer: &'a str,
@@ -127,6 +129,12 @@ pub(super) fn build_commit_message(
                 .map(|issue| issue.as_str())
                 .collect();
             out.push_str(&format!("{REVIEW_ISSUES_TRAILER}: {}\n", issues.join(",")));
+        }
+        if let Some(ref level) = review.impl_thinking {
+            out.push_str(&format!("{IMPL_THINKING_TRAILER}: {level}\n"));
+        }
+        if let Some(ref level) = review.reviewer_thinking {
+            out.push_str(&format!("{REVIEWER_THINKING_TRAILER}: {level}\n"));
         }
     }
     out

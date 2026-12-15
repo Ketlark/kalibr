@@ -117,9 +117,12 @@ pub fn model_family(model: &str) -> ModelFamily {
         .unwrap_or_else(|| ModelFamily::Other(first.unwrap_or_default()))
 }
 
-/// Strict classification: an error message for an empty identifier or one whose tokens name
-/// different recognized families.
+/// Strict classification: an error message for an empty identifier, one with control characters,
+/// or one whose tokens name different recognized families.
 pub(super) fn classify_model(model: &str) -> std::result::Result<ModelFamily, String> {
+    if model.chars().any(char::is_control) {
+        return Err("model identifier must not contain control characters".to_string());
+    }
     let (found, first) = scan_model(model);
     match (found.as_slice(), first) {
         (_, None) => Err("model identifier must not be empty".to_string()),
@@ -150,6 +153,36 @@ Any other identifier is an unknown family, which a cross-family review refuses."
         OPENAI.join(", "),
         GOOGLE.join(", ")
     )
+}
+
+/// `true` iff `level` matches `^[a-z0-9][a-z0-9._-]{0,31}$`.
+pub fn is_valid_thinking_level(level: &str) -> bool {
+    let bytes = level.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+pub(super) fn check_thinking_level(
+    role: &str,
+    level: Option<&str>,
+) -> std::result::Result<(), String> {
+    let Some(level) = level else {
+        return Ok(());
+    };
+    if level.chars().any(char::is_control) {
+        return Err(format!(
+            "{role} thinking level must not contain control characters"
+        ));
+    }
+    if !is_valid_thinking_level(level) {
+        return Err(format!(
+            "{role} thinking level `{level}` must match ^[a-z0-9][a-z0-9._-]{{0,31}}$"
+        ));
+    }
+    Ok(())
 }
 
 fn family_of_token(token: &str) -> Option<ModelFamily> {
@@ -367,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_classification_rejects_empty_and_conflicting_identifiers() {
+    fn strict_classification_rejects_empty_control_chars_and_conflicting_identifiers() {
         assert_eq!(classify_model("codex/gpt-6.2-sol"), Ok(ModelFamily::OpenAi));
         assert_eq!(classify_model("claude-opus"), Ok(ModelFamily::Anthropic));
         assert_eq!(classify_model("mistral-large"), Ok(other("mistral")));
@@ -377,11 +410,64 @@ mod tests {
             "openai/claude-opus",
             "google/gpt-5",
             "gemini-sonnet",
+            "claude-opus\nImpl-Model: evil",
+            "gpt-5\r",
+            "claude\0opus",
+            "gpt-5\tfast",
         ] {
             assert!(classify_model(bad).is_err(), "{bad:?}");
         }
+        assert!(
+            classify_model("claude-opus\nfoo").is_err_and(|msg| msg.contains("control characters"))
+        );
         // The lenient classifier still answers for a conflict: first recognized token wins.
         assert_eq!(family("openai/claude-opus"), ModelFamily::OpenAi);
+    }
+
+    #[test]
+    fn thinking_level_validation_enforces_token_and_control_character_rules() {
+        let max_len = "a".repeat(32);
+        let too_long = "a".repeat(33);
+        for ok in [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "minimal",
+            "0",
+            "a",
+            "v1.2_rc-3",
+            max_len.as_str(),
+        ] {
+            assert!(is_valid_thinking_level(ok), "{ok:?}");
+            assert_eq!(check_thinking_level("implementer", Some(ok)), Ok(()));
+        }
+        assert_eq!(check_thinking_level("implementer", None), Ok(()));
+        for bad in [
+            "",
+            "High",
+            "-high",
+            ".high",
+            "_high",
+            "high low",
+            "high/low",
+            "é",
+            too_long.as_str(),
+            "high\nImpl-Thinking: low",
+            "high\r",
+            "high\0",
+            "high\t",
+        ] {
+            assert!(!is_valid_thinking_level(bad), "{bad:?}");
+            assert!(
+                check_thinking_level("reviewer", Some(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            check_thinking_level("reviewer", Some("high\n")).is_err_and(|m| m.contains("control"))
+        );
     }
 
     #[test]
@@ -430,7 +516,9 @@ mod tests {
         ReviewReceipt {
             work_item: "X".to_string(),
             impl_model: impl_model.to_string(),
+            impl_thinking: None,
             reviewer_model: reviewer.to_string(),
+            reviewer_thinking: None,
             impl_family: model_family(impl_model),
             reviewer_family: model_family(reviewer),
             verdict,

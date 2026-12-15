@@ -55,7 +55,11 @@ pub struct DeliveryRecord {
     pub work_item: String,
     pub lane: String,
     pub impl_model: Option<String>,
+    #[serde(default)]
+    pub impl_thinking: Option<String>,
     pub reviewer_model: Option<String>,
+    #[serde(default)]
+    pub reviewer_thinking: Option<String>,
     pub review_rounds: Option<u32>,
     #[serde(default)]
     pub review_issues: Vec<String>,
@@ -111,13 +115,31 @@ pub struct ReviewerStats {
     pub first_round_accepts: u32,
 }
 
+/// A [`ModelStats`] row split by implementer thinking level (`null` when unrecorded).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelThinkingStats {
+    pub thinking: Option<String>,
+    #[serde(flatten)]
+    pub stats: ModelStats,
+}
+
+/// A [`ReviewerStats`] row split by reviewer thinking level (`null` when unrecorded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewerThinkingStats {
+    pub thinking: Option<String>,
+    #[serde(flatten)]
+    pub stats: ReviewerStats,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatsReport {
     pub window: StatsWindow,
     pub deliveries: u32,
     pub by_model: Vec<ModelStats>,
+    pub by_model_thinking: Vec<ModelThinkingStats>,
     pub by_lane: Vec<LaneStats>,
     pub by_reviewer: Vec<ReviewerStats>,
+    pub by_reviewer_thinking: Vec<ReviewerThinkingStats>,
 }
 
 /// Current wall-clock time as Unix seconds (for CLI/MCP callers; tests inject a fixed timestamp).
@@ -195,7 +217,9 @@ fn collect_deliveries_at_root(
             work_item,
             lane,
             impl_model: entry.impl_model,
+            impl_thinking: entry.impl_thinking,
             reviewer_model: entry.reviewer_model,
+            reviewer_thinking: entry.reviewer_thinking,
             review_rounds: entry.review_rounds,
             review_issues: entry.review_issues,
             prod_lines_added: counts.prod_added,

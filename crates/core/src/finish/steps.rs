@@ -178,6 +178,8 @@ impl Run {
             reviewer_model: r.reviewer_model.clone(),
             review_rounds: r.rounds,
             review_issues: r.history_issues(),
+            impl_thinking: r.impl_thinking.clone(),
+            reviewer_thinking: r.reviewer_thinking.clone(),
         });
         let status = report.status.as_str();
         if !report.status.is_satisfied() {

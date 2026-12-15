@@ -27,15 +27,16 @@ use crate::git::{
 use crate::work_item::Board;
 
 pub use policy::{
-    ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, family_prefix_help, model_family,
+    ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, family_prefix_help,
+    is_valid_thinking_level, model_family,
 };
 pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt, ReviewRound};
 pub use snapshot::WorkTreeSnapshot;
 
 use policy::{canonical_base_in, status_of};
 use receipt::{
-    check_receipt_fields, normalize_issues, read_receipt, validate_work_item_file_name,
-    write_receipt,
+    ReceiptLock, check_receipt_fields, normalize_issues, read_receipt,
+    validate_work_item_file_name, write_receipt,
 };
 use snapshot::{FINGERPRINT_PREFIX, raw_diff_paths};
 
@@ -51,6 +52,11 @@ pub enum ReviewError {
 
     #[error("invalid review receipt {path}: {message}")]
     InvalidReceipt { path: PathBuf, message: String },
+
+    #[error(
+        "review receipt for `{work_item}` is locked by another writer ({path}); wait for it to finish, or remove `{path}` if a previous run crashed"
+    )]
+    ReceiptLocked { work_item: String, path: PathBuf },
 
     #[error("unresolved merge conflicts in the index ({}); resolve them first", .paths.join(", "))]
     UnmergedIndex { paths: Vec<String> },
@@ -136,7 +142,9 @@ pub fn record_review(
 ) -> Result<ReviewReport> {
     check_receipt_fields(
         &input.impl_model,
+        input.impl_thinking.as_deref(),
         &input.reviewer_model,
+        input.reviewer_thinking.as_deref(),
         input.rounds,
         input.verdict,
         &input.issues,
@@ -144,6 +152,7 @@ pub fn record_review(
     .map_err(|message| ReviewError::InvalidInput { message })?;
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     let receipt_path = ctx.receipt_path();
+    let lock = ReceiptLock::acquire(&receipt_path, work_item_id)?;
     let previous = read_receipt(&receipt_path, work_item_id)?;
     let snapshot = ctx.snapshot(config, None)?;
     let history = previous.map_or_else(Vec::new, ReviewReceipt::into_history);
@@ -152,7 +161,9 @@ pub fn record_review(
         impl_family: model_family(&input.impl_model),
         reviewer_family: model_family(&input.reviewer_model),
         impl_model: input.impl_model,
+        impl_thinking: input.impl_thinking,
         reviewer_model: input.reviewer_model,
+        reviewer_thinking: input.reviewer_thinking,
         verdict: input.verdict,
         rounds: input.rounds,
         summary: input.summary,
@@ -166,6 +177,7 @@ pub fn record_review(
         history,
     };
     write_receipt(&receipt_path, &receipt)?;
+    drop(lock);
     Ok(ctx.report(snapshot, &config.review, Some(receipt)))
 }
 

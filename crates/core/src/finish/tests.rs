@@ -199,6 +199,19 @@ fn reserved_trailer_injection_catches_delivery_and_review_trailers() {
             "feat: x\n\n  review-issues : bug,tests",
             Some((3, "Review-Issues")),
         ),
+        ("feat: x\n\nImpl-Thinking: high", Some((3, "Impl-Thinking"))),
+        (
+            "feat: x\n\n  impl-thinking : low",
+            Some((3, "Impl-Thinking")),
+        ),
+        (
+            "feat: x\n\nReviewer-Thinking: medium",
+            Some((3, "Reviewer-Thinking")),
+        ),
+        (
+            "feat: x\n\n\treviewer-thinking: max",
+            Some((3, "Reviewer-Thinking")),
+        ),
         ("feat: x\n\nThe Impl-Model: trailer is added later", None),
     ] {
         assert_eq!(
@@ -224,6 +237,8 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
         reviewer_model: "gpt-5".to_string(),
         review_rounds: 2,
         review_issues: Vec::new(),
+        impl_thinking: None,
+        reviewer_thinking: None,
     };
     assert_eq!(
         build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&review)),
@@ -231,11 +246,33 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
     );
     let with_issues = ReviewTrailers {
         review_issues: vec![ReviewIssue::Bug, ReviewIssue::Tests],
-        ..review
+        ..review.clone()
     };
     assert_eq!(
         build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&with_issues)),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\n"
+    );
+    let with_both_thinking = ReviewTrailers {
+        impl_thinking: Some("high".to_string()),
+        reviewer_thinking: Some("medium".to_string()),
+        ..with_issues
+    };
+    assert_eq!(
+        build_commit_message(
+            "feat(core): x",
+            "Work-Item",
+            "A-1",
+            Some(&with_both_thinking)
+        ),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\nImpl-Thinking: high\nReviewer-Thinking: medium\n"
+    );
+    let with_impl_only = ReviewTrailers {
+        impl_thinking: Some("low".to_string()),
+        ..review
+    };
+    assert_eq!(
+        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&with_impl_only)),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nImpl-Thinking: low\n"
     );
 }
 

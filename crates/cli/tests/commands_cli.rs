@@ -152,7 +152,7 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     repo.write("src/lib.rs", "pub fn ok() {}\n");
     repo.write("tests/ok.rs", "fn t() {}\n");
     repo.commit_all(
-        "feat(core): ship\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests",
+        "feat(core): ship\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: tests\nImpl-Thinking: high\nReviewer-Thinking: medium",
     );
 
     let (help_out, json_out, human_out, zero_out) = std::thread::scope(|s| {
@@ -192,9 +192,13 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(val["data"]["window"]["days"], 7);
     assert_eq!(val["data"]["deliveries"], 1);
     assert_eq!(val["data"]["by_model"][0]["model"], "claude-opus");
+    assert!(val["data"]["by_model"][0].get("thinking").is_none());
+    assert_eq!(val["data"]["by_model_thinking"][0]["model"], "claude-opus");
+    assert_eq!(val["data"]["by_model_thinking"][0]["thinking"], "high");
     assert_eq!(val["data"]["by_model"][0]["review_issues"]["tests"], 1);
     assert_eq!(val["data"]["by_lane"][0]["lane"], "core");
     assert_eq!(val["data"]["by_reviewer"][0]["model"], "gpt-5");
+    assert_eq!(val["data"]["by_reviewer_thinking"][0]["thinking"], "medium");
 
     assert_eq!(human_out.status.code(), Some(0));
     assert!(human_out.stderr.is_empty());
@@ -203,10 +207,10 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
         stdout.contains("delivery stats (last 14 days): 1 delivery"),
         "{stdout}"
     );
-    assert!(stdout.contains("claude-opus"), "{stdout}");
+    assert!(stdout.contains("claude-opus@high"), "{stdout}");
     assert!(stdout.contains("tests:1"), "{stdout}");
     assert!(stdout.contains("core"), "{stdout}");
-    assert!(stdout.contains("gpt-5"), "{stdout}");
+    assert!(stdout.contains("gpt-5@medium"), "{stdout}");
 
     assert_eq!(zero_out.status.code(), Some(1));
     assert!(zero_out.stderr.is_empty());

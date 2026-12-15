@@ -81,7 +81,9 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
             let config = ProjectConfig::load(repo)?;
             let input = ReviewInput {
                 impl_model: args.impl_model,
+                impl_thinking: args.impl_thinking,
                 reviewer_model: args.reviewer_model,
+                reviewer_thinking: args.reviewer_thinking,
                 verdict: args.verdict,
                 rounds: args.rounds.unwrap_or(1),
                 summary: args.summary.unwrap_or_default(),

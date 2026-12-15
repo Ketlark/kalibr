@@ -62,7 +62,11 @@ pub struct ReviewStatusArgs {
 pub struct ReviewRecordArgs {
     pub id: String,
     pub impl_model: String,
+    #[serde(default, deserialize_with = "non_null")]
+    pub impl_thinking: Option<String>,
     pub reviewer_model: String,
+    #[serde(default, deserialize_with = "non_null")]
+    pub reviewer_thinking: Option<String>,
     pub verdict: ReviewVerdict,
     #[serde(default, deserialize_with = "non_null")]
     pub rounds: Option<u32>,
@@ -125,6 +129,15 @@ pub fn parse_call(name: &str, arguments: Value) -> Result<ToolCall, CallError> {
 
 fn args<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, CallError> {
     serde_json::from_value(arguments).map_err(|err| CallError::InvalidArguments(err.to_string()))
+}
+
+/// Optional thinking-level property of `review_record` (`role` is `implementing` or `reviewing`).
+fn thinking_level(role: &str) -> Value {
+    json!({
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$",
+        "description": format!("Optional thinking level of the {role} model, e.g. `low`, `medium`, `high`, `max`."),
+    })
 }
 
 fn schema(properties: &Value, required: &[&str]) -> Value {
@@ -215,7 +228,9 @@ pub fn definitions() -> Vec<Value> {
                 &json!({
                     "id": id("Work item ID."),
                     "impl_model": id("Model that implemented the work, e.g. `claude-opus`."),
+                    "impl_thinking": thinking_level("implementing"),
                     "reviewer_model": id("Model that reviewed the work, e.g. `gpt-5`."),
+                    "reviewer_thinking": thinking_level("reviewing"),
                     "verdict": {
                         "type": "string",
                         "enum": ["accept", "fix_before_merge", "block"],
@@ -366,7 +381,8 @@ mod tests {
             "run_gate" => json!({ "base": "main" }),
             "review_status" => json!({ "id": "A", "base": "main" }),
             "review_record" => json!({
-                "id": "A", "impl_model": "m1", "reviewer_model": "m2",
+                "id": "A", "impl_model": "m1", "impl_thinking": "high",
+                "reviewer_model": "m2", "reviewer_thinking": "medium",
                 "verdict": "fix_before_merge", "rounds": 2, "summary": "s", "base": "main",
                 "issues": ["tests", "bug"],
             }),
@@ -452,7 +468,9 @@ mod tests {
             Ok(ToolCall::ReviewRecord(ReviewRecordArgs {
                 id: "A".into(),
                 impl_model: "x".into(),
+                impl_thinking: None,
                 reviewer_model: "y".into(),
+                reviewer_thinking: None,
                 verdict: ReviewVerdict::FixBeforeMerge,
                 rounds: None,
                 summary: None,
@@ -548,6 +566,8 @@ mod tests {
                 "dry_run",
             ),
             ("review_record", record.clone(), "base"),
+            ("review_record", record.clone(), "impl_thinking"),
+            ("review_record", record.clone(), "reviewer_thinking"),
             ("review_record", record.clone(), "rounds"),
             ("review_record", record.clone(), "summary"),
             ("review_record", record, "issues"),

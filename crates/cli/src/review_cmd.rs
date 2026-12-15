@@ -9,6 +9,7 @@ use kalibr_core::review::{
 };
 
 use crate::output::{Envelope, write_json, write_line};
+use crate::stats_cmd::format_model_label;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum VerdictArg {
@@ -64,9 +65,15 @@ pub enum ReviewAction {
         /// Model that implemented the work (e.g. `claude-opus`).
         #[arg(long = "impl")]
         impl_model: String,
+        /// Optional thinking level of the implementing model (e.g. `high`).
+        #[arg(long = "impl-thinking")]
+        impl_thinking: Option<String>,
         /// Model that reviewed the work (e.g. `gpt-5`).
         #[arg(long)]
         reviewer: String,
+        /// Optional thinking level of the reviewing model (e.g. `medium`).
+        #[arg(long = "reviewer-thinking")]
+        reviewer_thinking: Option<String>,
         #[arg(long, value_enum)]
         verdict: VerdictArg,
         /// Number of review rounds it took.
@@ -97,7 +104,9 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
         ReviewAction::Record {
             id,
             impl_model,
+            impl_thinking,
             reviewer,
+            reviewer_thinking,
             verdict,
             rounds,
             summary,
@@ -106,7 +115,9 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
         } => {
             let input = ReviewInput {
                 impl_model: impl_model.clone(),
+                impl_thinking: impl_thinking.clone(),
                 reviewer_model: reviewer.clone(),
+                reviewer_thinking: reviewer_thinking.clone(),
                 verdict: (*verdict).into(),
                 rounds: *rounds,
                 summary: summary.clone(),
@@ -144,11 +155,17 @@ fn print_report(report: &ReviewReport) {
         }
     }
     if let Some(receipt) = &report.receipt {
+        let impl_label =
+            format_model_label(Some(&receipt.impl_model), receipt.impl_thinking.as_deref());
+        let reviewer_label = format_model_label(
+            Some(&receipt.reviewer_model),
+            receipt.reviewer_thinking.as_deref(),
+        );
         let _ = write_line(&format!(
             "receipt: impl {} ({}) / reviewer {} ({}) / verdict {} / rounds {}",
-            receipt.impl_model,
+            impl_label,
             receipt.impl_family,
-            receipt.reviewer_model,
+            reviewer_label,
             receipt.reviewer_family,
             serde_verdict(receipt.verdict),
             receipt.rounds

@@ -250,7 +250,9 @@ fn full_delivery_loop_over_stdio() {
         json!({
             "id": ID,
             "impl_model": "claude-opus",
+            "impl_thinking": "high",
             "reviewer_model": "codex/gpt-6.2-sol",
+            "reviewer_thinking": "medium",
             "verdict": "fix_before_merge",
             "issues": ["tests"],
             "summary": "needs tests",
@@ -258,13 +260,17 @@ fn full_delivery_loop_over_stdio() {
     );
     assert_eq!(round1["isError"], false);
     assert_eq!(payload(&round1)["status"], "blocked");
+    assert_eq!(payload(&round1)["receipt"]["impl_thinking"], "high");
+    assert_eq!(payload(&round1)["receipt"]["reviewer_thinking"], "medium");
     assert_eq!(payload(&round1)["receipt"]["issues"], json!(["tests"]));
     let recorded = session.call(
         "review_record",
         json!({
             "id": ID,
             "impl_model": "claude-opus",
+            "impl_thinking": "high",
             "reviewer_model": "codex/gpt-6.2-sol",
+            "reviewer_thinking": "medium",
             "verdict": "accept",
             "rounds": 2,
             "summary": "looks right",
@@ -272,6 +278,10 @@ fn full_delivery_loop_over_stdio() {
     );
     assert_eq!(recorded["isError"], false);
     assert_eq!(payload(&recorded)["receipt"]["rounds"], 2);
+    assert_eq!(
+        payload(&recorded)["receipt"]["history"][0]["impl_thinking"],
+        "high"
+    );
     assert_eq!(
         payload(&recorded)["receipt"]["history"][0]["issues"],
         json!(["tests"])
@@ -326,6 +336,7 @@ fn full_delivery_loop_over_stdio() {
     assert_eq!(payload(&stats)["deliveries"], 1);
     assert_eq!(payload(&stats)["window"]["days"], 14);
     assert_eq!(payload(&stats)["by_model"][0]["model"], "claude-opus");
+    assert_eq!(payload(&stats)["by_model_thinking"][0]["thinking"], "high");
     assert_eq!(payload(&stats)["by_model"][0]["first_round_accepts"], 0);
     assert_eq!(
         payload(&stats)["by_model"][0]["review_issues"],
@@ -334,6 +345,10 @@ fn full_delivery_loop_over_stdio() {
     assert_eq!(
         payload(&stats)["by_reviewer"][0]["model"],
         "codex/gpt-6.2-sol"
+    );
+    assert_eq!(
+        payload(&stats)["by_reviewer_thinking"][0]["thinking"],
+        "medium"
     );
 
     let retro = session.call("delivery_retro", json!({}));
@@ -388,6 +403,11 @@ fn bad_input_is_answered_and_never_ends_the_session() {
             "review_record",
             json!({ "id": ID, "impl_model": "claude-opus", "reviewer_model": "gpt-5", "verdict": "accept", "issues": ["bug"] }),
             "accept",
+        ),
+        (
+            "review_record",
+            json!({ "id": ID, "impl_model": "claude-opus", "impl_thinking": "High", "reviewer_model": "gpt-5", "verdict": "accept" }),
+            "thinking",
         ),
         (
             "finish_item",
