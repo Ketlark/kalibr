@@ -28,6 +28,12 @@ serde_json = "1"
 thiserror = "2"
 toml = "0.8"
 
+# Mutation testing (cargo-mutants, `.cargo/mutants.toml`) rebuilds the crate once per
+# mutant; skipping debug info shortens every rebuild.
+[profile.mutants]
+inherits = "test"
+debug = "none"
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

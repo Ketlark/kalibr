@@ -1,0 +1,6 @@
+# cargo-nextest runs the tests for cargo-mutants (`.cargo/mutants.toml`) and stops at
+# the first failure. Start the in-process unit tests first: they catch most mutants in
+# milliseconds, before the Git- and process-spawning integration tests get a slot.
+[[profile.default.overrides]]
+filter = "kind(lib) | kind(bin)"
+priority = 100

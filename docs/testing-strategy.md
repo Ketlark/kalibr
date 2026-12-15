@@ -40,7 +40,7 @@ Before this lot the suite ran as 20 test binaries one after the other: **16.5–
 - **Fewer `git` spawns per operation**: one `rev-parse` probe for the work-tree root and storage paths, one for HEAD state and in-progress operations in `finish`, and `git log` before any unborn-HEAD probe on board loads (core suite: 3,688 → 3,245 spawns).
 - **`git::git_program()`** resolves `<git --exec-path>/git` once per process on macOS when `PATH` resolves `git` to the `/usr/bin/git` shim (plain `git` otherwise, so wrappers and Git for Windows' `cmd/git.exe` `PATH` setup are kept); the test harnesses use the same program.
 - **No duplicated CLI scenarios**: `finish_cli.rs` feeds its real outputs to `contracts.rs::check_finish_contract` instead of `contracts.rs` running three more finishes; the failing-gate MCP session is merged into the bad-input session; the release-selection matrix of `update_cli.rs` is owned by the `src/update/tests.rs` unit tests.
-- **Two tiers**: a real-boundary scenario that takes 150 ms or more alone (`--test-threads=1`) is `#[ignore = "slow"]` (67 tests: 52 core, 15 CLI; the merge happy path of `finish` stays in the fast tier as its smoke test). `.delivery.toml`, CI (`ci.yml`), coverage and mutation runs pass `-- --include-ignored`.
+- **Two tiers**: a real-boundary scenario that takes 150 ms or more alone (`--test-threads=1`) is `#[ignore = "slow"]` (67 tests: 52 core, 15 CLI; the merge happy path of `finish` stays in the fast tier as its smoke test). `.delivery.toml`, CI (`ci.yml`) and coverage pass `-- --include-ignored`; mutation runs get the equivalent nextest flag `--run-ignored all` from `.cargo/mutants.toml` (§7.2).
 - `kalibr-core` sets `doctest = false` (no doctests; the empty rustdoc pass cost ~0.2 s per run).
 
 Measured warm, minimum of 3 runs, same machine and load:
@@ -444,8 +444,8 @@ Exact, short, enforceable section (8 bullets) ready to paste into `AGENTS.md` un
 | `msrv (1.88)` | `push` (`main`), `pull_request`, `workflow_dispatch` | **Blocking** | — | `cargo check --workspace --all-targets --locked` on Rust `1.88` | ~1 min (cached) |
 | `test-deletion-guard` *(in `quality-signals.yml`)* | `pull_request` (`Cargo.*`, `crates/**`, `.cargo/mutants.toml`) | **Advisory only** | Job-level `continue-on-error: true` + explicit `exit 0`; emits inline `::warning` annotations + counts in `$GITHUB_STEP_SUMMARY` | `git diff "$BASE_SHA...HEAD" -- 'crates/**'` scanned via `awk` for removed `#[test]`, added `#[ignore]`, and deleted `assert*!` lines | ~5 s |
 | `coverage` *(in `quality-signals.yml`)* | `pull_request`, `push` (`main`) | **Advisory only** | Job-level `continue-on-error: true`; writes summary table + `< 80%` list to `$GITHUB_STEP_SUMMARY`, emits `::warning` per file `< 80%` lines, uploads `lcov` artifact | `cargo-llvm-cov@0.9.4` (prebuilt via `taiki-e/install-action@v2`): `--no-report` run, `--summary-only`, `--lcov --output-path lcov.info`, `--json --summary-only` | ~1.5 min (cached) |
-| `mutants-diff` *(in `quality-signals.yml`)* | `pull_request` (skips tool install if `crates/**/src/**` untouched) | **Advisory only** | Job-level `continue-on-error: true`; `cargo-mutants` emits inline survivor annotations, writes counts to `$GITHUB_STEP_SUMMARY`, uploads `mutants-diff-out` artifact | `cargo-mutants@27.1.0` (prebuilt via `taiki-e/install-action@v2`): `--in-diff pr.diff --test-workspace true --timeout-multiplier 3 --no-times` (`timeout-minutes: 10`) | ~1–4 min (under 10 min limit) |
-| `mutants-full` *(in `quality-signals.yml`)* | Weekly `schedule` (`0 4 * * 1`, Mon 04:00 UTC) + `workflow_dispatch` | **Advisory only** | Job-level `continue-on-error: true`; writes counts to `$GITHUB_STEP_SUMMARY`, uploads `mutants-full-out` artifact | `cargo-mutants@27.1.0`: `--workspace --test-workspace true --timeout-multiplier 3 -j 2 --no-times` (`timeout-minutes: 30`) | ~8–15 min (under 30 min limit) |
+| `mutants-diff` *(in `quality-signals.yml`)* | `pull_request` (skips tool install if `crates/**/src/**` untouched) | **Advisory only** | Job-level `continue-on-error: true`; `cargo-mutants` emits inline survivor annotations, writes counts to `$GITHUB_STEP_SUMMARY`, uploads `mutants-diff-out` artifact | `cargo-mutants@27.1.0` + `cargo-nextest@0.9.154` (prebuilt via `taiki-e/install-action@v2`): `--in-diff pr.diff --no-times` with `CARGO_INCREMENTAL=1`, everything else from `.cargo/mutants.toml` (`timeout-minutes: 10`) | ~1–4 min (under 10 min limit) |
+| `mutants-full` *(in `quality-signals.yml`)* | Weekly `schedule` (`0 4 * * 1`, Mon 04:00 UTC) + `workflow_dispatch` | **Advisory only** | Job-level `continue-on-error: true`; writes counts per shard to `$GITHUB_STEP_SUMMARY`, uploads `mutants-full-out-<shard>` artifacts | 8-shard matrix; each shard runs `cargo mutants --workspace --shard <k>/8 -j 2 --no-times` with `CARGO_INCREMENTAL=1` (rust-cache turns it off) (~172 of 1,373 mutants; `timeout-minutes: 30` per shard) | ~10–15 min per shard (estimate, see §7.2) |
 
 ### 7.2 `.cargo/mutants.toml`
 
@@ -457,6 +457,15 @@ Repository-wide configuration shared by local `cargo mutants` runs and CI (`qual
 # while still encouraging direct unit tests in crates/core.
 test_workspace = true
 timeout_multiplier = 3.0
+# Each mutant rebuilds the crate: the `mutants` profile (root Cargo.toml) drops debug
+# info to shorten that rebuild.
+profile = "mutants"
+# nextest stops at the first failing test, so a caught mutant no longer waits for the
+# rest of the single integration-test binary; it requires `cargo-nextest`. The
+# `#[ignore = "slow"]` tier always runs: a mutant only those tests catch must not be
+# reported as missed.
+test_tool = "nextest"
+additional_cargo_test_args = ["--run-ignored", "all"]
 
 # Exclude platform-branched items by function name (never by file path, so
 # rules survive module splits). On Linux/Unix runners, Windows/non-Unix cfg
@@ -470,18 +479,28 @@ exclude_re = [
 ]
 ```
 
-*(Exclusions use function-name regexes rather than file paths so they stay valid across `crates/core/src` module splits. When mutating Windows-specific code on a Windows host, pass `--no-config`.)*
+*(Exclusions use function-name regexes rather than file paths so they stay valid across `crates/core/src` module splits. When mutating Windows-specific code on a Windows host, pass `--no-config` and restore the rest of the configuration by hand: `--test-workspace true --test-tool nextest --profile mutants -- --run-ignored all`.)*
+
+Local runs need `cargo install cargo-nextest`. `.config/nextest.toml` gives the in-process unit tests (`kind(lib) | kind(bin)`) priority, so most mutants fail within milliseconds instead of after the Git-spawning integration tests. Each setting was measured on the same 10 sampled `kalibr-core` mutants (`--in-place`, one job, `nice -n 19`, 10-core Mac; 8 caught, 2 unviable):
+
+| Configuration | Wall time | Build per mutant | Test per caught mutant |
+| --- | --- | --- | --- |
+| Before: `cargo test`, full debug info | 50 s | 3.2–3.5 s | 1.5–6.7 s |
+| `test_tool = "nextest"` | 46 s | 3.6–3.8 s | 1.0–3.9 s |
+| All three settings (nextest, `profile = "mutants"`, unit tests first) | **35 s** | 2.8–3.1 s | 0.3–3.8 s |
+
+Both ends of the table caught and declared unviable exactly the same mutants. A separate trial tested only `kalibr-core` (`--test-workspace false`, nextest and `mutants` profile, no priority): 39 s, with builds at 2.8–2.9 s. It is not adopted: a core mutant only the CLI tests can catch goes unseen, and a second `--iterate` pass with the CLI tests over the survivors costs more than it saves. nextest stops starting new tests after the first failure but lets the running ones finish. A missed mutant still runs the whole suite (≈ 5.6 s with nextest on that Mac). Over the 1,373 mutants this puts one 4-vCPU runner far past 30 minutes, hence the 8-shard `mutants-full` matrix. These timings are incremental rebuilds on macOS; the per-shard duration in §7.1 is an estimate until the first CI run.
 
 ### 7.3 Reading Workflow Outputs & Thresholds
 
-Both `.github/workflows/ci.yml` and `.github/workflows/quality-signals.yml` run with least-privilege `permissions: contents: read`, pinned action major versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`), and pinned prebuilt tool binaries (`cargo-llvm-cov@0.9.4`, `cargo-mutants@27.1.0`).
+Both `.github/workflows/ci.yml` and `.github/workflows/quality-signals.yml` run with least-privilege `permissions: contents: read`, pinned action major versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`), and pinned prebuilt tool binaries (`cargo-llvm-cov@0.9.4`, `cargo-mutants@27.1.0`, `cargo-nextest@0.9.154`).
 
 - **Test timing (`ci.yml` → `gate`)**: Open the workflow run summary to inspect `Warm workspace test execution (<os>): <N>s`. Thresholds are **8 s** on `ubuntu-latest` / `macos-latest` and **15 s** on `windows-latest` (reflecting Windows process-spawn overhead vs. the `20 s` local budget of §2.3). Single-run `::warning::` spikes from runner jitter are expected; investigate repeated breaches across commits.
 - **Test-deletion guard (`quality-signals.yml` → `test-deletion-guard`)**: Check PR inline annotations and the `Test Deletion & Weakening Guard` summary counts (`Removed #[test]`, `Added #[ignore]`, `Deleted assert*! lines`). Reviewers verify that every flagged removal/weakening has an explicit justification (e.g., subsumed by a unit/property test) rather than silent weakening.
 - **Coverage (`quality-signals.yml` → `coverage`)**: Check the `Workspace Coverage Summary` table and `Files below 80% line coverage (advisory)` list in `$GITHUB_STEP_SUMMARY`, plus inline `::warning` annotations on files under 80% line coverage. Download the `lcov` artifact (`lcov.info`) for line-by-line inspection in an editor.
 - **Mutation testing (`quality-signals.yml` → `mutants-diff`, `mutants-full`)**:
   - On PRs touching `crates/**/src/**`, `mutants-diff` emits inline annotations directly on surviving mutant lines and writes `Missed / Caught / Timeout / Unviable` counts to `$GITHUB_STEP_SUMMARY`. Cross-family reviewers classify any missed mutants in new code as either real test gaps to fix or equivalent/uninteresting mutants.
-  - Download `mutants-diff-out` or `mutants-full-out` (`mutants.out/`) and inspect `mutants.out/missed.txt` and `mutants.out/diff/` to reproduce a specific survivor locally with `cargo mutants`.
+  - Download `mutants-diff-out` or `mutants-full-out-<shard>` (`mutants.out/`) and inspect `mutants.out/missed.txt` and `mutants.out/diff/` to reproduce a specific survivor locally with `cargo mutants`.
 
 ---
 

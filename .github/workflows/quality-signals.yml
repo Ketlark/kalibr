@@ -219,7 +219,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: steps.src-diff.outputs.changed == 'true'
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
       - uses: Swatinem/rust-cache@v2
         if: steps.src-diff.outputs.changed == 'true'
         with:
@@ -227,13 +227,13 @@ jobs:
       - name: Run cargo-mutants on PR diff
         if: steps.src-diff.outputs.changed == 'true'
         shell: bash
+        # rust-cache exports CARGO_INCREMENTAL=0; each mutant is a small edit to an
+        # already-built crate, which is what incremental compilation is for.
+        env:
+          CARGO_INCREMENTAL: "1"
         run: |
           git diff "$BASE_SHA...HEAD" > pr.diff
-          cargo mutants --in-diff pr.diff \
-            --test-workspace true \
-            --timeout-multiplier 3 \
-            --no-times \
-            -- -- --include-ignored
+          cargo mutants --in-diff pr.diff --no-times
       - name: Summarize diff mutation results
         if: always() && steps.src-diff.outputs.changed == 'true'
         shell: bash
@@ -255,36 +255,43 @@ jobs:
           if-no-files-found: ignore
 
   mutants-full:
-    name: mutants-full
+    name: mutants-full (shard ${{ matrix.shard }}/8)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run full workspace mutation suite
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
+          # A missed mutant makes cargo-mutants exit non-zero.
+          cache-on-failure: true
+      - name: Run one shard of the workspace mutation suite
         shell: bash
+        # See mutants-diff: re-enable incremental compilation for the per-mutant rebuilds.
+        env:
+          CARGO_INCREMENTAL: "1"
         run: |
           cargo mutants --workspace \
-            --test-workspace true \
-            --timeout-multiplier 3 \
+            --shard ${{ matrix.shard }}/8 \
             -j 2 \
-            --no-times \
-            -- -- --include-ignored
+            --no-times
       - name: Summarize full mutation results
         if: always()
         shell: bash
         run: |
           if [ -d mutants.out ]; then
             {
-              echo "### Weekly Mutation Report"
+              echo "### Weekly Mutation Report (shard ${{ matrix.shard }}/8)"
               echo "- Missed: $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0)"
               echo "- Caught: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0)"
               echo "- Timeout: $(wc -l < mutants.out/timeout.txt 2>/dev/null || echo 0)"
@@ -294,6 +301,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutants-full-out
+          name: mutants-full-out-${{ matrix.shard }}
           path: mutants.out/
           if-no-files-found: ignore

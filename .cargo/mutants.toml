@@ -3,6 +3,15 @@
 # while still encouraging direct unit tests in crates/core.
 test_workspace = true
 timeout_multiplier = 3.0
+# Each mutant rebuilds the crate: the `mutants` profile (root Cargo.toml) drops debug
+# info to shorten that rebuild.
+profile = "mutants"
+# nextest stops at the first failing test, so a caught mutant no longer waits for the
+# rest of the single integration-test binary; it requires `cargo-nextest`. The
+# `#[ignore = "slow"]` tier always runs: a mutant only those tests catch must not be
+# reported as missed.
+test_tool = "nextest"
+additional_cargo_test_args = ["--run-ignored", "all"]
 
 # Exclude platform-branched items by function name (never by file path, so
 # rules survive module splits). On Linux/Unix runners, Windows/non-Unix cfg
