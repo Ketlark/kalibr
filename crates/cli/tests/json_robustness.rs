@@ -1,12 +1,10 @@
-mod common;
-
 #[cfg(unix)]
 use std::process::Command;
 use std::process::Output;
 
 #[cfg(unix)]
-use common::kalibr_command;
-use common::{TempDir, kalibr, parse_json};
+use crate::common::kalibr_command;
+use crate::common::{TempDir, kalibr, parse_json};
 use serde_json::Value;
 
 fn assert_usage_envelope(output: &Output) {

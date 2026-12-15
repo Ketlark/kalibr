@@ -21,8 +21,7 @@ use thiserror::Error;
 use crate::config::{ProjectConfig, ReviewConfig};
 use crate::error::Result;
 use crate::git::{
-    GitPaths, ensure_temp_dir_outside_worktree, ensure_worktree_root, git_output, git_paths,
-    validate_base_ref,
+    GitPaths, ensure_temp_dir_outside_worktree, git_output, open_worktree, validate_base_ref,
 };
 use crate::work_item::Board;
 
@@ -108,25 +107,32 @@ pub fn check_review_policy(
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
 
-/// [`check_review_policy`] for a caller that already holds the validated repository context:
-/// the worktree top level and the loaded [`Board`] are reused instead of being read again
-/// (`finish` loads them once in `pre_flight`). `base_oid` is the object id the caller pinned
-/// for `base`; the merge base is computed from it instead of from a re-resolved name.
-/// `captured` is a working-tree snapshot the caller already holds (and has checked): it is
-/// judged as it is instead of capturing another one, and its tree is `ReviewReport::tree`.
+/// Repository facts a caller (`finish`) already pinned and checked, which
+/// [`check_review_policy_in`] reuses instead of reading them again.
+pub struct Pinned<'a> {
+    /// Worktree top level ([`crate::git::open_worktree`]).
+    pub top: &'a Path,
+    pub paths: &'a GitPaths,
+    pub board: &'a Board,
+    /// The base ref the review is judged against.
+    pub base: &'a str,
+    /// The merge base of `base` and `HEAD`, established by the caller (`finish`: the base
+    /// commit it pinned, proven an ancestor of the `HEAD` it pinned), so a ref that moves
+    /// during the check cannot select another diff.
+    pub merge_base: &'a str,
+}
+
+/// [`check_review_policy`] over `captured`, a working-tree snapshot the caller already holds
+/// (and has checked): it is judged as it is, and its tree is `ReviewReport::tree`.
 pub fn check_review_policy_in(
-    top: &Path,
-    board: &Board,
+    pinned: &Pinned<'_>,
     config: &ProjectConfig,
     work_item_id: &str,
-    base: Option<&str>,
-    base_oid: Option<&str>,
-    captured: Option<WorkTreeSnapshot>,
+    captured: WorkTreeSnapshot,
 ) -> Result<ReviewReport> {
-    let mut ctx = Context::prepare(top, config, work_item_id, base, Some((top, board)))?;
-    ctx.base_oid = base_oid.map(str::to_string);
+    let ctx = Context::prepare(pinned.top, config, work_item_id, None, Some(pinned))?;
     let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
-    let snapshot = ctx.snapshot(config, captured)?;
+    let snapshot = ctx.snapshot(config, Some(captured))?;
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
 
@@ -181,15 +187,14 @@ pub fn record_review(
     Ok(ctx.report(snapshot, &config.review, Some(receipt)))
 }
 
-/// Validated inputs shared by both entry points.
+/// Validated inputs shared by the entry points.
 struct Context {
     top: PathBuf,
     paths: GitPaths,
     work_item: String,
     base: String,
-    /// The object id the caller pinned for `base`: the merge base is computed from it, so a
-    /// ref that moves (or is re-resolved) during the check cannot select another diff.
-    base_oid: Option<String>,
+    /// Pinned by the caller ([`Pinned::merge_base`]); computed from `base` otherwise.
+    merge_base: Option<String>,
     /// Exact names of the local branches (`refs/heads/...`), used to give `main` and
     /// `refs/heads/main` the same identity.
     heads: Vec<String>,
@@ -210,9 +215,12 @@ impl Context {
         config: &ProjectConfig,
         work_item_id: &str,
         base: Option<&str>,
-        known: Option<(&Path, &Board)>,
+        pinned: Option<&Pinned<'_>>,
     ) -> Result<Self> {
-        let base = base.unwrap_or(&config.base_branch);
+        let base = pinned
+            .map(|p| p.base)
+            .or(base)
+            .unwrap_or(&config.base_branch);
         validate_base_ref(base).map_err(|_| ReviewError::InvalidBase {
             base: base.to_string(),
         })?;
@@ -220,12 +228,12 @@ impl Context {
         // Before any Git process runs: a temp dir inside the worktree is not supported.
         ensure_temp_dir_outside_worktree(repo_root)?;
 
-        let (top, loaded);
-        let board = if let Some((known_top, known_board)) = known {
-            top = known_top.to_path_buf();
-            known_board
+        let (top, paths, loaded);
+        let board = if let Some(pinned) = pinned {
+            (top, paths) = (pinned.top.to_path_buf(), pinned.paths.clone());
+            pinned.board
         } else {
-            top = ensure_worktree_root(repo_root)?;
+            (top, paths) = open_worktree(repo_root)?;
             loaded = Board::load_with_top_level(repo_root, &top, config)?;
             &loaded
         };
@@ -243,11 +251,11 @@ impl Context {
         // never select a different diff than `refs/heads/<name>`.
         let base = canonical_base_in(&heads, base)?;
         Ok(Self {
-            paths: git_paths(&top)?,
             top,
+            paths,
             work_item: work_item_id.to_string(),
             base,
-            base_oid: None,
+            merge_base: pinned.map(|p| p.merge_base.to_string()),
             heads,
         })
     }
@@ -276,16 +284,12 @@ impl Context {
         config: &ProjectConfig,
         captured: Option<WorkTreeSnapshot>,
     ) -> Result<Snapshot> {
-        let merge_base = git_output(
-            &self.top,
-            &[
-                "merge-base",
-                self.base_oid.as_deref().unwrap_or(&self.base),
-                "HEAD",
-            ],
-        )?
-        .trim()
-        .to_string();
+        let merge_base = match &self.merge_base {
+            Some(pinned) => pinned.clone(),
+            None => git_output(&self.top, &["merge-base", &self.base, "HEAD"])?
+                .trim()
+                .to_string(),
+        };
         let snapshot = match captured {
             Some(snapshot) => snapshot,
             None => WorkTreeSnapshot::capture(&self.top, &self.paths)?,

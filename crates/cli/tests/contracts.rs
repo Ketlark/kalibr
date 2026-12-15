@@ -1,9 +1,7 @@
-mod common;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Output;
 
-use common::{TempDir, TempRepo, kalibr};
+use crate::common::{TempDir, TempRepo, kalibr};
 use serde_json::{Value, json};
 
 fn parse_json(out: &Output, args: &[&str]) -> Value {
@@ -841,7 +839,6 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
 const FINISH_DATA_KEYS: [&str; 14] = [
     "commit",
     "commit_paths",
@@ -859,8 +856,11 @@ const FINISH_DATA_KEYS: [&str; 14] = [
     "work_item",
 ];
 
-#[cfg(unix)]
-fn check_finish_contract(envelope: &Value, success: bool, committed: bool) -> Result<(), String> {
+pub(crate) fn check_finish_contract(
+    envelope: &Value,
+    success: bool,
+    committed: bool,
+) -> Result<(), String> {
     let data = check_ok_envelope("finish", envelope)?;
     let obj = check_exact_keys("finish.data", data, &FINISH_DATA_KEYS)?;
     require_str("finish.data", obj, "work_item")?;
@@ -941,7 +941,6 @@ fn check_finish_contract(envelope: &Value, success: bool, committed: bool) -> Re
     Ok(())
 }
 
-#[cfg(unix)]
 fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
     let obj = check_exact_keys(
         context,
@@ -964,51 +963,11 @@ fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
+/// The positive side runs on real `kalibr finish` outputs in `finish_cli.rs` (a merge delivery,
+/// a failed gate, a `pr` delivery), which call [`check_finish_contract`]: one real finish per
+/// shape instead of a second set of repositories here.
 #[test]
-fn guard_3_finish_wire_contract_schema_v1_matches_cli_outputs() {
-    // (gate, mode, success, delivery commit exists, exit code): a delivery, a failed gate and
-    // a failed integration (`pr` mode, the push goes nowhere) that keeps its commit.
-    let cases = [
-        ("exit 0", "merge", true, true, 0),
-        ("exit 1", "merge", false, false, 1),
-        ("exit 0", "pr", false, true, 1),
-    ];
-    for (gate, mode, success, committed, code) in cases {
-        let repo = TempRepo::new();
-        repo.write_config(&format!(
-            "base_branch = \"main\"\nfinish_mode = \"{mode}\"\n\n[gate]\ncommand = \"{gate}\"\n"
-        ));
-        repo.write_item("A", "rank = 1\n", "Body A\n");
-        repo.commit_all("chore: base");
-        repo.git(&["checkout", "-q", "-b", "feature"]);
-        repo.write("docs/f.md", "feature\n");
-        repo.commit_all("feat(core): work");
-        // Uncommitted implementation, delivered by finish itself.
-        repo.write("docs/wip.md", "wip\n");
-        if mode == "pr" {
-            repo.git(&[
-                "remote",
-                "add",
-                "origin",
-                "/nonexistent/kalibr-contract-remote",
-            ]);
-        }
-
-        let args = ["--json", "finish", "A", "-m", "feat(core): deliver A"];
-        let out = kalibr(&repo, &args);
-
-        assert_eq!(out.status.code(), Some(code), "{gate} {mode}");
-        let value = parse_json(&out, &args);
-        if let Err(msg) = check_finish_contract(&value, success, committed) {
-            panic!("{gate} {mode}: {msg}");
-        }
-        assert_eq!(
-            value["data"]["commit_paths"],
-            json!(["docs/wip.md", "docs/work-items/A.md"])
-        );
-    }
-
+fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
     // Negative fixtures: an added key, a removed key and a wrongly typed failure object.
     let data = json!({
         "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
@@ -1185,6 +1144,7 @@ required_on = ["crates/core/**"]
 }
 
 #[test]
+#[ignore = "slow"]
 fn guard_3_init_and_review_wire_contracts_schema_v1() {
     let init_dir = TempDir::new("contract-init");
     let init_args = ["--json", "init"];
@@ -1365,7 +1325,7 @@ fn guard_3_update_wire_contract_schema_v1() {
     let dir = TempDir::new("contract-update");
     let bare = dir.path().join("remote.git");
     let bare_str = bare.to_str().unwrap_or_default();
-    let init_out = common::git_command()
+    let init_out = crate::common::git_command()
         .args(["init", "-q", "--bare", bare_str])
         .output()
         .unwrap_or_else(|e| panic!("git init --bare failed: {e}"));
@@ -1377,7 +1337,7 @@ fn guard_3_update_wire_contract_schema_v1() {
     seed.git(&["push", "-q", bare_str, "HEAD:refs/heads/main", "--tags"]);
 
     let args = ["--json", "update", "--check"];
-    let out = common::kalibr_command(&dir)
+    let out = crate::common::kalibr_command(&dir)
         .env("KALIBR_UPDATE_REPO", &bare)
         .args(args)
         .output()

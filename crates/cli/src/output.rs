@@ -37,8 +37,8 @@ impl Envelope<()> {
     }
 }
 
-/// Set when any stdout write fails. Handlers keep their `io::Result` signatures (and may discard
-/// them); `main` reads this flag after `run` so a lost envelope can never exit `0`.
+/// Set when any stdout write fails. Writers return nothing; `main` reads this flag after `run`
+/// so a lost envelope can never exit `0`.
 static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Whether a stdout write failed during this process.
@@ -46,33 +46,31 @@ pub fn output_failed() -> bool {
     OUTPUT_FAILED.load(Ordering::SeqCst)
 }
 
-fn record<T>(result: io::Result<T>) -> io::Result<T> {
+fn record(result: io::Result<()>) {
     if result.is_err() {
         OUTPUT_FAILED.store(true, Ordering::SeqCst);
     }
-    result
 }
 
-pub fn write_json<T: Serialize>(value: &Envelope<T>) -> io::Result<()> {
+pub fn write_json<T: Serialize>(value: &Envelope<T>) {
     let mut out = io::stdout().lock();
     record(
         serde_json::to_writer_pretty(&mut out, value)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(out))
             .and_then(|()| out.flush()),
-    )
+    );
 }
 
-pub fn write_line(text: &str) -> io::Result<()> {
+pub fn write_line(text: &str) {
     let mut out = io::stdout().lock();
-    record(writeln!(out, "{text}").and_then(|()| out.flush()))
+    record(writeln!(out, "{text}").and_then(|()| out.flush()));
 }
 
-/// Diagnostics channel: failures are returned but deliberately not recorded, so reporting a
+/// Diagnostics channel: failures are ignored and deliberately not recorded, so reporting a
 /// stdout failure on a broken stderr cannot loop.
-pub fn write_err_line(text: &str) -> io::Result<()> {
-    let mut err = io::stderr().lock();
-    writeln!(err, "{text}")
+pub fn write_err_line(text: &str) {
+    let _ = writeln!(io::stderr().lock(), "{text}");
 }
 
 /// Whether `--json` appears among the raw arguments before a literal `--` (program name excluded).

@@ -1,5 +1,3 @@
-mod common;
-
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
@@ -11,7 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(unix)]
-use common::TempDir;
+use crate::common::TempDir;
 #[cfg(unix)]
 use kalibr_core::error::Error;
 use kalibr_core::git::git_run_with_timeout;

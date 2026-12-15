@@ -69,43 +69,25 @@ pub fn validate_commit_message(message: &str) -> std::result::Result<(), String>
     Ok(())
 }
 
-/// 1-based number of the first line of `message` that matches `^\s*<trailer>\s*:` (ASCII
-/// case-insensitive): user text must not be able to forge, or look like, a delivery trailer.
-pub fn find_trailer_injection(message: &str, trailer: &str) -> Option<usize> {
-    let key = trailer.to_ascii_lowercase();
-    message
-        .lines()
-        .position(|line| line_starts_with_trailer_key(line, &key))
-        .map(|index| index + 1)
-}
-
-/// 1-based line number and matched key of the first line of `message` starting with `trailer:`
-/// or any of the reserved review trailer keys (`Impl-Model:`, `Reviewer-Model:`, `Review-Rounds:`,
-/// `Review-Issues:`, `Impl-Thinking:`, `Reviewer-Thinking:`).
+/// 1-based line number and key of the first line of `message` that matches `^\s*<key>\s*:`
+/// (ASCII case-insensitive) for `trailer` or a reserved review trailer key (`Impl-Model`,
+/// `Reviewer-Model`, `Review-Rounds`, `Review-Issues`, `Impl-Thinking`, `Reviewer-Thinking`):
+/// user text must not be able to forge, or look like, a trailer kalibr writes.
 pub(super) fn find_reserved_trailer_injection<'a>(
     message: &str,
     trailer: &'a str,
 ) -> Option<(usize, &'a str)> {
-    let mut keys: Vec<(&'a str, String)> = Vec::with_capacity(1 + REVIEW_TRAILERS.len());
-    keys.push((trailer, trailer.to_ascii_lowercase()));
-    for &key in &REVIEW_TRAILERS {
-        keys.push((key, key.to_ascii_lowercase()));
-    }
-    for (index, line) in message.lines().enumerate() {
-        for (display, lower_key) in &keys {
-            if line_starts_with_trailer_key(line, lower_key) {
-                return Some((index + 1, *display));
-            }
-        }
-    }
-    None
-}
-
-fn line_starts_with_trailer_key(line: &str, lower_key: &str) -> bool {
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower
-        .strip_prefix(lower_key)
-        .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    let keys = std::iter::once(trailer).chain(REVIEW_TRAILERS);
+    message.lines().enumerate().find_map(|(index, line)| {
+        let lower = line.trim_start().to_ascii_lowercase();
+        keys.clone()
+            .find(|key| {
+                lower
+                    .strip_prefix(&key.to_ascii_lowercase())
+                    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+            })
+            .map(|key| (index + 1, key))
+    })
 }
 
 /// The commit message: the validated user text, then the delivery trailer (and optional review

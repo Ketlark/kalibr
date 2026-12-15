@@ -1,6 +1,4 @@
-mod common;
-
-use common::{
+use crate::common::{
     TempDir, gate_cmd_env_or, gate_cmd_exit, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout,
     kalibr, kalibr_command, normalize_newlines, parse_json, toml_quote,
 };

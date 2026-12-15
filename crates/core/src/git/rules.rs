@@ -30,6 +30,18 @@ pub fn is_valid_trailer_token(trailer: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// [`Error::InvalidConfig`] (on the config file of `repo_root`) unless `trailer` is a valid
+/// trailer token.
+pub(crate) fn check_trailer_config(repo_root: &Path, trailer: &str) -> Result<()> {
+    if is_valid_trailer_token(trailer) {
+        return Ok(());
+    }
+    Err(Error::InvalidConfig {
+        path: repo_root.join(CONFIG_FILE_NAME),
+        message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
+    })
+}
+
 /// Why `id` is unusable as a work-item ID / file stem, or `None` when valid.
 /// Enforced identically on every OS: rejects empty/whitespace-padded IDs, trailing dots,
 /// path separators, `:`, control chars, non-single-normal-component paths, and Windows
@@ -206,16 +218,8 @@ pub(crate) fn shell_quote(value: &str) -> String {
     }
 }
 
-static NEXT_SNAPSHOT_DIR: AtomicU64 = AtomicU64::new(0);
+static NEXT_SCRATCH_DIR: AtomicU64 = AtomicU64::new(0);
 
-/// A private directory under the OS temp dir, removed (recursively) on drop. The guard exists
-/// only once this process created the directory, so it never deletes something it does not own.
-struct PrivateDir {
-    path: PathBuf,
-}
-
-/// Directory builder for the private snapshot directory: mode `0700` on Unix; on Windows
-/// the directory inherits the temp directory's ACLs.
 #[cfg(unix)]
 fn private_dir_builder() -> fs::DirBuilder {
     let mut builder = fs::DirBuilder::new();
@@ -228,40 +232,38 @@ fn private_dir_builder() -> fs::DirBuilder {
     fs::DirBuilder::new()
 }
 
-impl PrivateDir {
-    fn create() -> Result<Self> {
+/// A private scratch directory under the OS temp dir (mode `0700` on Unix; on Windows it
+/// inherits the temp directory's ACLs), removed recursively on drop. It exists only once this
+/// process created the directory, so it never deletes something it does not own.
+pub struct ScratchDir {
+    path: PathBuf,
+}
+
+impl ScratchDir {
+    pub fn create() -> Result<Self> {
         Self::create_in(&std::env::temp_dir())
     }
 
     fn create_in(base: &Path) -> Result<Self> {
         loop {
-            let seq = NEXT_SNAPSHOT_DIR.fetch_add(1, Ordering::Relaxed);
+            let seq = NEXT_SCRATCH_DIR.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("kalibr-review-snap-{}-{seq}", std::process::id()));
             match private_dir_builder().create(&path) {
                 Ok(()) => return Ok(Self { path }),
-                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) if source.kind() == ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(Error::WriteFile { path, source }),
             }
         }
     }
-}
-
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-/// A private scratch directory under the OS temp dir (mode `0700` on Unix), removed on drop.
-pub struct ScratchDir(PrivateDir);
-
-impl ScratchDir {
-    pub fn create() -> Result<Self> {
-        PrivateDir::create().map(Self)
-    }
 
     pub fn path(&self) -> &Path {
-        &self.0.path
+        &self.path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -401,16 +403,16 @@ mod tests {
         assert!(outer_path.is_dir());
 
         // Pre-occupy the exact next candidate path to force AlreadyExists retry.
-        let next_seq = NEXT_SNAPSHOT_DIR.load(Ordering::Relaxed);
+        let next_seq = NEXT_SCRATCH_DIR.load(Ordering::Relaxed);
         let colliding = outer_path.join(format!(
             "kalibr-review-snap-{}-{next_seq}",
             std::process::id()
         ));
         assert!(fs::create_dir(&colliding).is_ok());
 
-        let inner = match PrivateDir::create_in(&outer_path) {
+        let inner = match ScratchDir::create_in(&outer_path) {
             Ok(dir) => dir,
-            Err(err) => panic!("PrivateDir::create_in should retry past collision: {err}"),
+            Err(err) => panic!("ScratchDir::create_in should retry past collision: {err}"),
         };
         assert_ne!(inner.path, colliding);
         assert!(inner.path.is_dir());
@@ -418,7 +420,7 @@ mod tests {
         // A missing parent directory is not AlreadyExists and must return Error::WriteFile.
         let missing_parent = outer_path.join("does-not-exist");
         assert!(matches!(
-            PrivateDir::create_in(&missing_parent),
+            ScratchDir::create_in(&missing_parent),
             Err(Error::WriteFile { .. })
         ));
 

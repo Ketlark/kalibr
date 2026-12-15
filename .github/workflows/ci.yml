@@ -74,14 +74,14 @@ jobs:
         shell: bash
         run: |
           start=$(date +%s)
-          cargo test --workspace --locked --no-fail-fast
+          cargo test --workspace --locked --no-fail-fast -- --include-ignored
           elapsed=$(( $(date +%s) - start ))
           {
             echo "### Workspace Test Timing (${{ matrix.os }})"
-            echo "- Warm execution: ${elapsed}s (advisory warn threshold: ${{ matrix.test_warn_seconds }}s)"
+            echo "- Warm execution (both tiers): ${elapsed}s (advisory warn threshold: ${{ matrix.test_warn_seconds }}s)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$elapsed" -gt "${{ matrix.test_warn_seconds }}" ]; then
-            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 20s). Investigate repeated breaches."
+            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 2s fast tier, 8s with --include-ignored). Investigate repeated breaches."
           fi
       - name: delivery audit (advisory)
         if: >-

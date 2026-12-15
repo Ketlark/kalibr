@@ -4,6 +4,7 @@ pub mod error;
 pub mod finish;
 pub mod gate;
 pub mod git;
+mod markdown;
 pub mod metrics;
 pub mod review;
 pub mod work_item;

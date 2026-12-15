@@ -11,7 +11,7 @@ pub fn stats(repo: &Path, json: bool, days: u32) -> Result<ExitCode> {
     let config = ProjectConfig::load(repo)?;
     let report = compute_stats(repo, &config, days, now_unix())?;
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
         print_report(&report);
     }
@@ -19,7 +19,7 @@ pub fn stats(repo: &Path, json: bool, days: u32) -> Result<ExitCode> {
 }
 
 fn print_report(report: &StatsReport) {
-    let _ = write_line(&format!(
+    write_line(&format!(
         "delivery stats (last {} {}): {} {}",
         report.window.days,
         plural(report.window.days, "day", "days"),
@@ -31,28 +31,28 @@ fn print_report(report: &StatsReport) {
     }
 
     if !report.by_model.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("by model:");
-        let _ = write_line(&model_header());
+        write_line("");
+        write_line("by model:");
+        write_line(&model_header());
         for row in &report.by_model {
             let name = row.model.as_deref().unwrap_or("(unrecorded)");
-            let _ = write_line(&model_line(name, row));
+            write_line(&model_line(name, row));
         }
     }
     if has_level(report.by_model_thinking.iter().map(|r| &r.thinking)) {
-        let _ = write_line("");
-        let _ = write_line("by model and thinking level:");
-        let _ = write_line(&model_header());
+        write_line("");
+        write_line("by model and thinking level:");
+        write_line(&model_header());
         for row in &report.by_model_thinking {
             let label = format_model_label(row.stats.model.as_deref(), row.thinking.as_deref());
-            let _ = write_line(&model_line(&label, &row.stats));
+            write_line(&model_line(&label, &row.stats));
         }
     }
 
     if !report.by_lane.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("by lane:");
-        let _ = write_line(&format!(
+        write_line("");
+        write_line("by lane:");
+        write_line(&format!(
             "  {:<16} {:>4} {:>13} {:>13} {:>6}",
             "lane", "del", "prod(+/-)", "test(+/-)", "t/p"
         ));
@@ -62,7 +62,7 @@ fn print_report(report: &StatsReport) {
             let ratio = row
                 .test_to_prod_ratio
                 .map_or_else(|| "-".to_string(), |r| format!("{r:.2}"));
-            let _ = write_line(&format!(
+            write_line(&format!(
                 "  {:<16} {:>4} {:>13} {:>13} {:>6}",
                 row.lane, row.deliveries, prod, test, ratio
             ));
@@ -70,20 +70,20 @@ fn print_report(report: &StatsReport) {
     }
 
     if !report.by_reviewer.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("by reviewer:");
-        let _ = write_line(&reviewer_header());
+        write_line("");
+        write_line("by reviewer:");
+        write_line(&reviewer_header());
         for row in &report.by_reviewer {
-            let _ = write_line(&reviewer_line(&row.model, row));
+            write_line(&reviewer_line(&row.model, row));
         }
     }
     if has_level(report.by_reviewer_thinking.iter().map(|r| &r.thinking)) {
-        let _ = write_line("");
-        let _ = write_line("by reviewer and thinking level:");
-        let _ = write_line(&reviewer_header());
+        write_line("");
+        write_line("by reviewer and thinking level:");
+        write_line(&reviewer_header());
         for row in &report.by_reviewer_thinking {
             let label = format_model_label(Some(&row.stats.model), row.thinking.as_deref());
-            let _ = write_line(&reviewer_line(&label, &row.stats));
+            write_line(&reviewer_line(&label, &row.stats));
         }
     }
 }

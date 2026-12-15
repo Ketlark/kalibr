@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::{TempDir, TempRepo, git_command};
+use crate::common::{TempDir, TempRepo, git_command};
 use kalibr_core::check::{CheckError, CheckReport, Severity, run_check, run_check_since};
 use kalibr_core::error::Error;
 
@@ -315,6 +313,7 @@ fn missing_acceptance_heading_reports_warning_and_case_insensitive_heading_passe
 }
 
 #[test]
+#[ignore = "slow"]
 fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer() {
     let repo = new_clean();
 
@@ -367,6 +366,7 @@ fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer
 }
 
 #[test]
+#[ignore = "slow"]
 fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_current() {
     let repo = new_clean_committed();
 
@@ -555,6 +555,7 @@ base_branch = "main"
 }
 
 #[test]
+#[ignore = "slow"]
 fn cleanup_hints_single_quote_special_branch_names_and_worktree_paths() {
     let repo = new_clean();
 
@@ -622,6 +623,7 @@ fn cleanup_hints_single_quote_special_branch_names_and_worktree_paths() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn ambiguous_branch_and_tag_names_use_canonical_branch_names() {
     let repo = new_clean();
 
@@ -826,6 +828,7 @@ fn file_url(path: &Path) -> String {
 }
 
 #[test]
+#[ignore = "slow"]
 fn check_since_audits_real_git_history_and_validates_since_ref() {
     let repo = TempRepo::new();
     repo.write_config(
@@ -931,6 +934,17 @@ required_on = ["crates/core/**"]
     assert!(
         invalid.iter().any(|s| s.ends_with("(X\x1fY)")),
         "{invalid:?}"
+    );
+
+    // A valid `since` next to an unborn HEAD (orphan branch): HEAD is reported, not `git log`.
+    repo.git(&["checkout", "-q", "--orphan", "orphan"]);
+    assert!(
+        matches!(
+            run_check_since(repo.root(), &seed),
+            Err(Error::Git { ref message, .. }) if message == "HEAD does not resolve to a readable commit"
+        ),
+        "{:?}",
+        run_check_since(repo.root(), &seed)
     );
 }
 

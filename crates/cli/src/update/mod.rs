@@ -22,33 +22,17 @@ use self::notice::{
 };
 use self::version::{Version, evaluate_update, parse_ls_remote_tags, parse_version};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UpdateCheckReport {
-    pub current: String,
-    pub latest: Option<String>,
-    pub update_available: bool,
-    pub install_method: InstallMethod,
-}
-
-struct ResolvedCheck {
+/// Outcome of comparing the running version with the remote release tags; also the
+/// `update --check --json` payload (versions serialize as SemVer strings).
+#[derive(Debug, Serialize)]
+struct UpdateCheckReport {
     current: Version,
     latest: Option<Version>,
     update_available: bool,
     install_method: InstallMethod,
 }
 
-impl ResolvedCheck {
-    fn into_report(self) -> UpdateCheckReport {
-        UpdateCheckReport {
-            current: self.current.to_string(),
-            latest: self.latest.map(|v| v.to_string()),
-            update_available: self.update_available,
-            install_method: self.install_method,
-        }
-    }
-}
-
-pub fn subcommand_kind(cmd: &Command) -> SubcommandKind {
+fn subcommand_kind(cmd: &Command) -> SubcommandKind {
     match cmd {
         Command::Mcp => SubcommandKind::Mcp,
         Command::Update { .. } => SubcommandKind::Update,
@@ -96,13 +80,13 @@ fn fetch_remote_versions(repo_url: &str, timeout: Duration) -> Result<Vec<Versio
     Ok(parse_ls_remote_tags(&run.stdout))
 }
 
-fn resolve_check(timeout: Duration) -> Result<ResolvedCheck, String> {
+fn resolve_check(timeout: Duration) -> Result<UpdateCheckReport, String> {
     let tag_source_url = resolve_tag_source_url();
     let current = current_version()?;
     let remote = fetch_remote_versions(&tag_source_url, timeout)?;
     let eval = evaluate_update(&current, &remote);
     let install_method = current_install_method();
-    Ok(ResolvedCheck {
+    Ok(UpdateCheckReport {
         current,
         latest: eval.latest,
         update_available: eval.update_available,
@@ -112,30 +96,9 @@ fn resolve_check(timeout: Duration) -> Result<ResolvedCheck, String> {
 
 fn emit_line(to_stderr: bool, text: &str) {
     if to_stderr {
-        let _ = write_err_line(text);
+        write_err_line(text);
     } else {
-        let _ = write_line(text);
-    }
-}
-
-fn stderr_as_stdio() -> Stdio {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        io::stderr()
-            .as_fd()
-            .try_clone_to_owned()
-            .map(Stdio::from)
-            .unwrap_or_else(|_| Stdio::null())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        io::stderr()
-            .as_handle()
-            .try_clone_to_owned()
-            .map(Stdio::from)
-            .unwrap_or_else(|_| Stdio::null())
+        write_line(text);
     }
 }
 
@@ -143,7 +106,7 @@ fn configure_updater_stdio(cmd: &mut ProcessCommand, to_stderr: bool) {
     cmd.stdin(Stdio::inherit());
     cmd.stderr(Stdio::inherit());
     if to_stderr {
-        cmd.stdout(stderr_as_stdio());
+        cmd.stdout(Stdio::from(io::stderr()));
     } else {
         cmd.stdout(Stdio::inherit());
     }
@@ -185,7 +148,6 @@ fn execute_update(
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(not(windows))]
 fn run_updater(
     updater_path: &std::path::Path,
     target: &Version,
@@ -194,42 +156,32 @@ fn run_updater(
     let mut cmd = ProcessCommand::new(updater_path);
     cmd.arg("--tag").arg(format!("v{target}"));
     configure_updater_stdio(&mut cmd, to_stderr);
-    let status = cmd
-        .status()
-        .map_err(|err| format!("failed to run {}: {err}", updater_path.display()))?;
-
-    if status.success() {
+    // Windows cannot replace a running `kalibr.exe`: hand over to the updater and exit.
+    #[cfg(windows)]
+    {
+        cmd.spawn()
+            .map_err(|err| format!("failed to spawn {}: {err}", updater_path.display()))?;
+        emit_line(
+            to_stderr,
+            &format!(
+                "update to v{target} continues in {}; exiting so kalibr.exe can be replaced",
+                updater_path.display()
+            ),
+        );
         Ok(ExitCode::SUCCESS)
-    } else {
-        let code = status
-            .code()
-            .and_then(|c| u8::try_from(c).ok())
-            .filter(|&c| c != 0)
-            .unwrap_or(1);
-        Ok(ExitCode::from(code))
     }
-}
-
-#[cfg(windows)]
-fn run_updater(
-    updater_path: &std::path::Path,
-    target: &Version,
-    to_stderr: bool,
-) -> Result<ExitCode, String> {
-    let mut cmd = ProcessCommand::new(updater_path);
-    cmd.arg("--tag").arg(format!("v{target}"));
-    configure_updater_stdio(&mut cmd, to_stderr);
-    cmd.spawn()
-        .map_err(|err| format!("failed to spawn {}: {err}", updater_path.display()))?;
-
-    emit_line(
-        to_stderr,
-        &format!(
-            "update to v{target} continues in {}; exiting so kalibr.exe can be replaced",
-            updater_path.display()
-        ),
-    );
-    Ok(ExitCode::SUCCESS)
+    #[cfg(not(windows))]
+    {
+        let status = cmd
+            .status()
+            .map_err(|err| format!("failed to run {}: {err}", updater_path.display()))?;
+        let code = status.code().and_then(|c| u8::try_from(c).ok());
+        Ok(if status.success() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(code.filter(|&c| c != 0).unwrap_or(1))
+        })
+    }
 }
 
 /// Entry point for `kalibr update [--check]`.
@@ -238,38 +190,32 @@ pub fn update(json: bool, check: bool) -> Result<ExitCode, String> {
         return Err("`--json` is only supported with `kalibr update --check`".to_string());
     }
 
-    let resolved = resolve_check(UPDATE_COMMAND_TIMEOUT)?;
-    if check {
-        if json {
-            let _ = write_json(&Envelope::ok(resolved.into_report()));
-        } else {
-            let report = resolved.into_report();
-            let _ = write_line(&format!(
-                "current: {} (install_method: {})",
-                report.current,
-                report.install_method.as_str()
-            ));
-            match &report.latest {
-                Some(latest) if report.update_available => {
-                    let _ = write_line(&format!("latest: {latest} (update available)"));
-                }
-                Some(latest) => {
-                    let _ = write_line(&format!("latest: {latest} (up to date)"));
-                }
-                None => {
-                    let _ = write_line("latest: none (no release tags found)");
-                }
-            }
-        }
-        return Ok(ExitCode::SUCCESS);
+    let report = resolve_check(UPDATE_COMMAND_TIMEOUT)?;
+    if !check {
+        return execute_update(
+            &report.current,
+            report.latest.as_ref(),
+            report.update_available,
+            false,
+        );
     }
-
-    execute_update(
-        &resolved.current,
-        resolved.latest.as_ref(),
-        resolved.update_available,
-        false,
-    )
+    if json {
+        write_json(&Envelope::ok(&report));
+    } else {
+        write_line(&format!(
+            "current: {} (install_method: {})",
+            report.current,
+            report.install_method.as_str()
+        ));
+        write_line(&match &report.latest {
+            Some(latest) if report.update_available => {
+                format!("latest: {latest} (update available)")
+            }
+            Some(latest) => format!("latest: {latest} (up to date)"),
+            None => "latest: none (no release tags found)".to_string(),
+        });
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Run the consent-based post-command update notice if all eligibility gates pass.
@@ -342,10 +288,10 @@ pub fn maybe_run_update_notice(command: &Command, json: bool) {
     match execute_update(&resolved.current, Some(latest), true, true) {
         Ok(code) if code == ExitCode::SUCCESS => {}
         Ok(_) => {
-            let _ = write_err_line("error: update failed; original command succeeded");
+            write_err_line("error: update failed; original command succeeded");
         }
         Err(err) => {
-            let _ = write_err_line(&format!("error: {err}"));
+            write_err_line(&format!("error: {err}"));
         }
     }
 }

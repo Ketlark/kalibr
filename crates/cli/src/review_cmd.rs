@@ -130,7 +130,7 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
         }
     };
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
         print_report(&report);
     }
@@ -138,7 +138,7 @@ pub fn review(repo: &Path, json: bool, action: &ReviewAction) -> Result<ExitCode
 }
 
 fn print_report(report: &ReviewReport) {
-    let _ = write_line(&format!(
+    write_line(&format!(
         "review {}: {} (base {}, merge-base {})",
         report.work_item,
         report.status.as_str(),
@@ -146,12 +146,12 @@ fn print_report(report: &ReviewReport) {
         report.merge_base
     ));
     if !report.matched_paths.is_empty() {
-        let _ = write_line(&format!(
+        write_line(&format!(
             "matched required_on ({}):",
             report.matched_paths.len()
         ));
         for path in &report.matched_paths {
-            let _ = write_line(&format!("  {path}"));
+            write_line(&format!("  {path}"));
         }
     }
     if let Some(receipt) = &report.receipt {
@@ -161,7 +161,7 @@ fn print_report(report: &ReviewReport) {
             Some(&receipt.reviewer_model),
             receipt.reviewer_thinking.as_deref(),
         );
-        let _ = write_line(&format!(
+        write_line(&format!(
             "receipt: impl {} ({}) / reviewer {} ({}) / verdict {} / rounds {}",
             impl_label,
             receipt.impl_family,
@@ -172,13 +172,13 @@ fn print_report(report: &ReviewReport) {
         ));
         if !receipt.issues.is_empty() {
             let joined: Vec<&str> = receipt.issues.iter().map(|i| i.as_str()).collect();
-            let _ = write_line(&format!("issues: {}", joined.join(", ")));
+            write_line(&format!("issues: {}", joined.join(", ")));
         }
         if !receipt.summary.is_empty() {
-            let _ = write_line(&format!("summary: {}", receipt.summary));
+            write_line(&format!("summary: {}", receipt.summary));
         }
         if !receipt.history.is_empty() {
-            let _ = write_line(&format!(
+            write_line(&format!(
                 "history: {} prior round(s)",
                 receipt.history.len()
             ));

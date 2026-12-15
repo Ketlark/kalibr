@@ -12,7 +12,7 @@ pub fn retro(repo: &Path, json: bool, days: u32) -> Result<ExitCode> {
     let config = ProjectConfig::load(repo)?;
     let report = compute_retro(repo, &config, days, now_unix())?;
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
         print_report(&report);
     }
@@ -23,7 +23,7 @@ fn print_report(report: &RetroReport) {
     let share = report
         .tooling_share
         .map_or_else(|| "-".to_string(), |s| format!("{:.1}%", s * 100.0));
-    let _ = write_line(&format!(
+    write_line(&format!(
         "retro (last {} {}): {} {} (tooling: {}/{}, {})",
         report.window.days,
         plural(report.window.days, "day", "days"),
@@ -34,19 +34,19 @@ fn print_report(report: &RetroReport) {
         share,
     ));
     if report.insufficient_data {
-        let _ = write_line("status: insufficient_data (< 5 deliveries in window)");
+        write_line("status: insufficient_data (< 5 deliveries in window)");
     }
     if report.deliveries == 0 {
         return;
     }
 
     if !report.alerts.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("alerts:");
+        write_line("");
+        write_line("alerts:");
         for alert in &report.alerts {
             match alert {
                 RetroAlert::ToolingShareHigh { share, threshold } => {
-                    let _ = write_line(&format!(
+                    write_line(&format!(
                         "  tooling_share_high: {:.1}% exceeds {:.1}% threshold",
                         share * 100.0,
                         threshold * 100.0
@@ -57,9 +57,9 @@ fn print_report(report: &RetroReport) {
     }
 
     if !report.matrix.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("model x lane:");
-        let _ = write_line(&format!(
+        write_line("");
+        write_line("model x lane:");
+        write_line(&format!(
             "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {:>4} {:>4} {}",
             "model", "lane", "del", "med-r", "1st", "med-t/p", "rev", "rwk~", "note"
         ));
@@ -77,7 +77,7 @@ fn print_report(report: &RetroReport) {
             } else {
                 ""
             };
-            let _ = write_line(&format!(
+            write_line(&format!(
                 "  {:<24} {:<12} {:>4} {:>6} {:>6} {:>7} {:>4} {:>4} {}",
                 model,
                 row.lane,
@@ -93,9 +93,9 @@ fn print_report(report: &RetroReport) {
     }
 
     if !report.reviewers.is_empty() {
-        let _ = write_line("");
-        let _ = write_line("review effectiveness:");
-        let _ = write_line(&format!(
+        write_line("");
+        write_line("review effectiveness:");
+        write_line(&format!(
             "  {:<24} {:>4} {:>6} {:>6} {}",
             "reviewer", "rev", "1st", ">1r", "note"
         ));
@@ -105,7 +105,7 @@ fn print_report(report: &RetroReport) {
             } else {
                 ""
             };
-            let _ = write_line(&format!(
+            write_line(&format!(
                 "  {:<24} {:>4} {:>6} {:>6} {}",
                 rev.reviewer_model,
                 rev.reviews,

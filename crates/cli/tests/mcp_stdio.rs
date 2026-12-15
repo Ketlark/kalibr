@@ -3,22 +3,17 @@
 //! owned by the unit tests in `crates/cli/src/mcp/`; this file proves the wiring: the real
 //! process, stream routing (stdout carries only JSON-RPC lines), and the delivery loop.
 
-#![cfg(unix)]
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::{Value, json};
 
-mod common;
-
-use common::{
+use crate::common::{
     TempRepo, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout, kalibr_command, toml_quote,
 };
 
 const ID: &str = "FEAT-1";
 const MESSAGE: &str = "feat(core): deliver the feature";
-const ITEM: &str = "docs/work-items/FEAT-1.md";
 const GATE_NOISE: &str = "GATE-NOISE-ON-STDOUT";
 
 /// A running `kalibr mcp` with request/response helpers.
@@ -175,6 +170,7 @@ fn assert_text_matches_structured(result: &Value) {
 }
 
 #[test]
+#[ignore = "slow"]
 fn full_delivery_loop_over_stdio() {
     let repo = feature_repo(&noisy_gate("exit 0"));
     let mut session = Session::start(&repo);
@@ -305,7 +301,7 @@ fn full_delivery_loop_over_stdio() {
     );
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head_before);
 
-    // finish_item: one delivery commit carrying the trailer, the working tree clean.
+    // finish_item: one delivery commit on top of the branch.
     let done = session.call("finish_item", json!({ "id": ID, "message": MESSAGE }));
     assert_eq!(done["isError"], false, "{done}");
     assert_eq!(payload(&done)["success"], true);
@@ -314,16 +310,7 @@ fn full_delivery_loop_over_stdio() {
         repo.git(&["rev-list", "--count", &format!("{head_before}..HEAD")]),
         "1"
     );
-    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), MESSAGE);
-    assert!(
-        repo.git(&["log", "-1", "--format=%b"])
-            .contains("Work-Item: FEAT-1")
-    );
-    assert_eq!(
-        repo.git(&["diff-tree", "-r", "--name-only", "HEAD~1", "HEAD"]),
-        format!("{ITEM}\nsrc/wip.rs")
-    );
-    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    // The commit's content is owned by `crates/core/tests/finish.rs` and `finish_cli.rs`.
 
     // The item is delivered: it is no longer ready, and `delivery_stats` sees it with its
     // review trailers and numstat line counts.
@@ -367,9 +354,12 @@ fn full_delivery_loop_over_stdio() {
     session.finish();
 }
 
+/// One session with a failing gate: malformed input never ends it, and a failed gate is a tool
+/// error with nothing but JSON-RPC lines on stdout.
 #[test]
-fn bad_input_is_answered_and_never_ends_the_session() {
-    let repo = feature_repo(&noisy_gate("exit 0"));
+#[ignore = "slow"]
+fn bad_input_and_a_failing_gate_are_answered_and_never_end_the_session() {
+    let repo = feature_repo(&noisy_gate("exit 3"));
     let mut session = Session::start(&repo);
     session.initialize();
 
@@ -432,17 +422,7 @@ fn bad_input_is_answered_and_never_ends_the_session() {
             .is_some_and(|m| m.contains("NOPE-1"))
     );
 
-    // Still alive.
-    assert_eq!(session.request("ping", json!({}))["result"], json!({}));
-    session.finish();
-}
-
-#[test]
-fn failing_gate_is_an_error_result_with_nothing_but_json_on_stdout() {
-    let repo = feature_repo(&noisy_gate("exit 3"));
-    let mut session = Session::start(&repo);
-    session.initialize();
-
+    // A failing gate is a tool error; its output stays inside the JSON payload.
     let gate = session.call("run_gate", json!({}));
     assert_eq!(gate["isError"], true);
     assert_eq!(payload(&gate)["passed"], false);
@@ -463,8 +443,8 @@ fn failing_gate_is_an_error_result_with_nothing_but_json_on_stdout() {
     assert!(payload(&finish)["recovery_hint"].is_string());
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 
-    // The session survives and `finish` (stdout empty after the last response) proves that
-    // the gate's output never leaked outside the JSON-RPC lines.
+    // Still alive, and `finish` (stdout empty after the last response) proves that the gate's
+    // output never leaked outside the JSON-RPC lines.
     assert_eq!(session.request("ping", json!({}))["result"], json!({}));
     session.finish();
 }

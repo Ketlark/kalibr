@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs;
 use std::process::Output;
 
-use common::{TempDir, TempRepo, git_command, kalibr, kalibr_command, parse_json};
+use crate::common::{TempDir, TempRepo, git_command, kalibr, kalibr_command, parse_json};
 use serde_json::Value;
 
 fn write_ranked_item(repo: &TempRepo, id: &str, rank: u32, deps: &str, source: &str) {
@@ -290,6 +288,7 @@ fn subdirectory_with_its_own_config_is_rejected() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn new_creates_item_matches_show_shape_and_refuses_invalid_inputs() {
     let repo = TempRepo::new();
     repo.write_config("");

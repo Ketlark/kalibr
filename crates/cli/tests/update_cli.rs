@@ -1,10 +1,8 @@
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{TempDir, TempRepo, git_command, kalibr_command, parse_json};
+use crate::common::{TempDir, TempRepo, git_command, kalibr_command, parse_json};
 use kalibr_core::git::scrub_git_env;
 
 fn bare_repo_with_tags(tags: &[&str]) -> (TempDir, PathBuf) {
@@ -35,10 +33,6 @@ fn bare_repo_with_tags(tags: &[&str]) -> (TempDir, PathBuf) {
     (dir, bare)
 }
 
-fn current_is_prerelease() -> bool {
-    env!("CARGO_PKG_VERSION").contains('-')
-}
-
 fn copy_isolated_kalibr_bin(dir: &Path) -> PathBuf {
     let name = if cfg!(windows) {
         "kalibr.exe"
@@ -64,6 +58,7 @@ fn isolated_kalibr_command(exe: &Path, cwd: &Path) -> Command {
 }
 
 #[test]
+#[ignore = "slow"]
 fn update_check_json_against_local_bare_repo() {
     let work_dir = TempDir::new("update-work");
 
@@ -90,57 +85,14 @@ fn update_check_json_against_local_bare_repo() {
         "{val}"
     );
 
-    // 2. Only prerelease newer (with an older stable tag v0.0.1).
-    let (_d2, bare2) = bare_repo_with_tags(&["v0.0.1", "v99.0.0-rc.1"]);
+    // The release-selection matrix (prereleases, no stable tag, equal version) is owned by
+    // `select_latest_and_evaluate_update_respect_prerelease_policy` and
+    // `parse_release_tag_and_ls_remote_tags_filter_non_release_refs` (`src/update/tests.rs`).
+
+    // 2. Empty bare repo (no tags): `ls-remote` answers nothing and still succeeds.
+    let (_d2, bare2) = bare_repo_with_tags(&[]);
     let out = kalibr_command(&work_dir)
         .env("KALIBR_UPDATE_REPO", &bare2)
-        .args(["--json", "update", "--check"])
-        .output()
-        .unwrap_or_else(|e| panic!("spawn failed: {e}"));
-    assert_eq!(out.status.code(), Some(0));
-    let val = parse_json(&out);
-    if current_is_prerelease() {
-        assert_eq!(val["data"]["latest"], "99.0.0-rc.1");
-        assert_eq!(val["data"]["update_available"], true);
-    } else {
-        assert_eq!(val["data"]["latest"], "0.0.1");
-        assert_eq!(val["data"]["update_available"], false);
-    }
-
-    // 3. Only prerelease tags in remote (no stable tag).
-    let (_d3, bare3) = bare_repo_with_tags(&["v99.0.0-rc.1"]);
-    let out = kalibr_command(&work_dir)
-        .env("KALIBR_UPDATE_REPO", &bare3)
-        .args(["--json", "update", "--check"])
-        .output()
-        .unwrap_or_else(|e| panic!("spawn failed: {e}"));
-    assert_eq!(out.status.code(), Some(0));
-    let val = parse_json(&out);
-    if current_is_prerelease() {
-        assert_eq!(val["data"]["latest"], "99.0.0-rc.1");
-        assert_eq!(val["data"]["update_available"], true);
-    } else {
-        assert_eq!(val["data"]["latest"], serde_json::Value::Null);
-        assert_eq!(val["data"]["update_available"], false);
-    }
-
-    // 4. None newer (current tag matches running version).
-    let current_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let (_d4, bare4) = bare_repo_with_tags(&["v0.0.1", &current_tag]);
-    let out = kalibr_command(&work_dir)
-        .env("KALIBR_UPDATE_REPO", &bare4)
-        .args(["--json", "update", "--check"])
-        .output()
-        .unwrap_or_else(|e| panic!("spawn failed: {e}"));
-    assert_eq!(out.status.code(), Some(0));
-    let val = parse_json(&out);
-    assert_eq!(val["data"]["latest"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(val["data"]["update_available"], false);
-
-    // 5. Empty bare repo (no tags).
-    let (_d5, bare5) = bare_repo_with_tags(&[]);
-    let out = kalibr_command(&work_dir)
-        .env("KALIBR_UPDATE_REPO", &bare5)
         .args(["--json", "update", "--check"])
         .output()
         .unwrap_or_else(|e| panic!("spawn failed: {e}"));
@@ -149,7 +101,7 @@ fn update_check_json_against_local_bare_repo() {
     assert_eq!(val["data"]["latest"], serde_json::Value::Null);
     assert_eq!(val["data"]["update_available"], false);
 
-    // 6. Unreachable URL -> clean error envelope, non-zero exit.
+    // 3. Unreachable URL -> clean error envelope, non-zero exit.
     let missing_repo = work_dir.path().join("does-not-exist.git");
     let out = kalibr_command(&work_dir)
         .env("KALIBR_UPDATE_REPO", &missing_repo)
@@ -166,7 +118,7 @@ fn update_check_json_against_local_bare_repo() {
         "{err}"
     );
 
-    // 7. Leading-dash KALIBR_UPDATE_REPO is passed after `--` and not parsed as a git flag.
+    // 4. Leading-dash KALIBR_UPDATE_REPO is passed after `--` and not parsed as a git flag.
     let out = kalibr_command(&work_dir)
         .env("KALIBR_UPDATE_REPO", "--upload-pack=sh")
         .args(["--json", "update", "--check"])
@@ -183,6 +135,7 @@ fn update_check_json_against_local_bare_repo() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn update_human_mode_and_missing_updater_guidance() {
     let work_dir = TempDir::new("update-human");
     // Isolated binary directory guaranteed to contain no sibling `kalibr-update`.

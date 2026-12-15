@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+autotests = false
 description = "Git-native, model-agnostic delivery engine core (work items, gates, cross-review, atomic finish, metrics)."
+
+# No doctests: examples live in the test suites, and an empty rustdoc pass costs ~0.2 s per run.
+[lib]
+doctest = false
 
 [lints]
 workspace = true
@@ -15,3 +20,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

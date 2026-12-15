@@ -4,6 +4,7 @@ use std::path::Path;
 use crate::check::{CheckFinding, Severity};
 use crate::config::ProjectConfig;
 use crate::git::git_output;
+use crate::markdown::{is_closing_fence, parse_opening_fence};
 use crate::work_item::Board;
 
 pub(super) fn check_backlog(
@@ -15,13 +16,13 @@ pub(super) fn check_backlog(
     let board = match Board::load_with_top_level(repo_root, top_level, config) {
         Ok(board) => board,
         Err(err) => {
-            findings.push(CheckFinding {
-                code: "backlog_invalid".to_string(),
-                severity: Severity::Error,
-                subject: config.work_items_dir.clone(),
-                message: err.to_string(),
-                fix_hint: Some("fix the invalid work item or backlog directory error".to_string()),
-            });
+            findings.push(CheckFinding::new(
+                "backlog_invalid",
+                Severity::Error,
+                config.work_items_dir.clone(),
+                err.to_string(),
+                "fix the invalid work item or backlog directory error",
+            ));
             return;
         }
     };
@@ -40,13 +41,13 @@ pub(super) fn check_backlog(
                 format!("dependency cycle involving {}", cycle.join(", ")),
             )
         };
-        findings.push(CheckFinding {
-            code: "dependency_cycle".to_string(),
-            severity: Severity::Error,
+        findings.push(CheckFinding::new(
+            "dependency_cycle",
+            Severity::Error,
             subject,
             message,
-            fix_hint: Some("break the cycle by removing one of the `depends_on` edges".to_string()),
-        });
+            "break the cycle by removing one of the `depends_on` edges",
+        ));
     }
 
     let mut dangling_deps: Vec<(&str, &Path, &str)> = Vec::new();
@@ -65,45 +66,43 @@ pub(super) fn check_backlog(
         }
 
         if delivered_ids.contains(id) {
-            findings.push(CheckFinding {
-                code: "item_reopened".to_string(),
-                severity: Severity::Warn,
-                subject: id.to_string(),
-                message: format!(
+            findings.push(CheckFinding::new(
+                "item_reopened",
+                Severity::Warn,
+                id,
+                format!(
                     "open work item `{id}` already appears in delivered `{}` Git trailers",
                     config.trailer
                 ),
-                fix_hint: Some(format!(
+                format!(
                     "delete `{}` if delivery forgot to remove it, or keep it if intentionally reopened",
                     item.path.display()
-                )),
-            });
+                ),
+            ));
         }
 
         if item.body.trim().is_empty() {
-            findings.push(CheckFinding {
-                code: "item_body_empty".to_string(),
-                severity: Severity::Warn,
-                subject: id.to_string(),
-                message: format!("work item `{id}` has an empty Markdown body"),
-                fix_hint: Some(format!(
+            findings.push(CheckFinding::new(
+                "item_body_empty",
+                Severity::Warn,
+                id,
+                format!("work item `{id}` has an empty Markdown body"),
+                format!(
                     "add context and an `## Acceptance criteria` section to `{}`",
                     item.path.display()
-                )),
-            });
-        } else if !has_acceptance_heading(&item.body) {
-            findings.push(CheckFinding {
-                code: "item_missing_acceptance".to_string(),
-                severity: Severity::Warn,
-                subject: id.to_string(),
-                message: format!(
-                    "work item `{id}` has no Markdown heading matching `acceptance criteria`"
                 ),
-                fix_hint: Some(format!(
+            ));
+        } else if !has_acceptance_heading(&item.body) {
+            findings.push(CheckFinding::new(
+                "item_missing_acceptance",
+                Severity::Warn,
+                id,
+                format!("work item `{id}` has no Markdown heading matching `acceptance criteria`"),
+                format!(
                     "add an `## Acceptance criteria` heading to `{}`",
                     item.path.display()
-                )),
-            });
+                ),
+            ));
         }
     }
 
@@ -113,13 +112,13 @@ pub(super) fn check_backlog(
             .is_some_and(|out| out.trim() == "true");
 
         if is_shallow {
-            findings.push(CheckFinding {
-                code: "history_shallow".to_string(),
-                severity: Severity::Warn,
-                subject: "git".to_string(),
-                message: "repository is a shallow clone; delivery history is incomplete so unresolved dependencies cannot be confirmed as typos".to_string(),
-                fix_hint: Some("git fetch --unshallow".to_string()),
-            });
+            findings.push(CheckFinding::new(
+                "history_shallow",
+                Severity::Warn,
+                "git",
+                "repository is a shallow clone; delivery history is incomplete so unresolved dependencies cannot be confirmed as typos",
+                "git fetch --unshallow",
+            ));
         }
 
         for (id, item_path, dep) in dangling_deps {
@@ -147,13 +146,13 @@ pub(super) fn check_backlog(
                     ),
                 )
             };
-            findings.push(CheckFinding {
-                code: "dependency_dangling".to_string(),
+            findings.push(CheckFinding::new(
+                "dependency_dangling",
                 severity,
-                subject: format!("{id} -> {dep}"),
+                format!("{id} -> {dep}"),
                 message,
-                fix_hint: Some(fix_hint),
-            });
+                fix_hint,
+            ));
         }
     }
 }
@@ -196,43 +195,6 @@ fn has_acceptance_heading(body: &str) -> bool {
     }
 
     false
-}
-
-fn parse_opening_fence(line: &str) -> Option<(u8, usize)> {
-    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
-        return None;
-    }
-    let after_spaces = &line[leading_spaces..];
-    let first = *after_spaces.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
-        return None;
-    }
-    let run_len = after_spaces.bytes().take_while(|&b| b == first).count();
-    if run_len < 3 {
-        return None;
-    }
-    let info = &after_spaces[run_len..];
-    if first == b'`' && info.as_bytes().contains(&b'`') {
-        return None;
-    }
-    Some((first, run_len))
-}
-
-fn is_closing_fence(line: &str, fence_char: u8, open_len: usize) -> bool {
-    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
-        return false;
-    }
-    let after_spaces = &line[leading_spaces..];
-    let run_len = after_spaces
-        .bytes()
-        .take_while(|&b| b == fence_char)
-        .count();
-    if run_len < open_len {
-        return false;
-    }
-    after_spaces[run_len..].trim().is_empty()
 }
 
 #[cfg(test)]

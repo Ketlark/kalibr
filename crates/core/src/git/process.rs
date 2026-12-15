@@ -1,8 +1,8 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
@@ -65,29 +65,66 @@ pub fn inert_git_config(hooks_dir: &Path) -> Vec<String> {
     ]
 }
 
-/// How [`spawn_git`] handles child stdin and I/O errors so each public wrapper preserves its
-/// exact semantics.
-enum GitStdin<'a> {
-    /// `Command::output()` (null stdin; any I/O error reports `"failed to spawn git"`).
-    Output,
-    /// `Command::spawn()` with `Stdio::null()` and separate spawn/wait error messages.
-    Null,
-    /// `Command::spawn()` with `Stdio::piped()`, written by a helper thread while stdout and
-    /// stderr are drained; non-`BrokenPipe` write errors fail with `"failed to write to git stdin"`.
-    CheckedPipe(&'a [u8]),
+/// The `xcrun` shim macOS installs as `/usr/bin/git`.
+const MACOS_GIT_SHIM: &str = "/usr/bin/git";
+
+/// Bound on the one-time `git --exec-path` probe behind [`git_program`].
+const EXEC_PATH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The `git` executable every spawn runs, resolved once per process. On macOS `/usr/bin/git` is
+/// an `xcrun` shim that execs the developer-tools Git, roughly doubling the cost of each call;
+/// when `PATH` resolves `git` to that shim, `<git --exec-path>/git` is the same Git without it.
+/// In every other case (another `git` first on `PATH`, such as a user wrapper or Homebrew, a
+/// probe that fails or exceeds its bound, a missing exec-path binary, any other OS) it is plain
+/// `git` from `PATH`: Git for Windows' `cmd/git.exe` wrapper sets up `PATH` for its helpers and
+/// must not be bypassed.
+pub fn git_program() -> &'static OsStr {
+    static PROGRAM: OnceLock<OsString> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let plain = OsString::from("git");
+        let first_on_path = std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("git"))
+                .find(|candidate| candidate.is_file())
+        });
+        if !cfg!(target_os = "macos") || first_on_path.as_deref() != Some(Path::new(MACOS_GIT_SHIM))
+        {
+            return plain;
+        }
+        let mut cmd = Command::new(MACOS_GIT_SHIM);
+        scrub_git_env(&mut cmd);
+        cmd.arg("--exec-path")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let Ok(child) = cmd.spawn() else {
+            return plain;
+        };
+        let Ok(out) = wait_for_git(child, "git --exec-path", Some(EXEC_PATH_PROBE_TIMEOUT)) else {
+            return plain;
+        };
+        let exec_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let resolved = Path::new(&exec_path).join("git");
+        if out.status.success() && !exec_path.is_empty() && resolved.is_file() {
+            resolved.into_os_string()
+        } else {
+            plain
+        }
+    })
 }
 
-/// Single private spawn core for every `git` subprocess in `kalibr-core`.
+/// Single private spawn core for every `git` subprocess in `kalibr-core`: `stdin` is piped from a
+/// helper thread when given (null otherwise), and `timeout` bounds the wall-clock wait.
 fn spawn_git<V: AsRef<OsStr>>(
     repo_root: Option<&Path>,
     config: &[String],
     args: &[&str],
     env: &[(&str, V)],
-    stdin: GitStdin<'_>,
+    stdin: Option<&[u8]>,
     timeout: Option<Duration>,
 ) -> Result<Output> {
     let command = format!("git {}", args.join(" "));
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program());
     scrub_git_env(&mut cmd);
     for (key, value) in env {
         cmd.env(key, value);
@@ -96,28 +133,25 @@ fn spawn_git<V: AsRef<OsStr>>(
         cmd.arg("-C").arg(root);
     }
     cmd.args(config).args(args);
-
-    let (stdio, pipe_mode) = match stdin {
-        GitStdin::Output if timeout.is_none() => {
-            return cmd.output().map_err(|source| Error::Git {
-                command,
-                message: format!("failed to spawn git: {source}"),
-            });
-        }
-        GitStdin::Output | GitStdin::Null => (Stdio::null(), None),
-        GitStdin::CheckedPipe(bytes) => (Stdio::piped(), Some(bytes)),
-    };
-
-    cmd.stdin(stdio)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|source| Error::Git {
+    let spawn_error = |source: std::io::Error| Error::Git {
         command: command.clone(),
         message: format!("failed to spawn git: {source}"),
-    })?;
+    };
+    if stdin.is_none() && timeout.is_none() {
+        // `output()` gives the child a null stdin and drains both pipes.
+        return cmd.output().map_err(spawn_error);
+    }
+    let stdin_mode = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    cmd.stdin(stdin_mode)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(spawn_error)?;
 
-    let Some((bytes, pipe)) = pipe_mode.zip(child.stdin.take()) else {
+    let Some((bytes, pipe)) = stdin.zip(child.stdin.take()) else {
         return wait_for_git(child, &command, timeout);
     };
     // Feed stdin from a scoped thread while this thread drains stdout and stderr: a request
@@ -298,20 +332,14 @@ pub(crate) fn run_git(
     env: &[(&str, &OsStr)],
     stdin: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    let mode = match stdin {
-        Some(bytes) => GitStdin::CheckedPipe(bytes),
-        None => GitStdin::Null,
-    };
-    let output = spawn_git(Some(repo_root), config, args, env, mode, None)?;
+    let output = spawn_git(Some(repo_root), config, args, env, stdin, None)?;
     require_success(args, output)
 }
 
 /// Run `git -C <repo_root> <args>` and return stdout.
 /// Fails with `Error::Git` on spawn failure or non-zero exit (stderr trimmed in the message).
 pub fn git_output(repo_root: &Path, args: &[&str]) -> Result<String> {
-    let env: [(&str, &str); 0] = [];
-    let output = spawn_git(Some(repo_root), &[], args, &env, GitStdin::Output, None)?;
-    let stdout = require_success(args, output)?;
+    let stdout = run_git(repo_root, &[], args, &[], None)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
@@ -348,16 +376,21 @@ impl GitRun {
     }
 }
 
+impl From<Output> for GitRun {
+    fn from(output: Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
 /// Run `git -C <repo_root> <args>` with `env` applied after the environment scrub and a null
 /// stdin. A non-zero exit is data (`Ok`), because callers such as `merge-base --is-ancestor` or
 /// `git commit` branch on it; only a spawn failure is an `Error::Git`.
 pub fn git_run(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<GitRun> {
-    let output = spawn_git(Some(repo_root), &[], args, env, GitStdin::Output, None)?;
-    Ok(GitRun {
-        code: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+    spawn_git(Some(repo_root), &[], args, env, None, None).map(GitRun::from)
 }
 
 /// Run `git` (with `-C <repo_root>` when provided) with `env` applied after the environment scrub,
@@ -368,12 +401,7 @@ pub fn git_run_with_timeout(
     env: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<GitRun> {
-    let output = spawn_git(repo_root, &[], args, env, GitStdin::Null, Some(timeout))?;
-    Ok(GitRun {
-        code: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+    spawn_git(repo_root, &[], args, env, None, Some(timeout)).map(GitRun::from)
 }
 
 #[cfg(test)]

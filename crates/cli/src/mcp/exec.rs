@@ -7,7 +7,7 @@ use kalibr_core::check::run_check;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::finish::{FinishRequest, finish};
-use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput, run_gate};
+use kalibr_core::gate::run_gate;
 use kalibr_core::metrics::{
     DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS, compute_retro, compute_stats, now_unix,
 };
@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::tools::ToolCall;
+use crate::gate_cmd::gate_output;
 use crate::output::Envelope;
 use crate::work_items_cmd::{ReadyData, load_board};
 
@@ -66,10 +67,7 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
         }
         ToolCall::RunGate(args) => {
             let config = ProjectConfig::load(repo)?;
-            let output = GateOutput::Capture {
-                tail_bytes: DEFAULT_TAIL_BYTES,
-            };
-            let report = run_gate(repo, &config, args.base.as_deref(), output)?;
+            let report = run_gate(repo, &config, args.base.as_deref(), gate_output(true))?;
             ToolOutput::report(&report, !report.passed)
         }
         ToolCall::ReviewStatus(args) => {
@@ -99,10 +97,7 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
                 message: &args.message,
                 dry_run: args.dry_run.unwrap_or(false),
             };
-            let output = GateOutput::Capture {
-                tail_bytes: DEFAULT_TAIL_BYTES,
-            };
-            let report = finish(repo, &config, &request, output)?;
+            let report = finish(repo, &config, &request, gate_output(true))?;
             ToolOutput::report(&report, !report.success)
         }
         ToolCall::DeliveryStats(args) => {

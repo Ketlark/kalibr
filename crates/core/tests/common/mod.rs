@@ -49,7 +49,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kalibr_core::config::CONFIG_FILE_NAME;
-use kalibr_core::git::scrub_git_env;
+use kalibr_core::git::{git_program, scrub_git_env};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -112,7 +112,7 @@ impl Drop for TempDir {
 /// Construct a `git` [`Command`] with [`scrub_git_env`] applied and system/global config
 /// neutralized.
 pub fn git_command() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program());
     scrub_git_env(&mut cmd);
     // `GIT_TEMPLATE_DIR` overrides `--template=` passed to `git init`.
     cmd.env_remove("GIT_TEMPLATE_DIR");

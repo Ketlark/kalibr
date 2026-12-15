@@ -1,5 +1,3 @@
-mod common;
-
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
@@ -9,7 +7,7 @@ use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use common::{
+use crate::common::{
     TempDir, gate_cmd_exit, gate_cmd_large_concurrent, gate_cmd_seq, gate_cmd_stderr,
     gate_cmd_stdout, normalize_newlines, toml_quote,
 };
@@ -313,6 +311,7 @@ fn inherit_mode_leaves_tails_empty() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn background_process_holding_pipes_truncates_after_grace_and_omits_late_output() {
     let dir = gate_dir(
         "gate-bg-pipe",

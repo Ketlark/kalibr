@@ -1,10 +1,8 @@
 //! Wiring tests for `init`, `config`, `stats`, `retro`, and human-mode errors.
 
-mod common;
-
 use std::fs;
 
-use common::{TempDir, TempRepo, kalibr, parse_json};
+use crate::common::{TempDir, TempRepo, kalibr, parse_json};
 
 #[test]
 fn init_fresh_existing_error_force_and_json() {
@@ -224,6 +222,7 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     let repo = TempRepo::new();
     repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");

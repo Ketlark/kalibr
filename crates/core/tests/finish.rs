@@ -16,9 +16,7 @@ use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput};
 use kalibr_core::review::{ReviewInput, ReviewIssue, ReviewStatus, ReviewVerdict, record_review};
 use kalibr_core::work_item::{Board, delivered_ids};
 
-mod common;
-
-use common::{TempDir, TempRepo, git_command};
+use crate::common::{TempDir, TempRepo, git_command};
 
 const ID: &str = "FEAT-1";
 const MESSAGE: &str = "feat(core): deliver the feature";
@@ -398,6 +396,7 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn merge_on_the_base_branch_is_already_integrated_by_the_commit() {
     let repo = base_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
@@ -423,6 +422,7 @@ fn merge_on_the_base_branch_is_already_integrated_by_the_commit() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn merge_fast_forwards_the_base_checked_out_in_another_worktree() {
     let (repo, wt) = linked_repo("exit 0");
     let tip = repo.git_in(&wt, &["rev-parse", "HEAD"]);
@@ -444,6 +444,7 @@ fn merge_fast_forwards_the_base_checked_out_in_another_worktree() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_dirty_base_worktree_is_not_touched_and_the_commit_stays_on_the_branch() {
     let (repo, wt) = linked_repo("exit 0");
     let tip = repo.git_in(&wt, &["rev-parse", "HEAD"]);
@@ -476,6 +477,7 @@ fn a_dirty_base_worktree_is_not_touched_and_the_commit_stays_on_the_branch() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn an_ignored_file_in_the_base_worktree_is_never_overwritten() {
     let (repo, wt) = linked_repo("exit 0");
     // The feature branch force-adds a `.env` that the base worktree has as an ignored file.
@@ -522,6 +524,7 @@ fn assert_ref_moved(repo: &TempRepo, dir: &Path, gate: &str) {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_base_that_moves_during_the_run_is_ref_moved_for_update_ref() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let moved =
@@ -531,6 +534,7 @@ fn a_base_that_moves_during_the_run_is_ref_moved_for_update_ref() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_base_that_moves_during_the_run_is_ref_moved_for_a_fast_forward() {
     let (repo, wt) = linked_repo("exit 0");
     let root = repo.root().to_string_lossy().into_owned();
@@ -547,6 +551,7 @@ fn a_base_that_moves_during_the_run_is_ref_moved_for_a_fast_forward() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_compatible_fast_forward_of_the_base_during_the_run_is_ref_moved() {
     // The gate fast-forwards `main` to the feature tip: `merge --ff-only` alone would succeed.
     let (repo, wt) = linked_repo("exit 0");
@@ -569,6 +574,7 @@ fn pr_repo() -> (TempDir, TempRepo) {
 }
 
 #[test]
+#[ignore = "slow"]
 fn pr_mode_pushes_the_commit_and_leaves_the_local_base_alone() {
     let (remote, repo) = pr_repo();
     dirty(&repo, repo.root());
@@ -597,6 +603,7 @@ fn pr_mode_pushes_the_commit_and_leaves_the_local_base_alone() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_rejected_push_keeps_the_commit_and_the_hint_restores_the_uncommitted_work() {
     let (remote, repo) = pr_repo();
     let root = repo.root();
@@ -677,6 +684,7 @@ fn pr_mode_refuses_the_base_branch_and_a_missing_remote_before_anything_runs() {
 // ----- dry run --------------------------------------------------------------------------
 
 #[test]
+#[ignore = "slow"]
 fn a_dry_run_runs_only_preflight_and_the_review_and_changes_nothing() {
     // The gate would fail: a dry run must not execute it.
     let repo = feature_repo(&config_toml("merge", "exit 1", ""));
@@ -849,6 +857,7 @@ fn head_and_base_refusals_run_nothing() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn an_operation_in_progress_and_a_stale_branch_are_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
@@ -921,6 +930,7 @@ fn assert_refused_unchanged(repo: &TempRepo, id: &str, reason: FailureReason) ->
 }
 
 #[test]
+#[ignore = "slow"]
 fn unmerged_index_entries_are_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     repo.git(&["branch", "other", "main"]);
@@ -940,6 +950,7 @@ fn unmerged_index_entries_are_refused() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn assume_unchanged_and_skip_worktree_entries_are_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     for flag in ["--assume-unchanged", "--skip-worktree"] {
@@ -952,6 +963,7 @@ fn assume_unchanged_and_skip_worktree_entries_are_refused() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_work_item_that_is_untracked_or_differs_from_head_is_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     // Untracked and ignored: the snapshot does not see the file, but there is nothing to
@@ -969,6 +981,7 @@ fn a_work_item_that_is_untracked_or_differs_from_head_is_refused() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_staged_version_that_differs_from_the_working_tree_is_refused() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     repo.write("docs/x.md", "staged\n");
@@ -985,6 +998,7 @@ fn a_staged_version_that_differs_from_the_working_tree_is_refused() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn uncommitted_changes_on_the_base_branch_are_refused() {
     let repo = base_repo(&config_toml("merge", "exit 0", ""));
     // An unstaged edit and a staged new file alike.
@@ -1045,6 +1059,7 @@ fn submodule_repo(required_on: &str) -> (TempRepo, String) {
 /// A force-added gitlink advance under `ignore = all` is part of the delivery commit, so the
 /// review must see it and `commit_paths` must name it.
 #[test]
+#[ignore = "slow"]
 fn a_gitlink_advance_under_ignore_all_is_reviewed_and_listed() {
     let (repo, _) = submodule_repo("\"sub\"");
     repo.commit_empty_in(&repo.root().join("sub"), "sub: advance");
@@ -1065,6 +1080,7 @@ fn a_gitlink_advance_under_ignore_all_is_reviewed_and_listed() {
 /// run on those files while `git add -A` commits B. Refused before the gate runs, and caught
 /// when the gate itself moves the submodule.
 #[test]
+#[ignore = "slow"]
 fn a_submodule_that_is_not_at_its_staged_revision_is_refused() {
     let (repo, first) = submodule_repo("");
     let sub = repo.root().join("sub");
@@ -1096,6 +1112,7 @@ fn a_submodule_that_is_not_at_its_staged_revision_is_refused() {
 // ----- Gate -----------------------------------------------------------------------------
 
 #[test]
+#[ignore = "slow"]
 fn a_failing_gate_stops_before_the_review_and_the_commit() {
     let repo = feature_repo(&config_toml("merge", "exit 3", "\"crates/core/**\""));
     let before = state(&repo, repo.root());
@@ -1136,6 +1153,7 @@ fn assert_gate_catches(gate: &str, reason: FailureReason, named: &[&str]) {
 /// index, so a force-added ignored file (which the working tree alone would not show) is part
 /// of the candidate tree and is named too.
 #[test]
+#[ignore = "slow"]
 fn a_gate_that_edits_or_stages_files_is_caught() {
     assert_gate_catches(
         "echo x >> docs/x.md && echo s > .env && git add -f .env",
@@ -1147,6 +1165,7 @@ fn a_gate_that_edits_or_stages_files_is_caught() {
 /// A gate that commits moves HEAD and one that merges leaves an operation marker: neither
 /// changes the candidate tree.
 #[test]
+#[ignore = "slow"]
 fn a_gate_that_moves_head_or_starts_an_operation_is_caught() {
     assert_gate_catches(
         "git commit -q --allow-empty -m sneaky && echo x > .git/MERGE_HEAD",
@@ -1159,6 +1178,7 @@ fn a_gate_that_moves_head_or_starts_an_operation_is_caught() {
 /// `git add -A` would replace what the gate staged.
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_gate_that_stages_other_content_and_restores_the_file_is_caught() {
     assert_gate_catches(
         "echo staged-by-gate > docs/x.md && git add docs/x.md && echo edited > docs/x.md",
@@ -1167,8 +1187,33 @@ fn a_gate_that_stages_other_content_and_restores_the_file_is_caught() {
     );
 }
 
+/// A gate that repoints the linked worktree's `.git` file at another administrative directory
+/// with the same branch and HEAD: the pinned index is no longer the one `git add -A` writes.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_gate_that_repoints_the_git_storage_is_caught() {
+    let (_repo, wt) = linked_repo("exit 0");
+    let gate = "git worktree add -q --detach ../other-wt \
+                && A=$(git -C ../other-wt rev-parse --absolute-git-dir) \
+                && echo 'ref: refs/heads/feature' > \"$A/HEAD\" \
+                && echo \"gitdir: $A\" > .git";
+    let config = with_gate(&load_config(&wt), gate);
+
+    let report = run_with(&wt, &config, ID, MESSAGE, false);
+
+    assert_failed(&report, FinishStep::Gate, FailureReason::GateSideEffects);
+    assert!(
+        report.message.contains("other Git storage"),
+        "{}",
+        report.message
+    );
+    assert!(report.commit.is_none(), "{report:?}");
+}
+
 /// A failing gate that also changes the repository: the failure wins, the change is reported.
 #[test]
+#[ignore = "slow"]
 fn a_failing_gate_that_also_changes_the_repository_reports_both() {
     assert_gate_catches(
         "echo x > junk.txt && exit 1",
@@ -1200,6 +1245,7 @@ fn assert_review_refused(repo: &TempRepo, status: ReviewStatus) {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
     let repo = review_repo();
     let root = repo.root();
@@ -1264,6 +1310,7 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
     // Review is not required (empty `required_on`): a non-accept or stale receipt writes no
     // review trailers, while a current `accept` receipt writes all three after `Work-Item:`.
@@ -1327,6 +1374,7 @@ fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_same_family_review_is_refused() {
     let repo = review_repo();
     assert_eq!(
@@ -1337,6 +1385,7 @@ fn a_same_family_review_is_refused() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_review_of_an_older_tree_is_stale() {
     let repo = review_repo();
     assert_eq!(
@@ -1356,6 +1405,7 @@ fn a_review_of_an_older_tree_is_stale() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_failing_git_commit_resets_the_index_and_keeps_every_change_in_the_working_tree() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     dirty(&repo, repo.root());
@@ -1394,6 +1444,7 @@ fn a_failing_git_commit_resets_the_index_and_keeps_every_change_in_the_working_t
 /// (its objects are private), so the staged tree is compared with the reviewed one first.
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_tree_staged_differently_from_the_reviewed_one_is_refused_before_any_commit_exists() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     repo.git(&[
@@ -1430,6 +1481,7 @@ fn a_tree_staged_differently_from_the_reviewed_one_is_refused_before_any_commit_
 /// line is a setting finish cannot see beforehand. The commit is kept and the hint undoes it.
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn a_delivery_commit_that_lost_its_trailer_is_kept_and_the_hint_undoes_it() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     repo.git(&["config", "commit.cleanup", "strip"]);
@@ -1464,6 +1516,7 @@ fn a_delivery_commit_that_lost_its_trailer_is_kept_and_the_hint_undoes_it() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn no_hook_runs_during_the_delivery_commit() {
     // On the base branch the commit *is* the integration, so a hook that rewrites content or
     // the message would reach the base: the gate is the authority and no hook runs.

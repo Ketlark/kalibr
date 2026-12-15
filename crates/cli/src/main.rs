@@ -184,16 +184,16 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             if cli.json {
-                let _ = write_json(&Envelope::err(err.to_string()));
+                write_json(&Envelope::err(err.to_string()));
             } else {
-                let _ = write_err_line(&format!("error: {err}"));
+                write_err_line(&format!("error: {err}"));
             }
             ExitCode::FAILURE
         }
     };
     if output_failed() {
         // The caller never received the result: report it and override any other exit code.
-        let _ = write_err_line("error: failed to write output to stdout");
+        write_err_line("error: failed to write output to stdout");
         return ExitCode::FAILURE;
     }
     if code == ExitCode::SUCCESS {
@@ -216,9 +216,9 @@ fn usage_error(err: &clap::Error) -> ExitCode {
     if passthrough || !wants_json(std::env::args_os()) {
         err.exit();
     }
-    let _ = write_json(&Envelope::err(err.render().to_string().trim()));
+    write_json(&Envelope::err(err.render().to_string().trim()));
     if output_failed() {
-        let _ = write_err_line("error: failed to write output to stdout");
+        write_err_line("error: failed to write output to stdout");
         return ExitCode::FAILURE;
     }
     ExitCode::from(2)
@@ -234,49 +234,49 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
                 None
             };
             if cli.json {
-                let _ = write_json(&Envelope::ok(&report));
+                write_json(&Envelope::ok(&report));
             } else {
-                let _ = write_line(&format!(
+                write_line(&format!(
                     "initialized {} and {}",
                     report.config_path.display(),
                     report.work_items_path.display()
                 ));
                 if let Some(path) = agents_path {
-                    let _ = write_line(&format!("updated {}", path.display()));
+                    write_line(&format!("updated {}", path.display()));
                 }
-                let _ = write_line(&format!("base_branch: {}", report.base_branch));
+                write_line(&format!("base_branch: {}", report.base_branch));
                 match &report.gate {
                     Some(cmd) => {
-                        let _ = write_line(&format!("gate: {cmd}"));
+                        write_line(&format!("gate: {cmd}"));
                     }
                     None => {
-                        let _ = write_line("gate: none detected");
+                        write_line("gate: none detected");
                     }
                 }
-                let _ = write_line("");
-                let _ = write_line("next steps:");
+                write_line("");
+                write_line("next steps:");
                 let mut step = 1;
                 if report.gate.is_none() {
-                    let _ = write_line(&format!(
+                    write_line(&format!(
                         "  {step}. set `[gate].command` in {} (required before `kalibr finish`)",
                         report.config_path.display()
                     ));
                     step += 1;
                 }
-                let _ = write_line(&format!(
+                write_line(&format!(
                     "  {step}. create a work item: kalibr new <ID> --title \"<title>\""
                 ));
                 step += 1;
-                let _ = write_line(&format!("  {step}. inspect ready work: kalibr ready"));
+                write_line(&format!("  {step}. inspect ready work: kalibr ready"));
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Config => {
             let cfg = ProjectConfig::load(&cli.repo)?;
             if cli.json {
-                let _ = write_json(&Envelope::ok(&cfg));
+                write_json(&Envelope::ok(&cfg));
             } else {
-                let _ = write_line(&format!(
+                write_line(&format!(
                     "work_items_dir={} trailer={} base_branch={} finish_mode={:?}",
                     cfg.work_items_dir, cfg.trailer, cfg.base_branch, cfg.finish_mode
                 ));
@@ -333,7 +333,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
         Command::Mcp => match mcp::serve(&cli.repo) {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(err) => {
-                let _ = write_err_line(&format!("error: mcp server stopped: {err}"));
+                write_err_line(&format!("error: mcp server stopped: {err}"));
                 Ok(ExitCode::FAILURE)
             }
         },

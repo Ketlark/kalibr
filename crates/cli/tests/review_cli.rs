@@ -1,10 +1,8 @@
-mod common;
-
 use std::fs;
 
 #[cfg(unix)]
-use common::kalibr_command;
-use common::{TempRepo, kalibr, parse_json};
+use crate::common::kalibr_command;
+use crate::common::{TempRepo, kalibr, parse_json};
 
 /// Repo on branch `feature` with open item `A` and a change under `crates/core/`.
 fn changed_repo() -> TempRepo {
@@ -62,6 +60,7 @@ fn status_json_reports_required_with_the_documented_shape() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn record_json_returns_the_receipt_and_status_agrees() {
     let repo = changed_repo();
     let mut args = vec!["--json"];
@@ -100,6 +99,7 @@ fn record_json_returns_the_receipt_and_status_agrees() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn human_output_and_exit_codes_for_non_approved_statuses() {
     let repo = changed_repo();
     let out = kalibr(&repo, &RECORD);

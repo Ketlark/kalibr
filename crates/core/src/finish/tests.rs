@@ -131,6 +131,11 @@ fn rejects_malformed_headers_with_a_specific_reason() {
     }
 }
 
+/// The line [`find_reserved_trailer_injection`] reports.
+fn find_trailer_injection(message: &str, trailer: &str) -> Option<usize> {
+    find_reserved_trailer_injection(message, trailer).map(|(line, _)| line)
+}
+
 #[test]
 fn trailer_injection_is_found_case_insensitively_on_any_line() {
     let key = "Work-Item";

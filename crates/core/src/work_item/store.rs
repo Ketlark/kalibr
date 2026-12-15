@@ -31,35 +31,23 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
 
     let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
     let rel_path = relative_dir.join(format!("{}.md", input.id));
+    let invalid = |message: String| WorkItemError::Invalid {
+        path: rel_path.clone(),
+        message,
+    };
     if let Some(message) = work_item_id_problem(&input.id) {
-        return Err(WorkItemError::Invalid {
-            path: rel_path,
-            message,
-        }
-        .into());
+        return Err(invalid(message).into());
     }
     for dep in &input.depends_on {
         if let Some(message) = work_item_id_problem(dep) {
-            return Err(WorkItemError::Invalid {
-                path: rel_path,
-                message: format!("invalid `depends_on` id `{dep}`: {message}"),
-            }
-            .into());
+            return Err(invalid(format!("invalid `depends_on` id `{dep}`: {message}")).into());
         }
     }
     if input.title.contains(['\n', '\r']) {
-        return Err(WorkItemError::Invalid {
-            path: rel_path,
-            message: "`title` must not contain line breaks".to_string(),
-        }
-        .into());
+        return Err(invalid("`title` must not contain line breaks".to_string()).into());
     }
     if input.title.trim().is_empty() {
-        return Err(WorkItemError::Invalid {
-            path: rel_path,
-            message: "`title` must not be empty".to_string(),
-        }
-        .into());
+        return Err(invalid("`title` must not be empty".to_string()).into());
     }
 
     let meta = WorkItemMeta {
@@ -71,22 +59,11 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
         depends_on: input.depends_on,
         source: Vec::new(),
     };
-    let mut toml_src = toml::to_string(&meta).map_err(|source| WorkItemError::Invalid {
-        path: rel_path.clone(),
-        message: format!("failed to serialize frontmatter: {source}"),
-    })?;
-    if !toml_src.ends_with('\n') {
-        toml_src.push('\n');
-    }
+    let toml_src = toml::to_string(&meta)
+        .map_err(|source| invalid(format!("failed to serialize frontmatter: {source}")))?;
     let doc = format!("+++\n{toml_src}+++\n\n## Acceptance criteria\n");
-    let (parsed_meta, _) = parse_work_item(&rel_path, &doc)?;
-    if parsed_meta != meta {
-        return Err(WorkItemError::Invalid {
-            path: rel_path,
-            message: "serialized work item failed round-trip validation".to_string(),
-        }
-        .into());
-    }
+    // Validate what we are about to write with the same parser the board uses.
+    parse_work_item(&rel_path, &doc)?;
 
     check_existing_ancestors(repo_root, &top_level, &relative_dir)?;
     let dir = repo_root.join(&relative_dir);
@@ -98,16 +75,7 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
         path: dir.clone(),
         source,
     })?;
-    if !resolved_dir.starts_with(&top_level) {
-        return Err(Error::InvalidConfig {
-            path: repo_root.join(CONFIG_FILE_NAME),
-            message: format!(
-                "`work_items_dir` resolves to `{}`, outside the repository (`{}`)",
-                resolved_dir.display(),
-                top_level.display()
-            ),
-        });
-    }
+    ensure_dir_inside_repo(repo_root, &top_level, &resolved_dir)?;
 
     let abs_path = repo_root.join(&rel_path);
     refuse_symlink_file(&abs_path)?;
@@ -150,6 +118,20 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
     }
 }
 
+fn ensure_dir_inside_repo(repo_root: &Path, top_level: &Path, resolved_dir: &Path) -> Result<()> {
+    if resolved_dir.starts_with(top_level) {
+        return Ok(());
+    }
+    Err(Error::InvalidConfig {
+        path: repo_root.join(CONFIG_FILE_NAME),
+        message: format!(
+            "`work_items_dir` resolves to `{}`, outside the repository (`{}`)",
+            resolved_dir.display(),
+            top_level.display()
+        ),
+    })
+}
+
 /// IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD`.
 /// Empty on an unborn `HEAD`. `trailer` must match `^[A-Za-z0-9][A-Za-z0-9-]*$`.
 pub fn delivered_ids(repo_root: &Path, trailer: &str) -> Result<BTreeSet<String>> {
@@ -167,13 +149,20 @@ pub(super) fn delivered_commits(
             message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
         });
     }
-    if !head_exists(repo_root)? {
-        return Ok(BTreeMap::new());
-    }
     // `\x1e` marks the commit line; the trailer values of that commit follow.
     let format = format!("--format=%x1e%H%n%(trailers:key={trailer},valueonly,unfold)");
     // The trailing `--` keeps a file named `HEAD` from making the revision ambiguous.
-    let out = git_output(repo_root, &["log", &format, "HEAD", "--"])?;
+    // One process on the common path; the unborn-HEAD probe only runs once `log` has failed.
+    let out = match git_output(repo_root, &["log", &format, "HEAD", "--"]) {
+        Ok(out) => out,
+        Err(err) => {
+            return if head_exists(repo_root)? {
+                Err(err)
+            } else {
+                Ok(BTreeMap::new())
+            };
+        }
+    };
     let mut commits = BTreeMap::new();
     let mut current = "";
     for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -216,16 +205,7 @@ pub(super) fn scan_work_items_dir(
         path: dir.to_path_buf(),
         source,
     })?;
-    if !resolved_dir.starts_with(top_level) {
-        return Err(Error::InvalidConfig {
-            path: repo_root.join(CONFIG_FILE_NAME),
-            message: format!(
-                "`work_items_dir` resolves to `{}`, outside the repository (`{}`)",
-                resolved_dir.display(),
-                top_level.display()
-            ),
-        });
-    }
+    ensure_dir_inside_repo(repo_root, top_level, &resolved_dir)?;
     let read_err = |source| Error::ReadFile {
         path: dir.to_path_buf(),
         source,
@@ -233,10 +213,7 @@ pub(super) fn scan_work_items_dir(
 
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(dir).map_err(read_err)? {
-        let entry = entry.map_err(|source| Error::ReadFile {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = entry.map_err(read_err)?;
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "md") && path.is_file() {
             let resolved = fs::canonicalize(&path).map_err(|source| Error::ReadFile {

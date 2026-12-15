@@ -1,12 +1,10 @@
 //! Git-transition and storage tests for the review policy. Pure matrices (classifier,
 //! precedence, glob matcher, receipt field rules) live in the unit tests of `review.rs`.
 
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::TempRepo;
+use crate::common::TempRepo;
 use kalibr_core::config::{ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
 use kalibr_core::review::{
@@ -159,6 +157,7 @@ fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInpu
 }
 
 #[test]
+#[ignore = "slow"]
 fn changed_paths_required_status_and_rename_out_of_scope() {
     let fx = ReviewFixture::new();
     let strict = ReviewFixture::config(true, CORE);
@@ -220,6 +219,7 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_tag_that_shadows_the_base_branch_cannot_select_another_diff() {
     let fx = ReviewFixture::new();
     let strict = ReviewFixture::config(true, CORE);
@@ -243,6 +243,7 @@ fn a_tag_that_shadows_the_base_branch_cannot_select_another_diff() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn receipt_lifecycle_policy_storage_and_corruption() {
     let fx = ReviewFixture::new();
     let strict = ReviewFixture::config(true, CORE);
@@ -480,6 +481,7 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn fingerprint_is_identical_untracked_staged_and_committed() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);
@@ -510,6 +512,7 @@ fn fingerprint_is_identical_untracked_staged_and_committed() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn staged_mode_change_survives_core_filemode_false() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);
@@ -528,6 +531,7 @@ fn staged_mode_change_survives_core_filemode_false() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn staged_submodule_advance_survives_deinit() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, &["**"]);
@@ -593,6 +597,7 @@ fn staged_submodule_advance_survives_deinit() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn assume_unchanged_and_populated_skip_worktree_edits_are_seen() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);
@@ -658,6 +663,7 @@ fn worktree_snapshot_handles_missing_index_and_rejects_unreadable_index() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn split_index_and_sparse_checkout_are_rejected_explicitly() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);
@@ -731,6 +737,7 @@ fn unresolved_conflicts_refuse_to_fingerprint() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn status_and_record_never_write_the_object_database_or_index() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -842,6 +849,7 @@ fn status_and_record_never_write_the_object_database_or_index() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn content_odd_path_deletion_and_gitlink_changes_make_the_receipt_stale() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);
@@ -921,6 +929,7 @@ fn content_odd_path_deletion_and_gitlink_changes_make_the_receipt_stale() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow"]
 fn exec_bit_and_symlink_changes_make_the_receipt_stale() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -983,6 +992,7 @@ fn non_utf8_changed_paths_are_rejected_with_a_clear_error() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn receipt_is_shared_between_main_checkout_and_linked_worktree() {
     let fx = ReviewFixture::new();
     let config = ReviewFixture::config(true, CORE);

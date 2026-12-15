@@ -13,47 +13,48 @@ pub(super) fn check_base_branch(
     findings: &mut Vec<CheckFinding>,
 ) -> Option<(String, String)> {
     if let Err(err) = validate_base_ref(&config.base_branch) {
-        findings.push(CheckFinding {
-            code: "config_invalid".to_string(),
-            severity: Severity::Error,
-            subject: CONFIG_FILE_NAME.to_string(),
-            message: format!("invalid `base_branch`: {}", err.message("gate")),
-            fix_hint: Some(format!(
+        findings.push(CheckFinding::new(
+            "config_invalid",
+            Severity::Error,
+            CONFIG_FILE_NAME,
+            format!("invalid `base_branch`: {}", err.message("gate")),
+            format!(
                 "set `base_branch` in `{CONFIG_FILE_NAME}` to a valid ref (must not start with `-` or `~`, and contain only `[A-Za-z0-9._/@~-]`)"
-            )),
-        });
+            ),
+        ));
         return None;
     }
 
+    let resolve = |spec: &str| {
+        let spec = format!("{spec}^{{commit}}");
+        git_output(repo_root, &["rev-parse", "--verify", "--quiet", &spec])
+            .ok()
+            .map(|oid| oid.trim().to_string())
+    };
+    // Prefer the local branch over a same-named tag or remote ref.
     if !config.base_branch.starts_with("refs/") {
         let local_ref = format!("refs/heads/{}", config.base_branch);
-        let local_spec = format!("{local_ref}^{{commit}}");
-        if let Ok(oid) = git_output(
-            repo_root,
-            &["rev-parse", "--verify", "--quiet", &local_spec],
-        ) {
-            return Some((local_ref, oid.trim().to_string()));
+        if let Some(oid) = resolve(&local_ref) {
+            return Some((local_ref, oid));
         }
     }
-
-    let base_spec = format!("{}^{{commit}}", config.base_branch);
-    if let Ok(oid) = git_output(repo_root, &["rev-parse", "--verify", "--quiet", &base_spec]) {
-        return Some((config.base_branch.clone(), oid.trim().to_string()));
+    if let Some(oid) = resolve(&config.base_branch) {
+        return Some((config.base_branch.clone(), oid));
     }
 
-    findings.push(CheckFinding {
-        code: "base_branch_missing".to_string(),
-        severity: Severity::Error,
-        subject: config.base_branch.clone(),
-        message: format!(
+    findings.push(CheckFinding::new(
+        "base_branch_missing",
+        Severity::Error,
+        config.base_branch.clone(),
+        format!(
             "base branch `{}` does not resolve to an existing commit",
             config.base_branch
         ),
-        fix_hint: Some(format!(
+        format!(
             "create branch `{}` or update `base_branch` in `{CONFIG_FILE_NAME}`",
             config.base_branch
-        )),
-    });
+        ),
+    ));
     None
 }
 
@@ -110,53 +111,61 @@ pub(super) fn check_git_hygiene(
     let mut worktree_findings = Vec::new();
     // The first stanza in `git worktree list --porcelain -z` is always the main worktree (or bare
     // repository); linked worktrees are entries 1..N.
-    for (idx, entry) in checked_worktrees(&worktrees_out).into_iter().enumerate() {
+    for (idx, entry) in parse_worktrees(worktrees_out.as_bytes())
+        .into_iter()
+        .enumerate()
+    {
         if entry.prunable {
             continue;
         }
         let is_current = fs::canonicalize(&entry.path)
             .map(|p| p == top_level)
-            .unwrap_or_else(|_| Path::new(&entry.path) == top_level);
+            .unwrap_or_else(|_| entry.path == top_level);
         if is_current {
             continue;
         }
-        let Some(branch) = entry.branch else {
+        let Some(branch) = entry
+            .branch
+            .as_deref()
+            .and_then(|b| b.strip_prefix("refs/heads/"))
+            .map(str::to_string)
+        else {
             continue;
         };
+        let path = entry.path.to_string_lossy().into_owned();
         let Some(ids) = delivered_branches.get(&branch).cloned() else {
             continue;
         };
-        if worktree_has_local_changes(Path::new(&entry.path)) {
+        if worktree_has_local_changes(&entry.path) {
             delivered_branches.remove(&branch);
             continue;
         }
         if idx > 0 {
-            worktree_findings.push(CheckFinding {
-                code: "worktree_delivered".to_string(),
-                severity: Severity::Warn,
-                subject: entry.path.clone(),
-                message: format!(
-                    "linked worktree `{}` is checked out on delivered branch `{branch}` ({})",
-                    entry.path,
+            worktree_findings.push(CheckFinding::new(
+                "worktree_delivered",
+                Severity::Warn,
+                path.clone(),
+                format!(
+                    "linked worktree `{path}` is checked out on delivered branch `{branch}` ({})",
                     ids.join(", ")
                 ),
-                fix_hint: Some(format!("git worktree remove {}", shell_quote(&entry.path))),
-            });
+                format!("git worktree remove {}", shell_quote(&path)),
+            ));
         }
     }
 
     for (branch, ids) in &delivered_branches {
-        findings.push(CheckFinding {
-            code: "branch_delivered".to_string(),
-            severity: Severity::Warn,
-            subject: branch.clone(),
-            message: format!(
+        findings.push(CheckFinding::new(
+            "branch_delivered",
+            Severity::Warn,
+            branch.clone(),
+            format!(
                 "merged branch `{branch}` carries delivered `{}` trailer ({}) on its tip commit",
                 config.trailer,
                 ids.join(", ")
             ),
-            fix_hint: Some(format!("git branch -d {}", shell_quote(branch))),
-        });
+            format!("git branch -d {}", shell_quote(branch)),
+        ));
     }
     findings.extend(worktree_findings);
 
@@ -177,78 +186,4 @@ fn worktree_has_local_changes(wt_path: &Path) -> bool {
     )
     .map(|out| !out.is_empty())
     .unwrap_or(true)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct CheckedWorktree {
-    path: String,
-    branch: Option<String>,
-    prunable: bool,
-}
-
-fn checked_worktrees(output: &str) -> Vec<CheckedWorktree> {
-    parse_worktrees(output.as_bytes())
-        .into_iter()
-        .map(|entry| CheckedWorktree {
-            path: entry.path.to_string_lossy().into_owned(),
-            branch: entry
-                .branch
-                .as_deref()
-                .and_then(|b| b.strip_prefix("refs/heads/"))
-                .map(str::to_string),
-            prunable: entry.prunable,
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worktree_porcelain_z_parser_handles_spaces_newlines_and_prunable() {
-        let sample = concat!(
-            "worktree /repo/main\0HEAD 1111111\0branch refs/heads/main\0\0",
-            "worktree /repo/wt with space\0HEAD 2222222\0branch refs/heads/feat/foo\0\0",
-            "worktree /repo/wt\nnewline\0HEAD 3333333\0branch refs/heads/feat/nl\0\0",
-            "worktree /repo/wt-detached\0HEAD 4444444\0detached\0\0",
-            "worktree /repo/wt-moved\0HEAD 5555555\0branch refs/heads/feat/gone\0prunable gitdir file points to non-existent location\0\0",
-            "worktree /repo/wt-bare-prunable\0HEAD 6666666\0branch refs/heads/feat/gone2\0prunable\0\0",
-        );
-        assert_eq!(
-            checked_worktrees(sample),
-            vec![
-                CheckedWorktree {
-                    path: "/repo/main".to_string(),
-                    branch: Some("main".to_string()),
-                    prunable: false,
-                },
-                CheckedWorktree {
-                    path: "/repo/wt with space".to_string(),
-                    branch: Some("feat/foo".to_string()),
-                    prunable: false,
-                },
-                CheckedWorktree {
-                    path: "/repo/wt\nnewline".to_string(),
-                    branch: Some("feat/nl".to_string()),
-                    prunable: false,
-                },
-                CheckedWorktree {
-                    path: "/repo/wt-detached".to_string(),
-                    branch: None,
-                    prunable: false,
-                },
-                CheckedWorktree {
-                    path: "/repo/wt-moved".to_string(),
-                    branch: Some("feat/gone".to_string()),
-                    prunable: true,
-                },
-                CheckedWorktree {
-                    path: "/repo/wt-bare-prunable".to_string(),
-                    branch: Some("feat/gone2".to_string()),
-                    prunable: true,
-                },
-            ]
-        );
-    }
 }

@@ -11,9 +11,7 @@ use thiserror::Error;
 
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
-use crate::git::{
-    ensure_worktree_root, git_output, head_exists, query_delivery_commits, validate_base_ref,
-};
+use crate::git::{ensure_worktree_root, git_output, query_delivery_commits, validate_base_ref};
 
 use audit::audit_delivery_commits;
 use backlog::check_backlog;
@@ -65,6 +63,24 @@ pub struct CheckFinding {
     pub fix_hint: Option<String>,
 }
 
+impl CheckFinding {
+    pub(crate) fn new(
+        code: &str,
+        severity: Severity,
+        subject: impl Into<String>,
+        message: impl Into<String>,
+        fix_hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.to_string(),
+            severity,
+            subject: subject.into(),
+            message: message.into(),
+            fix_hint: Some(fix_hint.into()),
+        }
+    }
+}
+
 /// Deterministic, read-only health report for a repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
@@ -86,20 +102,11 @@ impl CheckReport {
             ))
         });
 
-        let errors = u32::try_from(
-            findings
-                .iter()
-                .filter(|f| f.severity == Severity::Error)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        let warnings = u32::try_from(
-            findings
-                .iter()
-                .filter(|f| f.severity == Severity::Warn)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
+        let count = |severity| {
+            let n = findings.iter().filter(|f| f.severity == severity).count();
+            u32::try_from(n).unwrap_or(u32::MAX)
+        };
+        let (errors, warnings) = (count(Severity::Error), count(Severity::Warn));
 
         Self {
             ok: errors == 0,
@@ -126,31 +133,33 @@ pub fn run_check_since(repo_root: &Path, since: &str) -> Result<CheckReport> {
 }
 
 fn resolve_since_ref(repo_root: &Path, since: &str) -> Result<String> {
+    let unknown = || CheckError::UnknownSince {
+        since: since.to_string(),
+    };
     if validate_base_ref(since).is_err() || since.contains("..") {
         return Err(CheckError::InvalidSince {
             since: since.to_string(),
         }
         .into());
     }
-    if !head_exists(repo_root)? {
+    let spec = format!("{since}^{{commit}}");
+    let out = git_output(repo_root, &["rev-parse", "--verify", "--quiet", &spec])
+        .map_err(|_| unknown())?;
+    let resolved = out.trim();
+    if resolved.is_empty() || resolved.contains('\n') {
+        return Err(unknown().into());
+    }
+    // `<since>..HEAD` also needs HEAD: an orphan branch can sit next to a valid `since`.
+    if git_output(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .is_err()
+    {
         return Err(Error::Git {
             command: "git rev-parse HEAD".to_string(),
             message: "HEAD does not resolve to a readable commit".to_string(),
         });
-    }
-    let spec = format!("{since}^{{commit}}");
-    let Ok(out) = git_output(repo_root, &["rev-parse", "--verify", "--quiet", &spec]) else {
-        return Err(CheckError::UnknownSince {
-            since: since.to_string(),
-        }
-        .into());
-    };
-    let resolved = out.trim();
-    if resolved.is_empty() || resolved.contains('\n') {
-        return Err(CheckError::UnknownSince {
-            since: since.to_string(),
-        }
-        .into());
     }
     Ok(resolved.to_string())
 }
@@ -169,21 +178,23 @@ fn run_check_inner(repo_root: &Path, since: Option<&str>) -> Result<CheckReport>
                 }
                 _ => "fix `.delivery.toml` so it parses and passes validation".to_string(),
             };
-            findings.push(CheckFinding {
-                code: "config_invalid".to_string(),
-                severity: Severity::Error,
-                subject: CONFIG_FILE_NAME.to_string(),
-                message: err.to_string(),
-                fix_hint: Some(fix_hint),
-            });
+            findings.push(CheckFinding::new(
+                "config_invalid",
+                Severity::Error,
+                CONFIG_FILE_NAME,
+                err.to_string(),
+                fix_hint,
+            ));
             return Ok(CheckReport::from_findings(findings));
         }
     };
 
     check_gate(&config, &mut findings);
 
+    // Backlog and Git checks are independent and mostly wait on subprocesses: run them side by side.
     let (backlog_findings, hygiene_result) = std::thread::scope(|scope| {
-        let spawn_result = std::thread::Builder::new()
+        // `Builder::spawn_scoped` reports a failed thread creation instead of panicking.
+        let spawned = std::thread::Builder::new()
             .name("kalibr-check-hygiene".to_string())
             .spawn_scoped(scope, || -> Result<Vec<CheckFinding>> {
                 let mut local = Vec::new();
@@ -209,20 +220,21 @@ fn run_check_inner(repo_root: &Path, since: Option<&str>) -> Result<CheckReport>
         let mut backlog_local = Vec::new();
         check_backlog(repo_root, &top_level, &config, &mut backlog_local);
 
-        let hygiene_res = match spawn_result {
-            Ok(handle) => match handle.join() {
-                Ok(res) => res,
-                Err(_) => Err(Error::Git {
-                    command: "git check hygiene".to_string(),
-                    message: "worker thread panicked while checking Git hygiene".to_string(),
-                }),
-            },
-            Err(err) => Err(Error::Git {
-                command: "git check hygiene".to_string(),
-                message: format!("failed to spawn Git hygiene worker thread: {err}"),
-            }),
+        let failed = |message: String| Error::Git {
+            command: "git check hygiene".to_string(),
+            message,
         };
-        (backlog_local, hygiene_res)
+        let hygiene = match spawned {
+            Ok(handle) => handle.join().unwrap_or_else(|_| {
+                Err(failed(
+                    "worker thread panicked while checking Git hygiene".to_string(),
+                ))
+            }),
+            Err(err) => Err(failed(format!(
+                "failed to spawn Git hygiene worker thread: {err}"
+            ))),
+        };
+        (backlog_local, hygiene)
     });
 
     findings.extend(backlog_findings);

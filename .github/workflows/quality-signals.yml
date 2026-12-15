@@ -138,7 +138,7 @@ jobs:
       - name: Measure workspace coverage
         shell: bash
         run: |
-          cargo llvm-cov --workspace --locked --no-report
+          cargo llvm-cov --workspace --locked --no-report -- --include-ignored
           {
             echo "### Workspace Coverage Summary"
             echo '```'
@@ -232,7 +232,8 @@ jobs:
           cargo mutants --in-diff pr.diff \
             --test-workspace true \
             --timeout-multiplier 3 \
-            --no-times
+            --no-times \
+            -- -- --include-ignored
       - name: Summarize diff mutation results
         if: always() && steps.src-diff.outputs.changed == 'true'
         shell: bash
@@ -275,7 +276,8 @@ jobs:
             --test-workspace true \
             --timeout-multiplier 3 \
             -j 2 \
-            --no-times
+            --no-times \
+            -- -- --include-ignored
       - name: Summarize full mutation results
         if: always()
         shell: bash

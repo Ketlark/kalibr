@@ -14,15 +14,13 @@ use kalibr_core::metrics::{
     MetricsError, UNKNOWN_LANE, collect_deliveries, compute_retro, compute_stats,
 };
 
-mod common;
-
-use common::TempRepo;
+use crate::common::TempRepo;
 
 /// Commit all changes with fixed author & committer timestamps (Unix seconds, UTC).
 fn commit_at(repo: &TempRepo, unix_ts: u64, message: &str) -> String {
     repo.git(&["add", "-A"]);
     let date = format!("{unix_ts} +0000");
-    let out = common::git_command()
+    let out = crate::common::git_command()
         .env("GIT_CONFIG_GLOBAL", repo.git_config_path())
         .env("GIT_AUTHOR_DATE", &date)
         .env("GIT_COMMITTER_DATE", &date)
@@ -47,6 +45,7 @@ fn commit_at(repo: &TempRepo, unix_ts: u64, message: &str) -> String {
 }
 
 #[test]
+#[ignore = "slow"]
 fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     let repo = TempRepo::new();
     let now: u64 = 1_750_000_000;
@@ -136,7 +135,7 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
     commit_at(&repo, now - 1000, "chore: side commit");
     repo.git(&["checkout", "-q", "main"]);
     let merge_date = format!("{} +0000", now - 500);
-    let merge = common::git_command()
+    let merge = crate::common::git_command()
         .env("GIT_CONFIG_GLOBAL", repo.git_config_path())
         .env("GIT_AUTHOR_DATE", &merge_date)
         .env("GIT_COMMITTER_DATE", &merge_date)
@@ -422,6 +421,7 @@ fn stats_and_retro_survive_control_bytes_in_paths_and_messages() {
 /// `git cat-file --batch` answers while it reads: a request stream above the stdin pipe buffer
 /// whose answers overflow the stdout pipe buffer deadlocked when requests were written first.
 #[test]
+#[ignore = "slow"]
 fn read_git_blobs_drains_stdout_while_writing_thousands_of_requests() {
     let repo = TempRepo::new();
     let fiche = "docs/work-items/A-VERY-LONG-WORK-ITEM-ID-FOR-THE-PIPE-BUFFER.md";

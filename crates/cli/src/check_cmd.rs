@@ -13,13 +13,13 @@ pub fn check(repo: &Path, json: bool, since: Option<&str>) -> Result<ExitCode> {
     };
 
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
         for finding in &report.findings {
-            let _ = write_line(&format_finding(finding));
+            write_line(&format_finding(finding));
         }
         let status = if report.ok { "passed" } else { "FAILED" };
-        let _ = write_line(&format!(
+        write_line(&format!(
             "check {status}: {}, {}",
             plural(report.errors, "error"),
             plural(report.warnings, "warning")

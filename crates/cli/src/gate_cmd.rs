@@ -7,40 +7,36 @@ use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput, run_gate};
 
 use crate::output::{Envelope, write_err_line, write_json};
 
-pub fn gate(repo: &Path, json: bool, base: Option<&str>) -> Result<ExitCode> {
-    let config = ProjectConfig::load(repo)?;
-    let output = if json {
+/// Capture the gate's output for `--json` (it must not pollute stdout), else show it live.
+pub fn gate_output(json: bool) -> GateOutput {
+    if json {
         GateOutput::Capture {
             tail_bytes: DEFAULT_TAIL_BYTES,
         }
     } else {
         GateOutput::Inherit
-    };
+    }
+}
 
-    let report = run_gate(repo, &config, base, output)?;
+pub fn gate(repo: &Path, json: bool, base: Option<&str>) -> Result<ExitCode> {
+    let config = ProjectConfig::load(repo)?;
+    let report = run_gate(repo, &config, base, gate_output(json))?;
 
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
-        let summary = if report.passed {
-            format!("gate passed in {} ms", report.duration_ms)
-        } else if let Some(code) = report.exit_code {
-            format!("gate FAILED (exit {code}) in {} ms", report.duration_ms)
-        } else {
-            format!("gate FAILED (signal) in {} ms", report.duration_ms)
-        };
-        let _ = write_err_line(&summary);
+        let ms = report.duration_ms;
+        write_err_line(&match (report.passed, report.exit_code) {
+            (true, _) => format!("gate passed in {ms} ms"),
+            (false, Some(code)) => format!("gate FAILED (exit {code}) in {ms} ms"),
+            (false, None) => format!("gate FAILED (signal) in {ms} ms"),
+        });
     }
 
-    let exit_code = if report.passed {
+    Ok(if report.passed {
         ExitCode::SUCCESS
     } else {
-        let code = match report.exit_code {
-            Some(c) if (1..=255).contains(&c) => u8::try_from(c).unwrap_or(1),
-            _ => 1,
-        };
-        ExitCode::from(code)
-    };
-
-    Ok(exit_code)
+        let code = report.exit_code.and_then(|c| u8::try_from(c).ok());
+        ExitCode::from(code.filter(|&c| c != 0).unwrap_or(1))
+    })
 }

@@ -211,7 +211,7 @@ finish_mode    = "merge"                # "merge" (solo, local) | "pr" (team, re
 # metrics_file is still accepted for v1 compatibility but unused (stats read Git trailers + numstat)
 
 [gate]
-command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -- --include-ignored"
 
 [review]
 cross_family = true                     # reviewer should come from another model family
@@ -417,8 +417,10 @@ Contributions are welcome, from humans and agents alike.
    ```sh
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets -- -D warnings
-   cargo test --workspace
+   cargo test --workspace -- --include-ignored
    ```
+
+   Plain `cargo test --workspace` runs the fast tier only (scenarios marked `#[ignore = "slow"]` are skipped).
 
 4. Use [Conventional Commits](https://www.conventionalcommits.org/). A delivery commit removes the work-item file and carries `Work-Item: <ID>` (this repository's configured trailer).
 

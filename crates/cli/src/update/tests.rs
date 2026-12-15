@@ -7,9 +7,8 @@ use std::time::{Duration, Instant};
 
 use super::notice::{
     CONSENT_PROMPT_TIMEOUT, InstallMethod, NoticeInput, SubcommandKind, UPDATE_CHECK_INTERVAL_SECS,
-    detect_install_method, format_timestamp, is_check_due, notice_eligible, parse_timestamp,
-    prompt_update_consent_with_timeout, read_last_check, state_dir_from_env, updater_filename,
-    updater_path_next_to, write_last_check,
+    detect_install_method, is_check_due, notice_eligible, prompt_update_consent_with_timeout,
+    read_last_check, state_dir_from_env, updater_filename, updater_path_next_to, write_last_check,
 };
 use super::version::{
     PreId, UpdateEvaluation, Version, evaluate_update, parse_ls_remote_tags, parse_release_tag,
@@ -409,13 +408,6 @@ fn state_dir_resolution_and_timestamp_round_trip() {
         state_dir_from_env(true, None, Some(OsStr::new("C:\\Users\\u")), None),
         None
     );
-
-    assert_eq!(
-        parse_timestamp(&format_timestamp(1_765_000_000)),
-        Some(1_765_000_000)
-    );
-    assert_eq!(parse_timestamp("not-a-number"), None);
-    assert_eq!(parse_timestamp(""), None);
 
     let dir = LocalTempDir::new("update-state");
     let state_file = dir.path.join("nested").join("last-update-check");

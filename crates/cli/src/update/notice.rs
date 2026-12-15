@@ -2,7 +2,6 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,8 +14,6 @@ pub const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 pub const UPDATE_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CONSENT_PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const STATE_FILE_NAME: &str = "last-update-check";
-
-static NEXT_STATE_TMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,14 +111,6 @@ pub fn current_state_file() -> Option<PathBuf> {
     Some(dir.join(STATE_FILE_NAME))
 }
 
-pub fn parse_timestamp(raw: &str) -> Option<u64> {
-    raw.trim().parse::<u64>().ok()
-}
-
-pub fn format_timestamp(now_unix: u64) -> String {
-    format!("{now_unix}\n")
-}
-
 /// Read the last-check timestamp, returning `Ok(None)` only when the file does not exist.
 /// Symlinks, non-regular files, permission errors, and malformed contents return `Err`.
 pub fn read_last_check(path: &Path) -> io::Result<Option<u64>> {
@@ -137,7 +126,7 @@ pub fn read_last_check(path: &Path) -> io::Result<Option<u64>> {
         Err(err) => return Err(err),
     }
     let raw = fs::read_to_string(path)?;
-    let ts = parse_timestamp(&raw).ok_or_else(|| {
+    let ts = raw.trim().parse::<u64>().map_err(|_| {
         io::Error::new(
             ErrorKind::InvalidData,
             "invalid update-check timestamp in state file",
@@ -172,37 +161,20 @@ pub fn write_last_check(path: &Path, now_unix: u64) -> io::Result<()> {
         Err(err) => return Err(err),
     }
 
-    let (tmp_path, mut file) = loop {
-        let seq = NEXT_STATE_TMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(
-            ".{STATE_FILE_NAME}.{}.{seq}.tmp",
-            std::process::id()
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => break (candidate, file),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
-        }
-    };
-
-    let write_res = file
-        .write_all(format_timestamp(now_unix).as_bytes())
-        .and_then(|()| file.flush());
-    drop(file);
-    if let Err(err) = write_res {
+    // A stale temporary file (crashed run, reused PID) is removed, never followed.
+    let tmp_path = parent.join(format!(".{STATE_FILE_NAME}.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    let result = writeln!(file, "{now_unix}")
+        .and_then(|()| file.flush())
+        .and_then(|()| fs::rename(&tmp_path, path));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return Err(err);
     }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    result
 }
 
 pub const fn updater_filename() -> &'static str {

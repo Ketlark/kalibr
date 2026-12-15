@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+autotests = false
 description = "CLI and MCP server for kalibr — Git-native, model-agnostic delivery engine."
 
 [lints]
@@ -19,3 +20,7 @@ clap = { workspace = true }
 kalibr-core = { path = "../core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

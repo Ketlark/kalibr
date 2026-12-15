@@ -41,7 +41,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kalibr_core::config::CONFIG_FILE_NAME;
-use kalibr_core::git::scrub_git_env;
+use kalibr_core::git::{git_program, scrub_git_env};
 use serde_json::Value;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -114,7 +114,7 @@ fn isolate_command(cmd: &mut Command) {
 /// Construct a `git` [`Command`] with [`scrub_git_env`] applied and system/global config
 /// neutralized.
 pub fn git_command() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program());
     isolate_command(&mut cmd);
     cmd
 }

@@ -32,12 +32,12 @@ use serde::Serialize;
 use crate::config::{CONFIG_FILE_NAME, FinishMode, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::gate::{GateOutput, GateReport};
-use crate::git::{ensure_worktree_root, is_valid_trailer_token};
+use crate::git::{GitPaths, check_trailer_config, open_worktree};
 use crate::review::{ReviewStatus, WorkTreeSnapshot};
 use crate::work_item::{Board, work_items_dir_problem};
 
+pub use validate::validate_commit_message;
 use validate::{Failure, ReviewTrailers, default_hint};
-pub use validate::{find_trailer_injection, validate_commit_message};
 
 /// The strictly ordered steps of a finish. There is no rebase step: finish never rewrites
 /// history, a branch that is behind its base is refused in `PreFlight`.
@@ -231,21 +231,15 @@ pub fn finish(
     request: &FinishRequest<'_>,
     gate_output: GateOutput,
 ) -> Result<FinishReport> {
-    let invalid = |message: String| Error::InvalidConfig {
-        path: repo_root.join(CONFIG_FILE_NAME),
-        message,
-    };
-    if !is_valid_trailer_token(&config.trailer) {
-        return Err(invalid(format!(
-            "`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{}`",
-            config.trailer
-        )));
+    check_trailer_config(repo_root, &config.trailer)?;
+    if let Some(message) = work_items_dir_problem(&config.work_items_dir) {
+        return Err(Error::InvalidConfig {
+            path: repo_root.join(CONFIG_FILE_NAME),
+            message,
+        });
     }
-    if let Some(problem) = work_items_dir_problem(&config.work_items_dir) {
-        return Err(invalid(problem));
-    }
-    let top = ensure_worktree_root(repo_root)?;
-    Ok(Run::new(top, config, request, gate_output).run())
+    let (top, paths) = open_worktree(repo_root)?;
+    Ok(Run::new(top, paths, config, request, gate_output).run())
 }
 
 /// The detail of a step that succeeded.
@@ -254,6 +248,7 @@ type StepResult = std::result::Result<String, Failure>;
 /// State of one finish: the request, what `PreFlight` pinned, and the progress so far.
 struct Run {
     top: PathBuf,
+    paths: GitPaths,
     config: ProjectConfig,
     work_item: String,
     message: String,
@@ -270,6 +265,8 @@ struct Run {
     /// The working tree as `PreFlight` saw it; the gate compares its own capture with it.
     candidate: Option<WorkTreeSnapshot>,
     candidate_tree: String,
+    /// Tree of what was staged when `PreFlight` captured the candidate.
+    staged_tree: Option<String>,
     /// `candidate_tree` minus the work item: what the delivery commit must hold.
     expected_tree: String,
     commit_paths: Vec<String>,
@@ -285,6 +282,7 @@ struct Run {
 impl Run {
     fn new(
         top: PathBuf,
+        paths: GitPaths,
         config: &ProjectConfig,
         request: &FinishRequest<'_>,
         gate_output: GateOutput,
@@ -292,6 +290,7 @@ impl Run {
         let text = String::new;
         Self {
             top,
+            paths,
             config: config.clone(),
             work_item: request.work_item_id.to_string(),
             message: request.message.to_string(),
@@ -306,6 +305,7 @@ impl Run {
             remote: text(),
             candidate: None,
             candidate_tree: text(),
+            staged_tree: None,
             expected_tree: text(),
             commit_paths: Vec::new(),
             review_status: None,

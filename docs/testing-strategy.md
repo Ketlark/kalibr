@@ -32,27 +32,28 @@
 | Mutation score — full-workspace (`--test-workspace=true`) | **83.8%** caught-only (`145/173`), **84.0%** incl. 2 timeouts (`147/175`) | 28 true survivors, 145 caught, 19 unviable, 2 timeouts |
 | Mutation score — excluding 4 equivalent/platform-gated survivors | **85.8%** caught-only (`145/169`), **86.0%** incl. 2 timeouts (`147/171`) | 24 actionable gaps remaining (see §3.3) |
 
-### 2.3 Current Warm Baseline and Budget (2026-12-15, `CORE-METRICS-HARDENING`)
+### 2.3 Current Warm Baseline and Budget (2026-12-15, `CORE-SIMPLIFY-AUDIT`)
 
-The suite grew from 80 to 357 tests across the delivery, review, finish, check, metrics and MCP slices. The **10 s** budget of §2.1 no longer holds and is replaced by a **20 s** warm local budget (`AGENTS.md`). Measured with `cargo test --workspace` (warm build, `--no-run` first), macOS arm64, 10 cores, shared machine at load average ~13; minimum of 3 runs of each binary's `finished in`:
+Before this lot the suite ran as 20 test binaries one after the other: **16.5–17.3 s** warm (`cargo test --workspace`, macOS arm64, 10 cores, shared machine at load average ~12). Three causes, measured: cargo's sequential binary execution (running all binaries concurrently alone only reached 9.4 s), ~4,600 `git` spawns at ~11 ms each, half of it the macOS `/usr/bin/git` `xcrun` shim (`<git --exec-path>/git` costs ~4.8 ms; even `/bin/echo` costs ~1.9 ms on this machine), and duplicated real-Git scenarios in the CLI tests. Changes:
 
-| Binary | Tests | Min (s) | Binary | Tests | Min (s) |
-| --- | --- | --- | --- | --- | --- |
-| `kalibr` unit | 43 | 0.04 | `kalibr-core` unit | 119 | 0.05 |
-| `check_cli` | 5 | 0.31 | `check` | 26 | 0.90 |
-| `commands_cli` | 6 | 0.34 | `finish` | 36 | 4.01 |
-| `contracts` | 5 | 2.03 | `gate` | 9 | 0.17 |
-| `finish_cli` | 6 | 0.96 | `git_timeout` | 2 | 0.07 |
-| `gate_cli` | 9 | 0.01 | `invariants` | 9 | 0.05 |
-| `json_robustness` | 6 | 0.02 | `metrics` | 5 | 0.77 |
-| `mcp_stdio` | 3 | 2.26 | `review` | 16 | 2.20 |
-| `review_cli` | 5 | 0.51 | `work_items` | 31 | 0.60 |
-| `update_cli` | 4 | 0.85 | `work_items_cli` | 12 | 0.34 |
+- **One integration binary per crate** (`crates/{core,cli}/tests/main.rs`, `autotests = false`): libtest runs every scenario of a crate in parallel. Adding threads beyond the core count gains nothing; the suite is bound by process creation.
+- **Fewer `git` spawns per operation**: one `rev-parse` probe for the work-tree root and storage paths, one for HEAD state and in-progress operations in `finish`, and `git log` before any unborn-HEAD probe on board loads (core suite: 3,688 → 3,245 spawns).
+- **`git::git_program()`** resolves `<git --exec-path>/git` once per process on macOS when `PATH` resolves `git` to the `/usr/bin/git` shim (plain `git` otherwise, so wrappers and Git for Windows' `cmd/git.exe` `PATH` setup are kept); the test harnesses use the same program.
+- **No duplicated CLI scenarios**: `finish_cli.rs` feeds its real outputs to `contracts.rs::check_finish_contract` instead of `contracts.rs` running three more finishes; the failing-gate MCP session is merged into the bad-input session; the release-selection matrix of `update_cli.rs` is owned by the `src/update/tests.rs` unit tests.
+- **Two tiers**: a real-boundary scenario that takes 150 ms or more alone (`--test-threads=1`) is `#[ignore = "slow"]` (67 tests: 52 core, 15 CLI; the merge happy path of `finish` stays in the fast tier as its smoke test). `.delivery.toml`, CI (`ci.yml`), coverage and mutation runs pass `-- --include-ignored`.
+- `kalibr-core` sets `doctest = false` (no doctests; the empty rustdoc pass cost ~0.2 s per run).
 
-Sum of per-binary minima **16.5 s**; wall `/usr/bin/time -p` of the whole command **17.4 s** (min of 3: 23.4, 17.4, 17.4 s; the first run still paid cache warm-up). Rationale for raising the budget instead of cutting tests:
+Measured warm, minimum of 3 runs, same machine and load:
 
-- Cargo runs test binaries sequentially, and 70 % of the time sits in five binaries (`finish` 4.0, `mcp_stdio` 2.3, `review` 2.2, `contracts` 2.0, `finish_cli` 1.0) whose tests are the real-boundary owners of the finish, review and delivery-loop behaviours (several `kalibr` + `git` process spawns per test, no sleeps). Reaching 10 s would mean dropping or merging behaviour owners, which `AGENTS.md` forbids without a named replacement.
-- CI keeps its own advisory warn thresholds (8 s Ubuntu/macOS, 15 s Windows, `ci.yml`); they measure runner wall time and are unchanged.
+| Binary | Fast tier: tests (ignored), `finished in` | Both tiers: tests, `finished in` |
+| --- | --- | --- |
+| `kalibr` unit | 43, 0.04 s | 43, 0.04 s |
+| `kalibr` integration | 46 (14), 0.50 s | 60, 1.46 s |
+| `kalibr-core` unit | 118, 0.05 s | 118, 0.05 s |
+| `kalibr-core` integration | 84 (51), 0.87 s | 135, 3.82 s |
+| **Wall, whole command** | **1.58 s** (was 16.5–17.3 s) | **5.46 s** |
+
+Budgets (`AGENTS.md`): **2 s** warm for `cargo test --workspace` (fast tier), **8 s** with `-- --include-ignored`. CI keeps its advisory warn thresholds (8 s Ubuntu/macOS, 15 s Windows), now measured on both tiers.
 
 ### 2.2 Test Inventory (All 80 Tests)
 

@@ -1,0 +1,13 @@
+//! Single integration-test binary for `kalibr-core`: one process, so libtest runs every
+//! scenario of every module in parallel instead of one binary after another.
+
+mod common;
+
+mod check;
+mod finish;
+mod gate;
+mod git_timeout;
+mod invariants;
+mod metrics;
+mod review;
+mod work_items;

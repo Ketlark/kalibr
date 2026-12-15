@@ -1,5 +1,4 @@
 use crate::config::FinishMode;
-use crate::git::git_paths;
 use crate::review::WorkTreeSnapshot;
 use crate::work_item::{Board, portable_path};
 
@@ -18,6 +17,14 @@ const OPERATION_MARKERS: [&str; 5] = [
     "REVERT_HEAD",
 ];
 
+/// What [`Run::probe`] reads.
+pub(super) struct Probe {
+    /// `(full ref HEAD is on, commit oid)`; the ref is `HEAD` itself when detached.
+    pub(super) head: (String, String),
+    /// The marker of a Git operation in progress, if any.
+    pub(super) in_progress: Option<&'static str>,
+}
+
 impl Run {
     pub(super) fn pre_flight(&mut self) -> StepResult {
         validate_commit_message(&self.message)
@@ -32,7 +39,8 @@ impl Run {
             "no `[gate]` configured: finish refuses to close an item without running it".into()
         })?;
 
-        let (head_ref, head_oid) = self.head_state()?;
+        let probe = self.probe()?;
+        let (head_ref, head_oid) = probe.head;
         ensure(
             head_ref.starts_with("refs/heads/"),
             R::HeadUnavailable,
@@ -52,7 +60,7 @@ impl Run {
             format!("pr mode: `{}` is the base branch", short(&self.head_ref))
         })?;
 
-        if let Some(marker) = self.operation_in_progress()? {
+        if let Some(marker) = probe.in_progress {
             let why = format!("a Git operation is in progress in this worktree ({marker})");
             return Err(Failure::new(R::OperationInProgress, why));
         }
@@ -103,18 +111,32 @@ impl Run {
         ))
     }
 
-    /// The marker of a Git operation in progress in this worktree, if any.
-    pub(super) fn operation_in_progress(&self) -> Result<Option<&'static str>, Failure> {
+    /// Where `HEAD` points and which Git operation is in progress in this worktree, from one
+    /// `git rev-parse --git-path <markers>... HEAD --symbolic-full-name HEAD`. It fails as a
+    /// whole when `HEAD` has no commit.
+    pub(super) fn probe(&self) -> Result<Probe, Failure> {
         let mut args = vec!["rev-parse"];
         for marker in OPERATION_MARKERS {
             args.extend(["--git-path", marker]);
         }
-        let paths = self.git_ok(&args)?;
-        let busy = paths
-            .lines()
+        args.extend(["HEAD", "--symbolic-full-name", "HEAD"]);
+        let run = self.git(&args)?;
+        let lines: Vec<&str> = run.stdout.lines().collect();
+        let [markers @ .., oid, name] = lines.as_slice() else {
+            return Err(Failure::new(R::HeadUnavailable, "HEAD has no commit yet"));
+        };
+        if !run.success() || markers.len() != OPERATION_MARKERS.len() {
+            return Err(Failure::new(R::HeadUnavailable, "HEAD has no commit yet"));
+        }
+        let in_progress = markers
+            .iter()
             .zip(OPERATION_MARKERS)
-            .find(|(path, _)| self.top.join(path).exists());
-        Ok(busy.map(|(_, marker)| marker))
+            .find(|(path, _)| self.top.join(path).exists())
+            .map(|(_, marker)| marker);
+        Ok(Probe {
+            head: (name.to_string(), oid.to_string()),
+            in_progress,
+        })
     }
 
     /// No unresolved conflict and no index entry that hides the working tree from Git.
@@ -167,8 +189,7 @@ impl Run {
     /// paths of the delivery commit.
     fn capture_candidate(&mut self) -> Result<(), Failure> {
         let git = |e: crate::error::Error| Failure::git(&e);
-        let paths = git_paths(&self.top).map_err(git)?;
-        let candidate = WorkTreeSnapshot::capture(&self.top, &paths).map_err(git)?;
+        let candidate = WorkTreeSnapshot::capture(&self.top, &self.paths).map_err(git)?;
 
         let restaged = candidate.restaged_paths(&self.head_oid).map_err(git)?;
         ensure(restaged.is_empty(), R::PartiallyStaged, || {
@@ -198,6 +219,7 @@ impl Run {
         })?;
 
         self.candidate_tree = candidate.tree().to_string();
+        self.staged_tree = candidate.staged_tree().map_err(git)?.map(str::to_string);
         self.expected_tree = candidate.without(&self.item_path).map_err(git)?;
         changed.push(self.item_path.clone());
         changed.sort();

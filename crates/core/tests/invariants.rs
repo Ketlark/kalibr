@@ -4,14 +4,12 @@
 //! Guard 2: process-spawn confinement and git-env scrubbing (lexical source scan of `src/`).
 //! Guard 4: self-board hygiene. Guard 3 (JSON wire contract) lives in `crates/cli/tests/contracts.rs`.
 
-mod common;
-
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use common::TempDir;
+use crate::common::TempDir;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
 use kalibr_core::work_item::{

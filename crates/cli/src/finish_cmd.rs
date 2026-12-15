@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::finish::{FinishReport, FinishRequest, finish as run_finish};
-use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput};
 
+use crate::gate_cmd::gate_output;
 use crate::output::{Envelope, write_err_line, write_json, write_line};
 
 /// Exit `0` when the finish (or its dry run) succeeded, `1` when a step failed. A failed step is
@@ -27,17 +27,10 @@ pub fn finish(
         message: &message,
         dry_run,
     };
-    let gate_output = if json {
-        GateOutput::Capture {
-            tail_bytes: DEFAULT_TAIL_BYTES,
-        }
-    } else {
-        GateOutput::Inherit
-    };
-    let report = run_finish(repo, &config, &request, gate_output)?;
+    let report = run_finish(repo, &config, &request, gate_output(json))?;
 
     if json {
-        let _ = write_json(&Envelope::ok(&report));
+        write_json(&Envelope::ok(&report));
     } else {
         print_report(&report);
     }
@@ -60,14 +53,14 @@ fn print_report(report: &FinishReport) {
             }
             _ => format!("{:<11} {}", step.status.as_str(), step.step.as_str()),
         };
-        let _ = write_line(&line);
+        write_line(&line);
     }
     if report.success {
-        let _ = write_line(&report.message);
+        write_line(&report.message);
         return;
     }
-    let _ = write_err_line(&format!("error: {}", report.message));
+    write_err_line(&format!("error: {}", report.message));
     if let Some(hint) = &report.recovery_hint {
-        let _ = write_err_line(&format!("hint: {hint}"));
+        write_err_line(&format!("hint: {hint}"));
     }
 }

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{TempDir, TempRepo, kalibr, parse_json};
+use crate::common::{TempDir, TempRepo, kalibr, parse_json};
 
 const CLEAN_CONFIG: &str = r#"work_items_dir = "docs/work-items"
 trailer = "Work-Item"
@@ -80,6 +78,7 @@ fn check_exits_zero_with_warnings_only() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn check_exits_one_with_errors_while_emitting_ok_envelope() {
     let repo = new_clean();
     // Remove [gate] to produce a gate_missing error.

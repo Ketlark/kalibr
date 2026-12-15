@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::gate::run_gate;
 use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
-use crate::review::{ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
+use crate::review::{Pinned, ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
 
 use super::validate::{
     Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
@@ -38,16 +38,6 @@ impl Run {
             format!("git {} failed: {}", args.join(" "), run.diagnostic())
         })?;
         Ok(run.stdout)
-    }
-
-    /// `(full ref HEAD is on, commit oid)`; the ref is `HEAD` itself when detached.
-    pub(super) fn head_state(&self) -> Result<(String, String), Failure> {
-        let run = self.git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?;
-        let mut lines = run.stdout.lines();
-        match (run.success(), lines.next(), lines.next()) {
-            (true, Some(oid), Some(name)) => Ok((name.to_string(), oid.to_string())),
-            _ => Err(Failure::new(R::HeadUnavailable, "HEAD has no commit yet")),
-        }
     }
 
     /// Copy-pasteable undo of the delivery commit: the branch moves back to the old `HEAD`, the
@@ -95,71 +85,99 @@ impl Run {
     /// What the gate changed, in words (empty when nothing).
     fn gate_changes(&mut self) -> Vec<String> {
         let mut changes = Vec::new();
-        if self.head_state().ok() != Some((self.head_ref.clone(), self.head_oid.clone())) {
-            changes.push("HEAD moved or switched branch".to_string());
-        }
-        match self.operation_in_progress() {
-            Ok(None) => {}
-            Ok(Some(marker)) => {
-                changes.push(format!("a Git operation is now in progress ({marker})"))
+        let pinned_head = (self.head_ref.clone(), self.head_oid.clone());
+        match self.probe() {
+            Ok(probe) => {
+                if probe.head != pinned_head {
+                    changes.push("HEAD moved or switched branch".to_string());
+                }
+                if let Some(marker) = probe.in_progress {
+                    changes.push(format!("a Git operation is now in progress ({marker})"));
+                }
             }
-            Err(failure) => changes.push(failure.message),
+            Err(_) => changes.push("HEAD moved or switched branch".to_string()),
         }
         match self.submodule_changes() {
             Ok(paths) if paths.is_empty() => {}
             Ok(paths) => changes.push(submodule_message(&paths)),
             Err(failure) => changes.push(failure.message),
         }
+        // A gate can repoint the checkout's `.git` file at other storage: the pinned index would
+        // then no longer be the one `git add -A` writes.
+        match git_paths(&self.top) {
+            Ok(paths) if paths == self.paths => {}
+            Ok(_) => {
+                changes.push(
+                    "the checkout now uses other Git storage (index or object database)"
+                        .to_string(),
+                );
+                return changes;
+            }
+            Err(e) => {
+                changes.push(format!("the Git storage could not be re-read: {e}"));
+                return changes;
+            }
+        }
         // The post-gate snapshot replaces the pre-flight one: the review check judges it.
         let before = self.candidate.take();
-        let after =
-            git_paths(&self.top).and_then(|paths| WorkTreeSnapshot::capture(&self.top, &paths));
-        match (after, before) {
-            (Ok(after), before) => {
-                if let Some(before) = before.filter(|_| after.tree() != self.candidate_tree) {
-                    let named = match after.changed_since(&before) {
-                        Ok(paths) => list_names(&paths),
-                        Err(e) => e.to_string(),
-                    };
-                    changes.push(format!("the working tree changed: {named}"));
-                }
-                // Staging different content and restoring the file leaves the tree alone, but
-                // `git add -A` would now replace what was staged.
-                match after.restaged_paths(&self.head_oid) {
-                    Ok(paths) if paths.is_empty() => {}
-                    Ok(paths) => changes.push(format!(
-                        "staged content differs from the working tree: {}",
-                        list_names(&paths)
-                    )),
-                    Err(e) => changes.push(format!("the index could not be re-read: {e}")),
-                }
-                self.candidate = Some(after);
+        let after = match WorkTreeSnapshot::capture(&self.top, &self.paths) {
+            Ok(after) => after,
+            Err(e) => {
+                changes.push(format!("the working tree could not be re-read: {e}"));
+                return changes;
             }
-            (Err(e), _) => changes.push(format!("the working tree could not be re-read: {e}")),
+        };
+        let tree_unchanged = after.tree() == self.candidate_tree;
+        if let Some(before) = before.filter(|_| !tree_unchanged) {
+            let named = match after.changed_since(&before) {
+                Ok(paths) => list_names(&paths),
+                Err(e) => e.to_string(),
+            };
+            changes.push(format!("the working tree changed: {named}"));
         }
+        // Staging different content and restoring the file leaves the tree alone, but
+        // `git add -A` would now replace what was staged. The answer only depends on `HEAD`,
+        // the staged tree and the tree: when both trees are the ones `PreFlight` checked, it is
+        // still the empty answer `PreFlight` got.
+        let restaged = after.staged_tree().and_then(|staged| {
+            if tree_unchanged && staged == self.staged_tree.as_deref() {
+                Ok(Vec::new())
+            } else {
+                after.restaged_paths(&self.head_oid)
+            }
+        });
+        match restaged {
+            Ok(paths) if paths.is_empty() => {}
+            Ok(paths) => changes.push(format!(
+                "staged content differs from the working tree: {}",
+                list_names(&paths)
+            )),
+            Err(e) => changes.push(format!("the index could not be re-read: {e}")),
+        }
+        self.candidate = Some(after);
         changes
     }
 
     // ----- ReviewCheck -------------------------------------------------------------------
 
     pub(super) fn review_check(&mut self) -> StepResult {
-        let Some(board) = self.board.as_ref() else {
+        let (Some(board), Some(candidate)) = (self.board.as_ref(), self.candidate.take()) else {
             return Err(Failure::new(
                 R::ReviewUnavailable,
-                "the backlog was not loaded",
+                "the backlog or the working tree was not loaded",
             ));
         };
-        let (base, base_oid) = (Some(self.base_ref.as_str()), Some(self.base_oid.as_str()));
-        let report = check_review_policy_in(
-            &self.top,
+        // PreFlight proved the pinned base an ancestor of the pinned HEAD (and in a real run the
+        // gate check proved HEAD unmoved): the pinned base is the merge base.
+        let pinned = Pinned {
+            top: &self.top,
+            paths: &self.paths,
             board,
-            &self.config,
-            &self.work_item,
-            base,
-            base_oid,
-            self.candidate.take(),
-        )
-        .map_err(|e| Failure::new(R::ReviewUnavailable, e.to_string()))?;
+            base: &self.base_ref,
+            merge_base: &self.base_oid,
+        };
+        let report = check_review_policy_in(&pinned, &self.config, &self.work_item, candidate)
+            .map_err(|e| Failure::new(R::ReviewUnavailable, e.to_string()))?;
         // The verdict only counts for the tree that will be committed: the snapshot judged is
         // the one finish pinned (it was compared after the gate), checked again here.
         ensure(

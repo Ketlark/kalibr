@@ -6,7 +6,7 @@ finish_mode = "merge"
 metrics_file = ".kalibr/deliveries.jsonl"
 
 [gate]
-command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -- --include-ignored"
 
 [review]
 cross_family = true

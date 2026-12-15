@@ -1,5 +1,6 @@
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -67,106 +68,10 @@ pub fn run_gate_with_grace(
 
     let (status, stdout_tail, stdout_truncated, stderr_tail, stderr_truncated) = match output {
         GateOutput::Inherit => {
-            let status = child.wait().map_err(|err| GateError::Io {
-                message: format!("failed waiting for gate process: {err}"),
-            })?;
+            let status = wait_gate(&mut child)?;
             (status, String::new(), false, String::new(), false)
         }
-        GateOutput::Capture { tail_bytes } => {
-            let stdout = child.stdout.take().ok_or_else(|| GateError::Io {
-                message: "missing captured stdout pipe".to_string(),
-            })?;
-            let stderr = child.stderr.take().ok_or_else(|| GateError::Io {
-                message: "missing captured stderr pipe".to_string(),
-            })?;
-
-            let stdout_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
-            let stderr_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
-            let (tx, rx) = mpsc::channel();
-
-            let stdout_buf_reader = Arc::clone(&stdout_buf);
-            let tx_out = tx.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("kalibr-gate-stdout".to_string())
-                .spawn(move || {
-                    let res = read_tail_into(stdout, &stdout_buf_reader);
-                    let _ = tx_out.send((StreamKind::Stdout, res));
-                })
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(GateError::Io {
-                    message: format!("failed spawning stdout reader thread: {err}"),
-                }
-                .into());
-            }
-
-            let stderr_buf_reader = Arc::clone(&stderr_buf);
-            if let Err(err) = std::thread::Builder::new()
-                .name("kalibr-gate-stderr".to_string())
-                .spawn(move || {
-                    let res = read_tail_into(stderr, &stderr_buf_reader);
-                    let _ = tx.send((StreamKind::Stderr, res));
-                })
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(GateError::Io {
-                    message: format!("failed spawning stderr reader thread: {err}"),
-                }
-                .into());
-            }
-
-            // Wait for the direct child process first so a background grandchild that
-            // inherited stdout/stderr does not hang Capture mode indefinitely.
-            let status = child.wait().map_err(|err| GateError::Io {
-                message: format!("failed waiting for gate process: {err}"),
-            })?;
-
-            let deadline = Instant::now() + drain_grace;
-            let mut stdout_done = false;
-            let mut stderr_done = false;
-            while !(stdout_done && stderr_done) {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                match rx.recv_timeout(remaining) {
-                    Ok((StreamKind::Stdout, res)) => {
-                        stdout_done = true;
-                        if let Err(err) = res {
-                            return Err(GateError::Io {
-                                message: format!("failed reading gate stdout: {err}"),
-                            }
-                            .into());
-                        }
-                    }
-                    Ok((StreamKind::Stderr, res)) => {
-                        stderr_done = true;
-                        if let Err(err) = res {
-                            return Err(GateError::Io {
-                                message: format!("failed reading gate stderr: {err}"),
-                            }
-                            .into());
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-
-            let (stdout_tail, stdout_buf_truncated) = snapshot_tail(&stdout_buf, "stdout")?;
-            let (stderr_tail, stderr_buf_truncated) = snapshot_tail(&stderr_buf, "stderr")?;
-            let stdout_truncated = stdout_buf_truncated || !stdout_done;
-            let stderr_truncated = stderr_buf_truncated || !stderr_done;
-
-            (
-                status,
-                stdout_tail,
-                stdout_truncated,
-                stderr_tail,
-                stderr_truncated,
-            )
-        }
+        GateOutput::Capture { tail_bytes } => capture_tails(&mut child, tail_bytes, drain_grace)?,
     };
 
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -184,9 +89,103 @@ pub fn run_gate_with_grace(
     })
 }
 
+#[derive(Clone, Copy)]
 enum StreamKind {
     Stdout,
     Stderr,
+}
+
+impl StreamKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+fn wait_gate(child: &mut Child) -> Result<ExitStatus> {
+    child.wait().map_err(|err| {
+        GateError::Io {
+            message: format!("failed waiting for gate process: {err}"),
+        }
+        .into()
+    })
+}
+
+/// Drain the child's piped stdout/stderr into bounded tail buffers on reader threads, wait for
+/// the child, then give the readers `drain_grace` to finish (a background grandchild holding the
+/// pipes open must not hang the gate). Returns `(status, stdout_tail, stdout_truncated,
+/// stderr_tail, stderr_truncated)`; a stream that did not finish draining counts as truncated.
+fn capture_tails(
+    child: &mut Child,
+    tail_bytes: usize,
+    drain_grace: Duration,
+) -> Result<(ExitStatus, String, bool, String, bool)> {
+    let missing = |name: &str| GateError::Io {
+        message: format!("missing captured {name} pipe"),
+    };
+    let stdout = child.stdout.take().ok_or_else(|| missing("stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| missing("stderr"))?;
+
+    let (tx, rx) = mpsc::channel();
+    let stdout_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
+    let stderr_buf = Arc::new(Mutex::new(TailBuffer::new(tail_bytes)));
+    let spawn_reader =
+        |kind: StreamKind, pipe: Box<dyn Read + Send>, buf: &Arc<Mutex<TailBuffer>>| {
+            let (buf, tx) = (Arc::clone(buf), tx.clone());
+            std::thread::Builder::new()
+                .name(format!("kalibr-gate-{}", kind.name()))
+                .spawn(move || {
+                    let _ = tx.send((kind, read_tail_into(pipe, &buf)));
+                })
+                .map(|_| ())
+                .map_err(|err| GateError::Io {
+                    message: format!("failed spawning {} reader thread: {err}", kind.name()),
+                })
+        };
+    let spawned = spawn_reader(StreamKind::Stdout, Box::new(stdout), &stdout_buf)
+        .and_then(|()| spawn_reader(StreamKind::Stderr, Box::new(stderr), &stderr_buf));
+    drop(tx);
+    if let Err(err) = spawned {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err.into());
+    }
+
+    // Wait for the direct child first, then bound the drain.
+    let status = wait_gate(child)?;
+
+    let deadline = Instant::now() + drain_grace;
+    let (mut stdout_done, mut stderr_done) = (false, false);
+    while !(stdout_done && stderr_done) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let Ok((kind, res)) = rx.recv_timeout(remaining) else {
+            break;
+        };
+        match kind {
+            StreamKind::Stdout => stdout_done = true,
+            StreamKind::Stderr => stderr_done = true,
+        }
+        if let Err(err) = res {
+            return Err(GateError::Io {
+                message: format!("failed reading gate {}: {err}", kind.name()),
+            }
+            .into());
+        }
+    }
+
+    let (stdout_tail, stdout_cut) = snapshot_tail(&stdout_buf, "stdout")?;
+    let (stderr_tail, stderr_cut) = snapshot_tail(&stderr_buf, "stderr")?;
+    Ok((
+        status,
+        stdout_tail,
+        stdout_cut || !stdout_done,
+        stderr_tail,
+        stderr_cut || !stderr_done,
+    ))
 }
 
 fn validate_gate_base(base: &str) -> Result<()> {

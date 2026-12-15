@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +84,8 @@ pub struct WorkTreeSnapshot {
     config: Vec<String>,
     /// A copy of the index as it was before `git add -A`: what is staged.
     staged_index: PathBuf,
+    /// Tree of `staged_index`, written on first use.
+    staged_tree: OnceCell<Option<String>>,
     tree: String,
     // Declared last: removed after nothing else needs it.
     _dir: ScratchDir,
@@ -135,6 +138,7 @@ impl WorkTreeSnapshot {
         let mut snapshot = Self {
             repo_root: repo_root.to_path_buf(),
             staged_index: dir.path().join("index.staged"),
+            staged_tree: OnceCell::new(),
             index,
             objects,
             alternates: alternate_entry(&paths.objects),
@@ -298,21 +302,36 @@ impl WorkTreeSnapshot {
     /// content differs from the staged one: `git add -A` would silently replace the staged
     /// version, so a caller that commits with it must refuse them.
     pub fn restaged_paths(&self, head: &str) -> Result<Vec<String>> {
-        // No index file when the repository has none yet: nothing is staged.
-        let staged = if self.staged_index.exists() {
-            let tree =
-                self.run_with(&self.staged_index, &self.alternates, &["write-tree"], None)?;
-            String::from_utf8_lossy(&tree).trim().to_string()
-        } else {
+        let Some(staged) = self.staged_tree()? else {
             return Ok(Vec::new());
         };
         if staged == self.tree {
             return Ok(Vec::new());
         }
-        let unstaged = self.diff_paths(&staged, &self.tree)?;
-        let mut paths = self.diff_paths(head, &staged)?;
+        let mut paths = self.diff_paths(head, staged)?;
+        if paths.is_empty() {
+            return Ok(paths);
+        }
+        let unstaged = self.diff_paths(staged, &self.tree)?;
         paths.retain(|path| unstaged.contains(path));
         Ok(paths)
+    }
+
+    /// Tree of what is staged (the index before `git add -A`); `None` when the repository has
+    /// no index file yet, so nothing is staged. [`Self::restaged_paths`] is a function of this
+    /// tree, [`Self::tree`] and `head` alone.
+    pub fn staged_tree(&self) -> Result<Option<&str>> {
+        if self.staged_tree.get().is_none() {
+            let tree = if self.staged_index.exists() {
+                let out =
+                    self.run_with(&self.staged_index, &self.alternates, &["write-tree"], None)?;
+                Some(String::from_utf8_lossy(&out).trim().to_string())
+            } else {
+                None
+            };
+            let _ = self.staged_tree.set(tree);
+        }
+        Ok(self.staged_tree.get().and_then(Option::as_deref))
     }
 
     /// Sorted paths that differ between `head` and the snapshot tree.

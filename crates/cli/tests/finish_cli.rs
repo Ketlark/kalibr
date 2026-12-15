@@ -6,9 +6,8 @@ use std::process::Output;
 
 use serde_json::Value;
 
-mod common;
-
-use common::{TempDir, TempRepo, git_command, kalibr};
+use crate::common::{TempDir, TempRepo, git_command, kalibr};
+use crate::contracts::check_finish_contract;
 
 const MESSAGE: &str = "feat(core): deliver the feature";
 
@@ -36,33 +35,16 @@ fn envelope(out: &Output) -> Value {
     }
 }
 
-fn keys(value: &Value) -> Vec<&str> {
-    let Some(map) = value.as_object() else {
-        panic!("not an object: {value}");
-    };
-    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    keys
+/// The exact schema-v1 shape (keys, types, step order, gate and integration objects) is owned
+/// by `contracts.rs`; these tests feed it real outputs and assert the values.
+fn assert_contract(value: &Value, success: bool, committed: bool) {
+    if let Err(msg) = check_finish_contract(value, success, committed) {
+        panic!("{msg}: {value}");
+    }
 }
 
-const DATA_KEYS: [&str; 14] = [
-    "commit",
-    "commit_paths",
-    "dry_run",
-    "failed_step",
-    "gate",
-    "integration",
-    "message",
-    "mode",
-    "reason",
-    "recovery_hint",
-    "review_status",
-    "steps",
-    "success",
-    "work_item",
-];
-
 #[test]
+#[ignore = "slow"]
 fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     let repo = feature_repo("merge", "exit 0");
     // The implementation is not committed: finish delivers it in the same commit.
@@ -94,11 +76,8 @@ fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
         Some("Why this matters.")
     );
     let value = envelope(&out);
-    assert_eq!(value["schema_version"], 1);
-    assert_eq!(value["ok"], true);
+    assert_contract(&value, true, true);
     let data = &value["data"];
-    assert_eq!(keys(data), DATA_KEYS);
-    assert_eq!(data["success"], true);
     assert_eq!(data["work_item"], "FEAT-1");
     assert_eq!(data["mode"], "merge");
     assert_eq!(data["dry_run"], false);
@@ -118,44 +97,12 @@ fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     assert!(repo.git(&["status", "--porcelain"]).is_empty());
 
     let steps = data["steps"].as_array().map_or(&[][..], Vec::as_slice);
-    assert_eq!(
-        steps
-            .iter()
-            .map(|s| s["step"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>(),
-        ["pre_flight", "gate", "review_check", "commit", "integrate"]
-    );
-    assert_eq!(
-        steps
-            .iter()
-            .map(|s| s["status"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>(),
-        ["done", "done", "done", "done", "done"]
-    );
-    assert_eq!(keys(&steps[0]), ["detail", "status", "step"]);
-
-    assert_eq!(
-        keys(&data["gate"]),
-        [
-            "base",
-            "command",
-            "duration_ms",
-            "exit_code",
-            "passed",
-            "stderr_tail",
-            "stderr_truncated",
-            "stdout_tail",
-            "stdout_truncated",
-        ]
-    );
-    assert_eq!(
-        keys(&data["integration"]),
-        ["base", "branch", "commit", "method", "previous_base"]
-    );
+    assert!(steps.iter().all(|s| s["status"] == "done"), "{steps:?}");
     assert_eq!(data["integration"]["method"], "update_ref");
 }
 
 #[test]
+#[ignore = "slow"]
 fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode() {
     let repo = feature_repo("merge", "exit 1");
 
@@ -167,9 +114,8 @@ fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode(
         value["ok"], true,
         "a failed step is data, not an error envelope"
     );
+    assert_contract(&value, false, false);
     let data = &value["data"];
-    assert_eq!(keys(data), DATA_KEYS);
-    assert_eq!(data["success"], false);
     assert_eq!(data["failed_step"], "gate");
     assert_eq!(data["reason"], "gate_failed");
     assert_eq!(data["gate"]["passed"], false);
@@ -204,6 +150,7 @@ fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode(
 }
 
 #[test]
+#[ignore = "slow"]
 fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
     // The gate would fail: a dry run must not execute it.
     let repo = feature_repo("merge", "exit 1");
@@ -237,6 +184,7 @@ fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {
 }
 
 #[test]
+#[ignore = "slow"]
 fn pr_mode_json_carries_the_push_payload() {
     let remote = TempDir::new("kalibr-cli-finish-remote");
     let init = git_command()
@@ -255,16 +203,37 @@ fn pr_mode_json_carries_the_push_payload() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let data = &envelope(&out)["data"];
+    let value = envelope(&out);
+    assert_contract(&value, true, true);
+    let data = &value["data"];
     assert_eq!(data["mode"], "pr");
-    assert_eq!(
-        keys(&data["integration"]),
-        ["base", "branch", "commit", "remote"]
-    );
     assert_eq!(data["integration"]["remote"], "origin");
     assert_eq!(data["integration"]["branch"], "feature");
     assert_eq!(data["integration"]["base"], "main");
     assert_eq!(data["integration"]["commit"], data["commit"]);
+}
+
+/// A failed `pr` integration (the push goes nowhere) keeps its delivery commit: `success` is
+/// false, `commit` names the kept commit, `integration` is null, and the exit code is 1.
+#[test]
+#[ignore = "slow"]
+fn a_failed_pr_push_keeps_the_commit_in_json_and_exits_one() {
+    let repo = feature_repo("pr", "exit 0");
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "/nonexistent/kalibr-cli-finish-remote",
+    ]);
+
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    assert_contract(&value, false, true);
+    let data = &value["data"];
+    assert_eq!(data["failed_step"], "integrate");
+    assert_eq!(data["commit"], repo.git(&["rev-parse", "HEAD"]).trim());
 }
 
 #[test]

@@ -1,9 +1,7 @@
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::{TempDir, TempRepo, git_command};
+use crate::common::{TempDir, TempRepo, git_command};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
 use kalibr_core::git::{ensure_git_repo, ensure_worktree_root, head_exists};
