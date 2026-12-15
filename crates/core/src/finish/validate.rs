@@ -90,15 +90,26 @@ pub(super) fn find_reserved_trailer_injection<'a>(
     })
 }
 
-/// The commit message: the validated user text, then the delivery trailer (and optional review
-/// trailers when a current accepted receipt was present) appended by kalibr.
+/// The commit message: the validated user text, then the delivery trailer appended by kalibr,
+/// then either the trailers of a current accepted receipt (`review`) or, without one, the
+/// requested implementer attribution (`Impl-Model`, then `Impl-Thinking`). The receipt wins.
 pub(super) fn build_commit_message(
     message: &str,
     trailer: &str,
     work_item: &str,
     review: Option<&ReviewTrailers>,
+    impl_model: Option<&str>,
+    impl_thinking: Option<&str>,
 ) -> String {
     let mut out = format!("{}\n\n{trailer}: {work_item}\n", message.trim_end());
+    if review.is_none()
+        && let Some(model) = impl_model
+    {
+        out.push_str(&format!("{IMPL_MODEL_TRAILER}: {model}\n"));
+        if let Some(level) = impl_thinking {
+            out.push_str(&format!("{IMPL_THINKING_TRAILER}: {level}\n"));
+        }
+    }
     if let Some(review) = review {
         out.push_str(&format!(
             "{IMPL_MODEL_TRAILER}: {}\n{REVIEWER_MODEL_TRAILER}: {}\n{REVIEW_ROUNDS_TRAILER}: {}\n",
@@ -274,6 +285,9 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
             "pass -m \"<type>(<scope>): <subject>\", e.g. -m \"feat(core): add atomic finish\""
         }
         R::TrailerInMessage => "remove the trailer line from the message: kalibr adds it itself",
+        R::InvalidAttribution => {
+            "pass --impl-model <model> (a plain identifier such as `claude-opus`, not mixing vendor families) and, optionally with it, --impl-thinking <level> (^[a-z0-9][a-z0-9._-]{0,31}$); nothing was changed"
+        }
         R::GateNotConfigured => "add a `[gate]` section with `command = \"...\"` to .delivery.toml",
         R::WorkItemUnavailable => {
             "`kalibr board` lists the open items; this one needs a committed file under `work_items_dir`"

@@ -13,6 +13,7 @@ use kalibr_core::finish::{
     MergeMethod, PrIntegration, StepStatus, finish,
 };
 use kalibr_core::gate::{DEFAULT_TAIL_BYTES, GateOutput};
+use kalibr_core::metrics::{compute_retro, compute_stats};
 use kalibr_core::review::{ReviewInput, ReviewIssue, ReviewStatus, ReviewVerdict, record_review};
 use kalibr_core::work_item::{Board, delivered_ids};
 
@@ -83,10 +84,24 @@ fn run_with(
     message: &str,
     dry: bool,
 ) -> FinishReport {
+    run_attributed(root, config, id, message, dry, None, None)
+}
+
+fn run_attributed(
+    root: &Path,
+    config: &ProjectConfig,
+    id: &str,
+    message: &str,
+    dry: bool,
+    impl_model: Option<&str>,
+    impl_thinking: Option<&str>,
+) -> FinishReport {
     let request = FinishRequest {
         work_item_id: id,
         message,
         dry_run: dry,
+        impl_model,
+        impl_thinking,
     };
     let output = GateOutput::Capture {
         tail_bytes: DEFAULT_TAIL_BYTES,
@@ -1375,6 +1390,209 @@ fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
 
 #[test]
 #[ignore = "slow"]
+fn an_unreviewed_finish_records_the_requested_impl_attribution() {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            let config = load_config(repo.root());
+            let done = run_attributed(
+                repo.root(),
+                &config,
+                ID,
+                MESSAGE,
+                false,
+                Some("gemini-4-neon"),
+                None,
+            );
+            assert!(done.success, "{done:?}");
+            assert_eq!(done.review_status, Some(ReviewStatus::NotRequired));
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!("Work-Item: {ID}\nImpl-Model: gemini-4-neon")
+            );
+            assert_delivered(repo.root());
+        });
+        s.spawn(|| {
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            let config = load_config(repo.root());
+            let done = run_attributed(
+                repo.root(),
+                &config,
+                ID,
+                MESSAGE,
+                false,
+                Some("gemini-4-neon"),
+                Some("high"),
+            );
+            assert!(done.success, "{done:?}");
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!("Work-Item: {ID}\nImpl-Model: gemini-4-neon\nImpl-Thinking: high")
+            );
+        });
+        s.spawn(|| {
+            // A current accepted receipt wins, even when `required_on` does not match.
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            assert_eq!(
+                approve_full(
+                    &repo,
+                    "claude-opus",
+                    Some("low"),
+                    "gpt-5",
+                    None,
+                    ReviewVerdict::Accept,
+                    1,
+                    &[],
+                ),
+                ReviewStatus::NotRequired
+            );
+            let config = load_config(repo.root());
+            let done = run_attributed(
+                repo.root(),
+                &config,
+                ID,
+                MESSAGE,
+                false,
+                Some("gemini-4-neon"),
+                Some("high"),
+            );
+            assert!(done.success, "{done:?}");
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!(
+                    "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1\nImpl-Thinking: low"
+                )
+            );
+        });
+        s.spawn(|| {
+            // A receipt that is not accepted does not displace the request.
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+            approve_with(
+                &repo,
+                "claude-opus",
+                "gpt-5",
+                ReviewVerdict::FixBeforeMerge,
+                1,
+            );
+            let config = load_config(repo.root());
+            let done = run_attributed(
+                repo.root(),
+                &config,
+                ID,
+                MESSAGE,
+                false,
+                Some("gemini-4-neon"),
+                None,
+            );
+            assert!(done.success, "{done:?}");
+            assert_eq!(
+                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
+                format!("Work-Item: {ID}\nImpl-Model: gemini-4-neon")
+            );
+        });
+    });
+}
+
+#[test]
+#[ignore = "slow"]
+fn stats_and_retro_attribute_an_unreviewed_delivery_to_the_impl_model() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let config = load_config(repo.root());
+    let done = run_attributed(
+        repo.root(),
+        &config,
+        ID,
+        MESSAGE,
+        false,
+        Some("gemini-4-neon"),
+        Some("high"),
+    );
+    assert!(done.success, "{done:?}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+
+    let stats = match compute_stats(repo.root(), &config, 1, now + 60) {
+        Ok(stats) => stats,
+        Err(err) => panic!("stats: {err}"),
+    };
+    assert_eq!(stats.by_model.len(), 1, "{stats:?}");
+    let row = &stats.by_model[0];
+    assert_eq!(row.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!((row.deliveries, row.reviewed), (1, 0));
+    assert_eq!(stats.by_model_thinking.len(), 1, "{stats:?}");
+    assert_eq!(stats.by_model_thinking[0].thinking.as_deref(), Some("high"));
+
+    let retro = match compute_retro(repo.root(), &config, 1, now + 60) {
+        Ok(retro) => retro,
+        Err(err) => panic!("retro: {err}"),
+    };
+    assert_eq!(retro.matrix.len(), 1, "{retro:?}");
+    let cell = &retro.matrix[0];
+    assert_eq!(cell.impl_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!((cell.deliveries, cell.reviewed), (1, 0));
+}
+
+#[test]
+fn an_invalid_attribution_is_refused_in_pre_flight_without_running_anything() {
+    // The gate would leave a marker file and fail: neither may happen.
+    let repo = feature_repo(&config_toml("merge", "touch gate-ran; exit 1", ""));
+    let root = repo.root();
+    let config = load_config(root);
+    let before = state(&repo, root);
+    let long = "x".repeat(33);
+    let cases: [(Option<&str>, Option<&str>, &str); 8] = [
+        (Some(""), None, "must not be empty"),
+        (Some("   "), None, "must not be empty"),
+        (
+            Some("claude-opus\nImpl-Model: evil"),
+            None,
+            "control characters",
+        ),
+        (Some("openai/claude-opus"), None, "conflicting families"),
+        (Some("claude-opus"), Some("High"), "thinking level"),
+        (Some("claude-opus"), Some(long.as_str()), "thinking level"),
+        (
+            Some("claude-opus"),
+            Some("hi\nImpl-Thinking: x"),
+            "control characters",
+        ),
+        (None, Some("high"), "requires `--impl-model`"),
+    ];
+    for dry in [false, true] {
+        for (model, thinking, needle) in cases {
+            let report = run_attributed(root, &config, ID, MESSAGE, dry, model, thinking);
+            assert_refused(&repo, &report, FailureReason::InvalidAttribution);
+            assert!(
+                report.message.contains(needle),
+                "{model:?} {thinking:?}: {report:?}"
+            );
+        }
+    }
+    assert!(!root.join("gate-ran").exists());
+    assert_eq!(state(&repo, root), before);
+}
+
+#[test]
+fn a_valid_attribution_passes_a_dry_run_and_changes_nothing() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let root = repo.root();
+    let before = state(&repo, root);
+    let report = run_attributed(
+        root,
+        &load_config(root),
+        ID,
+        MESSAGE,
+        true,
+        Some("gemini-4-neon"),
+        Some("high"),
+    );
+    assert!(report.success, "{report:?}");
+    assert_eq!(state(&repo, root), before);
+}
+
+#[test]
+#[ignore = "slow"]
 fn a_same_family_review_is_refused() {
     let repo = review_repo();
     assert_eq!(
@@ -1562,6 +1780,8 @@ fn errors_are_reserved_for_what_prevents_the_state_machine_from_starting() {
         work_item_id: ID,
         message: MESSAGE,
         dry_run: true,
+        impl_model: None,
+        impl_thinking: None,
     };
     let output = || GateOutput::Capture {
         tail_bytes: DEFAULT_TAIL_BYTES,

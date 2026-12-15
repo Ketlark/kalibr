@@ -443,6 +443,21 @@ fn bad_input_and_a_failing_gate_are_answered_and_never_end_the_session() {
             json!({ "id": ID, "message": MESSAGE, "dry_run": "yes" }),
             "boolean",
         ),
+        (
+            "finish_item",
+            json!({ "id": ID, "message": MESSAGE, "impl_model": null }),
+            "null",
+        ),
+        (
+            "finish_item",
+            json!({ "id": ID, "message": MESSAGE, "impl_thinking": null }),
+            "null",
+        ),
+        (
+            "finish_item",
+            json!({ "id": ID, "message": MESSAGE, "impl_model": 7 }),
+            "string",
+        ),
     ] {
         let result = session.call(name, arguments);
         assert_eq!(result["isError"], true, "{name}");
@@ -473,8 +488,19 @@ fn bad_input_and_a_failing_gate_are_answered_and_never_end_the_session() {
         "{gate}"
     );
 
-    // finish_item reports the failed gate as a computed failure, the repository untouched.
+    // finish_item refuses an invalid attribution in pre_flight, before the (failing) gate.
     let head = repo.git(&["rev-parse", "HEAD"]);
+    let refused = session.call(
+        "finish_item",
+        json!({ "id": ID, "message": MESSAGE, "impl_thinking": "high" }),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(payload(&refused)["reason"], "invalid_attribution");
+    assert_eq!(payload(&refused)["failed_step"], "pre_flight");
+    assert_eq!(payload(&refused)["gate"], Value::Null);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+
+    // finish_item reports the failed gate as a computed failure, the repository untouched.
     let finish = session.call("finish_item", json!({ "id": ID, "message": MESSAGE }));
     assert_eq!(finish["isError"], true);
     assert_eq!(payload(&finish)["success"], false);

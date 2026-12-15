@@ -928,13 +928,16 @@ pub(crate) fn check_finish_contract(
     }
     // Additive key: the paths the delivery commit changes, the work item file included.
     let paths = require_array("finish.data", obj, "commit_paths")?;
-    if paths.is_empty()
+    // Empty only when `pre_flight` failed before computing them: every later step (and a
+    // success) has at least the item file.
+    let before_paths = obj.get("failed_step").and_then(Value::as_str) == Some("pre_flight");
+    if (paths.is_empty() && !before_paths)
         || !paths
             .iter()
             .all(|p| p.as_str().is_some_and(|p| !p.contains('\\')))
     {
         return Err(breaking_change(
-            "`finish.data.commit_paths` must be a non-empty array of `/`-separated strings",
+            "`finish.data.commit_paths` must be an array of `/`-separated strings (non-empty unless `pre_flight` failed)",
         ));
     }
     if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
@@ -954,6 +957,25 @@ pub(crate) fn check_finish_contract(
             return Err(breaking_change(
                 "`finish.data.integration` is an object only on success",
             ));
+        }
+    }
+    Ok(())
+}
+
+/// A refusal at `step` for `reason`: the failure shape of [`check_finish_contract`] with the two
+/// stable string values the caller must be able to branch on.
+pub(crate) fn check_finish_refusal(
+    envelope: &Value,
+    step: &str,
+    reason: &str,
+) -> Result<(), String> {
+    check_finish_contract(envelope, false, false)?;
+    let data = check_ok_envelope("finish", envelope)?;
+    for (key, expected) in [("failed_step", step), ("reason", reason)] {
+        if data.get(key).and_then(Value::as_str) != Some(expected) {
+            return Err(breaking_change(format!(
+                "expected `finish.data.{key} == {expected}`"
+            )));
         }
     }
     Ok(())
@@ -1010,9 +1032,44 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
         matches!(&res, Err(msg) if msg.contains("removed") && msg.contains("recovery_hint")),
         "{res:?}"
     );
-    let res = check_finish_contract(&envelope(data), false, false);
+    let res = check_finish_contract(&envelope(data.clone()), false, false);
     assert!(
         matches!(&res, Err(msg) if msg.contains("success == false")),
+        "{res:?}"
+    );
+    // A refusal names its step and reason as plain strings.
+    let mut refused = data;
+    refused["success"] = json!(false);
+    refused["failed_step"] = json!("pre_flight");
+    refused["reason"] = json!("invalid_attribution");
+    refused["recovery_hint"] = json!("h");
+    refused["commit_paths"] = json!([]);
+    refused["steps"] = json!([
+        { "step": "pre_flight", "status": "failed", "detail": "d" },
+        { "step": "gate", "status": "not_run", "detail": null },
+        { "step": "review_check", "status": "not_run", "detail": null },
+        { "step": "commit", "status": "not_run", "detail": null },
+        { "step": "integrate", "status": "not_run", "detail": null },
+    ]);
+    let ok = check_finish_refusal(
+        &envelope(refused.clone()),
+        "pre_flight",
+        "invalid_attribution",
+    );
+    assert_eq!(ok, Ok(()));
+    assert_eq!(refused["commit_paths"], json!([]));
+    let res = check_finish_refusal(&envelope(refused.clone()), "gate", "invalid_attribution");
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("failed_step == gate")),
+        "{res:?}"
+    );
+    // Empty `commit_paths` is not allowed once `pre_flight` passed.
+    let mut gate_failed = refused;
+    gate_failed["failed_step"] = json!("gate");
+    gate_failed["reason"] = json!("gate_failed");
+    let res = check_finish_refusal(&envelope(gate_failed), "gate", "gate_failed");
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("commit_paths")),
         "{res:?}"
     );
 }

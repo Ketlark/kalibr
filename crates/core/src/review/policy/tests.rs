@@ -117,6 +117,24 @@ fn strict_classification_rejects_empty_control_chars_and_conflicting_identifiers
 }
 
 #[test]
+fn impl_attribution_combines_the_model_and_thinking_rules() {
+    assert_eq!(check_impl_attribution("claude-opus", None), Ok(()));
+    assert_eq!(check_impl_attribution("claude-opus", Some("high")), Ok(()));
+    assert!(
+        check_impl_attribution("", None)
+            .is_err_and(|e| e == "implementer: model identifier must not be empty")
+    );
+    assert!(
+        check_impl_attribution("openai/claude-opus", None)
+            .is_err_and(|e| e.starts_with("implementer: ") && e.contains("conflicting families"))
+    );
+    assert!(
+        check_impl_attribution("claude-opus", Some("High"))
+            .is_err_and(|e| e.starts_with("implementer thinking level `High`"))
+    );
+}
+
+#[test]
 fn thinking_level_validation_enforces_token_and_control_character_rules() {
     let max_len = "a".repeat(32);
     let too_long = "a".repeat(33);

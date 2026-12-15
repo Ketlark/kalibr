@@ -114,6 +114,12 @@ configuration, not a repository)."
         /// Run the read-only checks (pre-flight, review) and report the plan, including `commit_paths`.
         #[arg(long)]
         dry_run: bool,
+        /// Record `Impl-Model: <model>` on the delivery commit when no accepted review receipt exists (a receipt's trailers take precedence).
+        #[arg(long)]
+        impl_model: Option<String>,
+        /// Record `Impl-Thinking: <level>` next to `--impl-model` (refused without it).
+        #[arg(long)]
+        impl_thinking: Option<String>,
     },
     /// Show empirical delivery stats from Git trailers and numstat.
     Stats {
@@ -324,8 +330,16 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             id,
             message,
             dry_run,
+            impl_model,
+            impl_thinking,
         } => Ok(finish_cmd::finish(
-            &cli.repo, cli.json, id, message, *dry_run,
+            &cli.repo,
+            cli.json,
+            id,
+            message,
+            *dry_run,
+            impl_model.as_deref(),
+            impl_thinking.as_deref(),
         )?),
         Command::Stats { days } => Ok(stats_cmd::stats(&cli.repo, cli.json, *days)?),
         Command::Retro { days } => Ok(retro_cmd::retro(&cli.repo, cli.json, *days)?),

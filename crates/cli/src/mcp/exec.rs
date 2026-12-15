@@ -96,6 +96,8 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
                 work_item_id: &args.id,
                 message: &args.message,
                 dry_run: args.dry_run.unwrap_or(false),
+                impl_model: args.impl_model.as_deref(),
+                impl_thinking: args.impl_thinking.as_deref(),
             };
             let report = finish(repo, &config, &request, gate_output(true))?;
             ToolOutput::report(&report, !report.success)

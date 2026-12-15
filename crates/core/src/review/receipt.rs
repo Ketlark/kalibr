@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::review::ReviewError;
 use crate::review::policy::{
-    ModelFamily, ReviewIssue, ReviewVerdict, check_thinking_level, classify_model, model_family,
+    ModelFamily, ReviewIssue, ReviewVerdict, check_impl_attribution, check_thinking_level,
+    classify_model, model_family,
 };
 
 /// Version written inside every stored receipt file.
@@ -129,8 +130,7 @@ pub(super) fn check_receipt_fields(
     verdict: ReviewVerdict,
     issues: &[ReviewIssue],
 ) -> std::result::Result<(), String> {
-    classify_model(impl_model).map_err(|e| format!("implementer: {e}"))?;
-    check_thinking_level("implementer", impl_thinking)?;
+    check_impl_attribution(impl_model, impl_thinking)?;
     classify_model(reviewer_model).map_err(|e| format!("reviewer: {e}"))?;
     check_thinking_level("reviewer", reviewer_thinking)?;
     if rounds == 0 {

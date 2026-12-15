@@ -112,6 +112,9 @@ pub enum FailureReason {
     // PreFlight
     InvalidMessage,
     TrailerInMessage,
+    /// `--impl-model` / `--impl-thinking` rejected: invalid model or level, or a level without
+    /// a model.
+    InvalidAttribution,
     GateNotConfigured,
     WorkItemUnavailable,
     HeadUnavailable,
@@ -218,6 +221,11 @@ pub struct FinishRequest<'a> {
     /// Commit message; its first line is the Conventional Commit header.
     pub message: &'a str,
     pub dry_run: bool,
+    /// Implementer model recorded as `Impl-Model` when no current accepted review receipt
+    /// exists (the receipt's trailers win otherwise).
+    pub impl_model: Option<&'a str>,
+    /// Recorded as `Impl-Thinking` next to `impl_model`; refused without it.
+    pub impl_thinking: Option<&'a str>,
 }
 
 /// Run the finish pipeline for `request.work_item_id` in the worktree rooted at `repo_root`.
@@ -253,6 +261,8 @@ struct Run {
     work_item: String,
     message: String,
     dry_run: bool,
+    impl_model: Option<String>,
+    impl_thinking: Option<String>,
     gate_output: GateOutput,
     // Pinned by PreFlight.
     board: Option<Board>,
@@ -295,6 +305,8 @@ impl Run {
             work_item: request.work_item_id.to_string(),
             message: request.message.to_string(),
             dry_run: request.dry_run,
+            impl_model: request.impl_model.map(str::to_string),
+            impl_thinking: request.impl_thinking.map(str::to_string),
             gate_output,
             board: None,
             item_path: text(),

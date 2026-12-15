@@ -165,6 +165,17 @@ pub fn is_valid_thinking_level(level: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
+/// The implementer's attribution as `review record` and `finish --impl-model` accept it: a
+/// classifiable model identifier (non-empty, no control characters, no conflicting vendor
+/// families) and an optional valid thinking level.
+pub fn check_impl_attribution(
+    impl_model: &str,
+    impl_thinking: Option<&str>,
+) -> std::result::Result<(), String> {
+    classify_model(impl_model).map_err(|e| format!("implementer: {e}"))?;
+    check_thinking_level("implementer", impl_thinking)
+}
+
 pub(super) fn check_thinking_level(
     role: &str,
     level: Option<&str>,

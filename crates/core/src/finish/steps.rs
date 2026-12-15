@@ -234,6 +234,8 @@ impl Run {
             &self.config.trailer,
             &self.work_item,
             self.review_trailers.as_ref(),
+            self.impl_model.as_deref(),
+            self.impl_thinking.as_deref(),
         );
         let item = self.item_path.clone();
         // `git commit` takes the index as it is, so checking the staged tree first means an

@@ -1,5 +1,5 @@
 use crate::config::FinishMode;
-use crate::review::WorkTreeSnapshot;
+use crate::review::{WorkTreeSnapshot, check_impl_attribution};
 use crate::work_item::{Board, portable_path};
 
 use super::validate::{
@@ -35,6 +35,7 @@ impl Run {
             let why = format!("line {line} of the message starts with `{key}:`");
             return Err(Failure::new(R::TrailerInMessage, why));
         }
+        self.check_attribution()?;
         ensure(self.config.gate.is_some(), R::GateNotConfigured, || {
             "no `[gate]` configured: finish refuses to close an item without running it".into()
         })?;
@@ -109,6 +110,23 @@ impl Run {
             short(&self.base_ref),
             self.commit_paths.len()
         ))
+    }
+
+    /// `--impl-model` / `--impl-thinking` follow the `review record` rules, and a level needs a
+    /// model.
+    fn check_attribution(&self) -> Result<(), Failure> {
+        let problem = match (self.impl_model.as_deref(), self.impl_thinking.as_deref()) {
+            (None, None) => return Ok(()),
+            (None, Some(_)) => {
+                "an implementer thinking level needs an implementer model (`--impl-thinking` requires `--impl-model`)"
+                    .to_string()
+            }
+            (Some(model), thinking) => match check_impl_attribution(model, thinking) {
+                Ok(()) => return Ok(()),
+                Err(problem) => problem,
+            },
+        };
+        Err(Failure::new(R::InvalidAttribution, problem))
     }
 
     /// Where `HEAD` points and which Git operation is in progress in this worktree, from one

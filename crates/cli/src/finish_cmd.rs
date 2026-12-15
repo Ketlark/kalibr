@@ -18,6 +18,8 @@ pub fn finish(
     work_item_id: &str,
     messages: &[String],
     dry_run: bool,
+    impl_model: Option<&str>,
+    impl_thinking: Option<&str>,
 ) -> Result<ExitCode> {
     let config = ProjectConfig::load(repo)?;
     // Like `git commit -m a -m b`: every `-m` is one paragraph.
@@ -26,6 +28,8 @@ pub fn finish(
         work_item_id,
         message: &message,
         dry_run,
+        impl_model,
+        impl_thinking,
     };
     let report = run_finish(repo, &config, &request, gate_output(json))?;
 

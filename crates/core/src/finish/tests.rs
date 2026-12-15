@@ -43,6 +43,7 @@ fn reasons_and_methods_serialize_in_snake_case() {
     for (reason, name) in [
         (R::InvalidMessage, "invalid_message"),
         (R::TrailerInMessage, "trailer_in_message"),
+        (R::InvalidAttribution, "invalid_attribution"),
         (R::GateNotConfigured, "gate_not_configured"),
         (R::WorkItemUnavailable, "work_item_unavailable"),
         (R::HeadUnavailable, "head_unavailable"),
@@ -230,11 +231,18 @@ fn reserved_trailer_injection_catches_delivery_and_review_trailers() {
 #[test]
 fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
     assert_eq!(
-        build_commit_message("feat(core): x\n\nBody.\n\n", "Work-Item", "A-1", None),
+        build_commit_message(
+            "feat(core): x\n\nBody.\n\n",
+            "Work-Item",
+            "A-1",
+            None,
+            None,
+            None
+        ),
         "feat(core): x\n\nBody.\n\nWork-Item: A-1\n"
     );
     assert_eq!(
-        build_commit_message("feat(core): x", "Ship-It", "A-1", None),
+        build_commit_message("feat(core): x", "Ship-It", "A-1", None, None, None),
         "feat(core): x\n\nShip-It: A-1\n"
     );
     let review = ReviewTrailers {
@@ -246,7 +254,14 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
         reviewer_thinking: None,
     };
     assert_eq!(
-        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&review)),
+        build_commit_message(
+            "feat(core): x",
+            "Work-Item",
+            "A-1",
+            Some(&review),
+            None,
+            None
+        ),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\n"
     );
     let with_issues = ReviewTrailers {
@@ -254,7 +269,14 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
         ..review.clone()
     };
     assert_eq!(
-        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&with_issues)),
+        build_commit_message(
+            "feat(core): x",
+            "Work-Item",
+            "A-1",
+            Some(&with_issues),
+            None,
+            None
+        ),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\n"
     );
     let with_both_thinking = ReviewTrailers {
@@ -267,7 +289,9 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
             "feat(core): x",
             "Work-Item",
             "A-1",
-            Some(&with_both_thinking)
+            Some(&with_both_thinking),
+            None,
+            None
         ),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nReview-Issues: bug,tests\nImpl-Thinking: high\nReviewer-Thinking: medium\n"
     );
@@ -276,8 +300,42 @@ fn the_commit_message_ends_with_exactly_one_kalibr_trailer_paragraph() {
         ..review
     };
     assert_eq!(
-        build_commit_message("feat(core): x", "Work-Item", "A-1", Some(&with_impl_only)),
+        build_commit_message(
+            "feat(core): x",
+            "Work-Item",
+            "A-1",
+            Some(&with_impl_only),
+            None,
+            None
+        ),
         "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 2\nImpl-Thinking: low\n"
+    );
+}
+
+#[test]
+fn requested_attribution_is_written_only_without_a_receipt() {
+    let build = |review: Option<&ReviewTrailers>, model, thinking| {
+        build_commit_message("feat(core): x", "Work-Item", "A-1", review, model, thinking)
+    };
+    assert_eq!(
+        build(None, Some("gemini-4-neon"), None),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: gemini-4-neon\n"
+    );
+    assert_eq!(
+        build(None, Some("gemini-4-neon"), Some("high")),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: gemini-4-neon\nImpl-Thinking: high\n"
+    );
+    let receipt = ReviewTrailers {
+        impl_model: "claude-opus".to_string(),
+        reviewer_model: "gpt-5".to_string(),
+        review_rounds: 1,
+        review_issues: Vec::new(),
+        impl_thinking: None,
+        reviewer_thinking: None,
+    };
+    assert_eq!(
+        build(Some(&receipt), Some("gemini-4-neon"), Some("high")),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1\n"
     );
 }
 

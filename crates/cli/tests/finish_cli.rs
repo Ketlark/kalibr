@@ -7,7 +7,7 @@ use std::process::Output;
 use serde_json::Value;
 
 use crate::common::{TempDir, TempRepo, git_command, kalibr};
-use crate::contracts::check_finish_contract;
+use crate::contracts::{check_finish_contract, check_finish_refusal};
 
 const MESSAGE: &str = "feat(core): deliver the feature";
 
@@ -99,6 +99,78 @@ fn finish_json_success_is_an_ok_envelope_with_the_documented_shape() {
     let steps = data["steps"].as_array().map_or(&[][..], Vec::as_slice);
     assert!(steps.iter().all(|s| s["status"] == "done"), "{steps:?}");
     assert_eq!(data["integration"]["method"], "update_ref");
+}
+
+#[test]
+#[ignore = "slow"]
+fn impl_flags_reach_the_core_and_record_the_attribution_trailers() {
+    let repo = feature_repo("merge", "exit 0");
+
+    let out = kalibr(
+        &repo,
+        &[
+            "--json",
+            "finish",
+            "FEAT-1",
+            "-m",
+            MESSAGE,
+            "--impl-model",
+            "gemini-4-neon",
+            "--impl-thinking",
+            "high",
+        ],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_contract(&envelope(&out), true, true);
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%(trailers:unfold)"]),
+        "Work-Item: FEAT-1\nImpl-Model: gemini-4-neon\nImpl-Thinking: high"
+    );
+}
+
+#[test]
+fn an_invalid_attribution_is_a_computed_pre_flight_refusal_before_the_gate() {
+    // The gate would fail: the refusal must come first, in a real run and in a dry run.
+    let repo = feature_repo("merge", "exit 1");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for args in [
+        &["--impl-thinking", "high"][..],
+        &["--impl-model", "openai/claude-opus"],
+        &["--impl-model", "claude-opus", "--impl-thinking", "High"],
+    ] {
+        for dry in [false, true] {
+            let mut argv = vec!["--json", "finish", "FEAT-1", "-m", MESSAGE];
+            argv.extend_from_slice(args);
+            if dry {
+                argv.push("--dry-run");
+            }
+            let out = kalibr(&repo, &argv);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+            let value = envelope(&out);
+            if let Err(msg) = check_finish_refusal(&value, "pre_flight", "invalid_attribution") {
+                panic!("{msg}: {value}");
+            }
+            assert_eq!(value["data"]["gate"], Value::Null);
+            assert_eq!(value["data"]["commit_paths"], serde_json::json!([]));
+        }
+    }
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+
+    // Human mode: the refusal goes to stderr with its hint.
+    let human = kalibr(
+        &repo,
+        &["finish", "FEAT-1", "-m", MESSAGE, "--impl-thinking", "high"],
+    );
+    assert_eq!(human.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.contains("requires `--impl-model`"), "{stderr}");
+    assert!(stderr.contains("hint: "), "{stderr}");
 }
 
 #[test]

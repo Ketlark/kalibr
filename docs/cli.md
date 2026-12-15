@@ -19,7 +19,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
                           Record a review receipt bound to the current diff
   review status <ID> [--base <REF>]
                           Evaluate the review policy for the current diff
-  finish <ID> -m <MSG> [-m <BODY>]... [--dry-run]
+  finish <ID> -m <MSG> [-m <BODY>]... [--impl-model <MODEL> [--impl-thinking <LEVEL>]] [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   stats [--days <N>]      Delivery metrics (by model, lane, reviewer) from Git trailers and numstat (default 14 days)
   retro [--days <N>]      Delivery steering signals (model x lane matrix, reviewer effectiveness, tooling alert) (default 30 days)
@@ -27,6 +27,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   mcp                     Serve the delivery loop, stats, and retro as MCP tools over stdio (see `docs/agents.md`)
 ```
 
+- `finish --impl-model <MODEL> [--impl-thinking <LEVEL>]` records `Impl-Model` (and `Impl-Thinking`) on a delivery that has no current accepted review receipt, so `stats` / `retro` attribute it (with `reviewed = 0`); a receipt's trailers take precedence. Same model/level rules as `review record`; `--impl-thinking` without `--impl-model` is refused in `pre_flight` (`reason = invalid_attribution`, also with `--dry-run`, before the gate runs).
 - `--repo <PATH>` defaults to the current working directory (`.`). For repository commands (`new`, `ready`, `board`, `show`, `check`, `review`, `finish`, `stats`, `retro`), `--repo` must point at the top level of a Git worktree (linked worktrees are supported).
 - `review record`: `--verdict` takes `accept`, `fix_before_merge`, or `block`. `--issue` is repeatable (`bug`, `tests`, `scope`, `complexity`, `spec_drift`) and is refused with `--verdict accept`. Recognised model-family prefixes: `anthropic` (`claude`, `anthropic`, `opus`, `sonnet`, `haiku`, `fable`), `openai` (`gpt`, `openai`, `chatgpt`, `codex`, `o1`/`o3`/`o4`), `google` (`gemini`, `gemma`, `google`, `antigravity`).
 - `update`: in interactive human mode, kalibr also offers an optional consent-based update notice at most once every 24 hours (disable with `KALIBR_NO_UPDATE_CHECK=1`). `kalibr update --json` requires `--check`.

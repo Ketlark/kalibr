@@ -85,6 +85,10 @@ pub struct FinishItemArgs {
     pub message: String,
     #[serde(default, deserialize_with = "non_null")]
     pub dry_run: Option<bool>,
+    #[serde(default, deserialize_with = "non_null")]
+    pub impl_model: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    pub impl_thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -279,6 +283,12 @@ pub fn definitions() -> Vec<Value> {
                         "description": "Only run the read-only checks and report the plan \
                                         (default false).",
                     },
+                    "impl_model": id(
+                        "Model that implemented the work, e.g. `claude-opus`; recorded as \
+                         `Impl-Model` only when no accepted review receipt exists (a receipt's \
+                         trailers take precedence).",
+                    ),
+                    "impl_thinking": thinking_level("implementing"),
                 }),
                 &["id", "message"],
             ),
@@ -389,7 +399,10 @@ mod tests {
                 "verdict": "fix_before_merge", "rounds": 2, "summary": "s", "base": "main",
                 "issues": ["tests", "bug"],
             }),
-            "finish_item" => json!({ "id": "A", "message": "feat: x", "dry_run": true }),
+            "finish_item" => json!({
+                "id": "A", "message": "feat: x", "dry_run": true,
+                "impl_model": "m1", "impl_thinking": "high",
+            }),
             "delivery_stats" => json!({ "days": 7 }),
             "delivery_retro" => json!({ "days": 30 }),
             _ => json!({}),
@@ -458,6 +471,8 @@ mod tests {
                 id: "A".into(),
                 message: "m".into(),
                 dry_run: None,
+                impl_model: None,
+                impl_thinking: None,
             }))
         );
         let record = parse_call(
@@ -568,6 +583,16 @@ mod tests {
                 json!({ "id": "A", "message": "m" }),
                 "dry_run",
             ),
+            (
+                "finish_item",
+                json!({ "id": "A", "message": "m" }),
+                "impl_model",
+            ),
+            (
+                "finish_item",
+                json!({ "id": "A", "message": "m" }),
+                "impl_thinking",
+            ),
             ("review_record", record.clone(), "base"),
             ("review_record", record.clone(), "impl_thinking"),
             ("review_record", record.clone(), "reviewer_thinking"),
@@ -584,6 +609,22 @@ mod tests {
             let msg = invalid(name, arguments);
             assert!(msg.contains("null"), "{name}.{key}: {msg}");
         }
+    }
+
+    #[test]
+    fn finish_item_declares_the_optional_attribution_arguments() {
+        let finish = definitions()
+            .into_iter()
+            .find(|t| t["name"] == "finish_item")
+            .unwrap_or_default();
+        let schema = &finish["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["id", "message"]));
+        assert_eq!(schema["properties"]["impl_model"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["impl_thinking"]["pattern"],
+            "^[a-z0-9][a-z0-9._-]{0,31}$"
+        );
     }
 
     #[test]
