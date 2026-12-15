@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "rust-analyzer": {
+      "command": "rust-analyzer",
+      "args": [],
+      "fileTypes": [".rs"],
+      "languageId": "rust",
+      "rootMarkers": ["Cargo.toml", ".git"],
+      "warmupTimeoutMs": 30000
+    }
+  },
+  "idleTimeoutMs": 600000
+}

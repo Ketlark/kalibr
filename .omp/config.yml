@@ -1,0 +1,31 @@
+# Project-local omp settings for kalibr (blueprint agentic config, ported from evoemu's measured compaction).
+compaction:
+  methodOrder: [shake, snapcompact, handoff, soft, remote]
+  thresholdPercent: 40
+  thresholdTokens: 220000
+  idleEnabled: true
+  supersedeReads: true
+  dropUseless: true
+
+astGrep:
+  enabled: true
+astEdit:
+  enabled: true
+
+providers:
+  anthropic:
+    cacheKeepalive: true
+  cacheWarming: idle
+  cacheRetention: auto
+
+task:
+  # Per-agent compaction thresholds (tokens): Haiku summarises early without the 75000 override;
+  # implementers and reviewers keep 200000, orchestrator stays at 220000.
+  agentCompactionThresholdOverrides:
+    feature-dev: 200000
+    mechanical-dev: 200000
+    refactor-dev: 200000
+    test-engineer: 200000
+    task: 200000
+    reviewer: 200000
+    scout: 75000

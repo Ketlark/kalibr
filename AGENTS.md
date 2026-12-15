@@ -56,6 +56,13 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 
 Tests that touch Git must create isolated temporary repositories under `std::env::temp_dir()` and clean them up; never mutate the developer's repository during tests.
 
+## Context & tool hygiene
+- **Search & navigation funnel.** Use `rg` for exact text/symbols, `ast-grep` for structural Rust/TypeScript queries (skips comments and string literals), `lsp` (`rust-analyzer`) for definitions/references/callers, and `read` with explicit line ranges. Never dump whole large files or unbounded search outputs into context.
+- **Read large docs by section, never in full.** `docs/architecture.md` (~82 KB: §1 boundaries, §2 `.delivery.toml`, §3 work items, §4 JSON contract, §5 non-goals, §6 distribution) and `docs/testing-strategy.md` (~103 KB: §2 per-binary budget, §4 target strategy, §6 rules, §7 CI) — locate the heading first and read only the needed section.
+- **Targeted edits.** Prefer targeted `edit` (hashline/patch) over rewriting existing files with `write` or shell heredocs.
+- **Compact shell output.** Keep build/test/git output bounded (`-q`, `head`/`tail`, or `rtk` when available for `cargo`/`git`); never re-run a check whose inputs have not changed since its last result.
+- **Delegate broad exploration.** Use `scout` (read-only Haiku, 75K compaction cap) for open codebase/doc discovery instead of inflating an implementer or orchestrator context.
+
 ## Commits & work items
 - Follow Conventional Commits (`<type>(<scope>): <subject>`).
 - Lots are delivered with `kalibr finish <ID> -m "<type>(<scope>): <subject>"` from the lot's worktree (one commit: implementation + fiche removal from `docs/work-items/<ID>.md` + `Work-Item: <ID>` trailer); never commit or merge a lot by hand.
