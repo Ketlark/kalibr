@@ -187,8 +187,17 @@ fn run_check_inner(repo_root: &Path, since: Option<&str>) -> Result<CheckReport>
             .name("kalibr-check-hygiene".to_string())
             .spawn_scoped(scope, || -> Result<Vec<CheckFinding>> {
                 let mut local = Vec::new();
-                if let Some(resolved_base) = check_base_branch(repo_root, &config, &mut local) {
-                    check_git_hygiene(repo_root, &top_level, &config, &resolved_base, &mut local)?;
+                if let Some((resolved_base, base_oid)) =
+                    check_base_branch(repo_root, &config, &mut local)
+                {
+                    check_git_hygiene(
+                        repo_root,
+                        &top_level,
+                        &config,
+                        &resolved_base,
+                        &base_oid,
+                        &mut local,
+                    )?;
                 }
                 if let Some(oid) = since_oid.as_deref() {
                     let commits = query_delivery_commits(repo_root, oid, &config.trailer)?;

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::check::{CheckFinding, Severity};
 use crate::config::ProjectConfig;
-use crate::git::DeliveryCommit;
+use crate::git::{DeliveryCommit, work_item_id_problem};
 
 /// Audit first-parent delivery commits against `config` (`work_items_dir`, `trailer`,
 /// and `[review].required_on`). Pure over the provided Git commit facts.
@@ -16,12 +16,20 @@ pub(crate) fn audit_delivery_commits(
 
     for commit in commits {
         let short: String = commit.oid.chars().take(7).collect();
-        let trailers: BTreeSet<&str> = commit
+        let mut valid_trailers: BTreeSet<&str> = BTreeSet::new();
+        let mut invalid_trailers: BTreeMap<&str, String> = BTreeMap::new();
+        for raw_trailer in commit
             .trailers
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .collect();
+        {
+            if let Some(problem) = work_item_id_problem(raw_trailer) {
+                invalid_trailers.entry(raw_trailer).or_insert(problem);
+            } else {
+                valid_trailers.insert(raw_trailer);
+            }
+        }
 
         let mut deleted_items: BTreeMap<&str, &str> = BTreeMap::new();
         for path in &commit.deleted_paths {
@@ -31,7 +39,7 @@ pub(crate) fn audit_delivery_commits(
         }
 
         for (id, deleted_path) in &deleted_items {
-            if !trailers.contains(id) {
+            if !valid_trailers.contains(id) {
                 findings.push(CheckFinding {
                     code: "delivery_without_trailer".to_string(),
                     severity: Severity::Error,
@@ -47,7 +55,7 @@ pub(crate) fn audit_delivery_commits(
             }
         }
 
-        for id in &trailers {
+        for id in &valid_trailers {
             if !deleted_items.contains_key(id) {
                 let expected_path = format!("{dir_prefix}{id}.md");
                 findings.push(CheckFinding {
@@ -66,7 +74,23 @@ pub(crate) fn audit_delivery_commits(
             }
         }
 
-        if trailers.is_empty() && !config.review.required_on.is_empty() {
+        for (val, problem) in &invalid_trailers {
+            findings.push(CheckFinding {
+                code: "trailer_id_invalid".to_string(),
+                severity: Severity::Error,
+                subject: format!("{short} ({val})"),
+                message: format!(
+                    "commit {short} carries `{}: {val}` which is not a valid work-item ID ({problem})",
+                    config.trailer
+                ),
+                fix_hint: Some(format!(
+                    "use a valid work-item ID with `kalibr finish <ID> -m ...`, or drop `{}: {val}` from non-delivery commits",
+                    config.trailer
+                )),
+            });
+        }
+
+        if valid_trailers.is_empty() && !config.review.required_on.is_empty() {
             let matched: BTreeSet<&str> = commit
                 .changed_paths
                 .iter()
@@ -302,5 +326,36 @@ mod tests {
         let no_req = cfg(&[]);
         let plain = commit("9999999", &[], &[], &["crates/core/src/x.rs"]);
         assert!(audit_delivery_commits(&[plain], &no_req).is_empty());
+    }
+
+    #[test]
+    fn audit_rejects_invalid_trailer_ids_without_hiding_unreviewed_path_change() {
+        let config = cfg(&["crates/core/**"]);
+
+        // Invalid ID (path separator) touching required_on emits trailer_id_invalid +
+        // unreviewed_path_change, and does NOT emit trailer_without_delivery.
+        let slash = commit("8888888abcdef", &["A/B"], &[], &["crates/core/src/lib.rs"]);
+        let findings = audit_delivery_commits(&[slash], &config);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].code, "trailer_id_invalid");
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert_eq!(findings[0].subject, "8888888 (A/B)");
+        assert_eq!(findings[1].code, "unreviewed_path_change");
+        assert_eq!(findings[1].severity, Severity::Warn);
+
+        // Windows reserved device name and trailing dot are also invalid IDs, and when paired
+        // with a valid delivery trailer only trailer_id_invalid is emitted.
+        let mixed = commit(
+            "9999999abcdef",
+            &["OK-1", "CON", "BAD."],
+            &["docs/work-items/OK-1.md"],
+            &["crates/core/src/lib.rs", "docs/work-items/OK-1.md"],
+        );
+        let findings = audit_delivery_commits(&[mixed], &config);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].code, "trailer_id_invalid");
+        assert_eq!(findings[0].subject, "9999999 (BAD.)");
+        assert_eq!(findings[1].code, "trailer_id_invalid");
+        assert_eq!(findings[1].subject, "9999999 (CON)");
     }
 }

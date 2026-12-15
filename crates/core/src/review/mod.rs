@@ -32,7 +32,7 @@ pub use policy::{
 pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt, ReviewRound};
 pub use snapshot::WorkTreeSnapshot;
 
-use policy::{canonical_base_in, glob, status_of};
+use policy::{canonical_base_in, status_of};
 use receipt::{
     check_receipt_fields, normalize_issues, read_receipt, validate_work_item_file_name,
     write_receipt,
@@ -285,13 +285,7 @@ impl Context {
         let fingerprint = snapshot.hash_object(&stream)?;
         let matched_paths = changed_paths
             .iter()
-            .filter(|path| {
-                config
-                    .review
-                    .required_on
-                    .iter()
-                    .any(|pattern| glob::is_match(pattern, path))
-            })
+            .filter(|path| config.review.matches_path(path))
             .cloned()
             .collect();
         Ok(Snapshot {

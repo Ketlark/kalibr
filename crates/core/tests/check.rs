@@ -385,6 +385,16 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
     ]);
     repo.commit_empty_in(&delivered_wt, "feat: deliver WT-1\n\nWork-Item: WT-1");
 
+    // A delivered branch checked out with local changes is in use: neither it nor its worktree
+    // is reported (no `git worktree remove` suggestion).
+    let dirty_wt = repo.base().join("wt-dirty");
+    let Some(dirty_wt_str) = dirty_wt.to_str() else {
+        panic!("non-utf8 temp path");
+    };
+    repo.git(&["worktree", "add", "-q", "-b", "feat/wt-dirty", dirty_wt_str]);
+    repo.commit_empty_in(&dirty_wt, "feat: deliver WT-3\n\nWork-Item: WT-3");
+    assert!(fs::write(dirty_wt.join("scratch.txt"), "local edit\n").is_ok());
+
     // Merge the delivered branch into main.
     repo.git(&[
         "merge",
@@ -393,6 +403,15 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
         "feat/wt-done",
         "-m",
         "merge wt-done",
+    ]);
+
+    repo.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "feat/wt-dirty",
+        "-m",
+        "merge wt-dirty",
     ]);
 
     // Create a second linked worktree on an unmerged branch (must NOT be flagged).
@@ -441,6 +460,24 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
     );
     assert!(fs::canonicalize(&wt_finding.subject).ok() == fs::canonicalize(&delivered_wt).ok());
     assert!(from_delivered_wt.findings.is_empty());
+}
+
+#[test]
+fn branch_or_worktree_at_the_base_tip_is_not_delivered() {
+    let repo = new_clean_committed();
+    // The base tip itself carries a delivery trailer, as right after `kalibr finish`.
+    repo.commit_empty("feat: deliver TIP-1\n\nWork-Item: TIP-1");
+
+    // A fresh lot branch and a fresh linked worktree cut from that tip are not ahead of the base.
+    repo.git(&["branch", "lot/fresh"]);
+    let fresh_wt = repo.base().join("wt-fresh");
+    let Some(fresh_wt_str) = fresh_wt.to_str() else {
+        panic!("non-utf8 temp path");
+    };
+    repo.git(&["worktree", "add", "-q", "-b", "lot/fresh-wt", fresh_wt_str]);
+
+    let report = check(&repo);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
 }
 
 #[test]
@@ -604,6 +641,9 @@ fn ambiguous_branch_and_tag_names_use_canonical_branch_names() {
     repo.git(&["worktree", "add", "-q", "-b", "done", done_wt_str]);
     repo.commit_empty_in(&done_wt, "feat: deliver DONE-1\n\nWork-Item: DONE-1");
     repo.git(&["merge", "-q", "--ff-only", "done"]);
+    // `done` must be strictly behind the base: a branch whose tip is still the base tip is not
+    // reported (see `branch_or_worktree_at_the_base_tip_is_not_delivered`).
+    repo.commit_empty("chore: advance main");
 
     // Create tag `done` so `%(refname:short)` becomes `heads/done`.
     repo.git(&["tag", "done"]);
@@ -842,6 +882,14 @@ required_on = ["crates/core/**"]
     repo.write("crates/core/src/unreviewed.rs", "pub fn u() {}\n");
     repo.commit_all("fix: direct edit");
 
+    // 4) A trailer value that is not a work-item ID is reported on its own and does not hide
+    //    `unreviewed_path_change`; it is not mistaken for a missing deletion either.
+    repo.write("crates/core/src/slash.rs", "pub fn s() {}\n");
+    repo.commit_all("fix: bad trailer\n\nWork-Item: A/B");
+    // 5) A `0x1f` byte inside a trailer value stays in that value (one finding, not two IDs).
+    repo.write("README.md", "note 2\n");
+    repo.commit_all("chore: control byte trailer\n\nWork-Item: X\x1fY");
+
     // Without `--since`, history is NOT scanned.
     let without_since = check(&repo);
     assert!(without_since.ok);
@@ -853,17 +901,66 @@ required_on = ["crates/core/**"]
         Err(err) => panic!("run_check_since failed: {err}"),
     };
     assert!(!audit_report.ok);
-    assert_eq!(audit_report.errors, 2);
-    assert_eq!(audit_report.warnings, 1);
+    assert_eq!(audit_report.errors, 4);
+    assert_eq!(audit_report.warnings, 2);
     assert_eq!(
         codes(&audit_report),
         vec![
             "delivery_without_trailer",
+            "trailer_id_invalid",
+            "trailer_id_invalid",
             "trailer_without_delivery",
-            "unreviewed_path_change"
+            "unreviewed_path_change",
+            "unreviewed_path_change",
         ]
     );
-    assert_eq!(audit_report.findings[0].severity, Severity::Error);
-    assert_eq!(audit_report.findings[1].severity, Severity::Error);
-    assert_eq!(audit_report.findings[2].severity, Severity::Warn);
+    for finding in &audit_report.findings[..4] {
+        assert_eq!(finding.severity, Severity::Error);
+    }
+    for finding in &audit_report.findings[4..] {
+        assert_eq!(finding.severity, Severity::Warn);
+    }
+    // Sorted by short oid, so match by value rather than position.
+    let invalid: Vec<&str> = audit_report.findings[1..3]
+        .iter()
+        .map(|f| f.subject.as_str())
+        .collect();
+    assert!(invalid.iter().any(|s| s.ends_with("(A/B)")), "{invalid:?}");
+    assert!(
+        invalid.iter().any(|s| s.ends_with("(X\x1fY)")),
+        "{invalid:?}"
+    );
+}
+
+/// A path holding the old record separator (`0x1e`) must not split the commit record.
+#[cfg(unix)]
+#[test]
+fn check_since_keeps_paths_with_control_bytes_inside_their_commit() {
+    let repo = TempRepo::new();
+    repo.write_config(
+        r#"work_items_dir = "docs/work-items"
+trailer = "Work-Item"
+base_branch = "main"
+
+[gate]
+command = "true"
+
+[review]
+cross_family = true
+required_on = ["crates/core/**/*byte.rs"]
+"#,
+    );
+    repo.commit_all("chore: seed");
+    let seed = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    // Only the whole path matches `required_on`; a split record would see `.../ctl` alone.
+    repo.write("crates/core/src/ctl\x1ebyte.rs", "pub fn c() {}\n");
+    repo.commit_all("fix: control byte path");
+
+    let report = match run_check_since(repo.root(), &seed) {
+        Ok(r) => r,
+        Err(err) => panic!("run_check_since failed: {err}"),
+    };
+    assert_eq!(codes(&report), vec!["unreviewed_path_change"]);
+    assert_eq!(report.findings.len(), 1);
 }

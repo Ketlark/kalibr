@@ -11,7 +11,7 @@ pub(super) fn check_base_branch(
     repo_root: &Path,
     config: &ProjectConfig,
     findings: &mut Vec<CheckFinding>,
-) -> Option<String> {
+) -> Option<(String, String)> {
     if let Err(err) = validate_base_ref(&config.base_branch) {
         findings.push(CheckFinding {
             code: "config_invalid".to_string(),
@@ -28,19 +28,17 @@ pub(super) fn check_base_branch(
     if !config.base_branch.starts_with("refs/") {
         let local_ref = format!("refs/heads/{}", config.base_branch);
         let local_spec = format!("{local_ref}^{{commit}}");
-        if git_output(
+        if let Ok(oid) = git_output(
             repo_root,
             &["rev-parse", "--verify", "--quiet", &local_spec],
-        )
-        .is_ok()
-        {
-            return Some(local_ref);
+        ) {
+            return Some((local_ref, oid.trim().to_string()));
         }
     }
 
     let base_spec = format!("{}^{{commit}}", config.base_branch);
-    if git_output(repo_root, &["rev-parse", "--verify", "--quiet", &base_spec]).is_ok() {
-        return Some(config.base_branch.clone());
+    if let Ok(oid) = git_output(repo_root, &["rev-parse", "--verify", "--quiet", &base_spec]) {
+        return Some((config.base_branch.clone(), oid.trim().to_string()));
     }
 
     findings.push(CheckFinding {
@@ -64,24 +62,25 @@ pub(super) fn check_git_hygiene(
     top_level: &Path,
     config: &ProjectConfig,
     resolved_base: &str,
+    base_oid: &str,
     findings: &mut Vec<CheckFinding>,
 ) -> Result<()> {
     let merged_arg = format!("--merged={resolved_base}");
     let format_arg = format!(
-        "--format=%(HEAD)%09%(refname)%09%(trailers:key={},valueonly,unfold,separator=%x1f)",
+        "--format=%(HEAD)%09%(refname)%09%(objectname)%09%(trailers:key={},valueonly,unfold,separator=%x1f)",
         config.trailer
     );
     let branches_out = git_output(repo_root, &["branch", &merged_arg, &format_arg])?;
 
     let mut delivered_branches: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for line in branches_out.lines() {
-        let mut parts = line.splitn(3, '\t');
-        let (Some(head_marker), Some(refname), Some(raw_trailers)) =
-            (parts.next(), parts.next(), parts.next())
+        let mut parts = line.splitn(4, '\t');
+        let (Some(head_marker), Some(refname), Some(tip_oid), Some(raw_trailers)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        if head_marker == "*" {
+        if head_marker == "*" || tip_oid.trim() == base_oid {
             continue;
         }
         let Some(branch) = refname.strip_prefix("refs/heads/") else {
@@ -103,6 +102,49 @@ pub(super) fn check_git_hygiene(
         delivered_branches.insert(branch.to_string(), ids);
     }
 
+    if delivered_branches.is_empty() {
+        return Ok(());
+    }
+
+    let worktrees_out = git_output(repo_root, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut worktree_findings = Vec::new();
+    // The first stanza in `git worktree list --porcelain -z` is always the main worktree (or bare
+    // repository); linked worktrees are entries 1..N.
+    for (idx, entry) in checked_worktrees(&worktrees_out).into_iter().enumerate() {
+        if entry.prunable {
+            continue;
+        }
+        let is_current = fs::canonicalize(&entry.path)
+            .map(|p| p == top_level)
+            .unwrap_or_else(|_| Path::new(&entry.path) == top_level);
+        if is_current {
+            continue;
+        }
+        let Some(branch) = entry.branch else {
+            continue;
+        };
+        let Some(ids) = delivered_branches.get(&branch).cloned() else {
+            continue;
+        };
+        if worktree_has_local_changes(Path::new(&entry.path)) {
+            delivered_branches.remove(&branch);
+            continue;
+        }
+        if idx > 0 {
+            worktree_findings.push(CheckFinding {
+                code: "worktree_delivered".to_string(),
+                severity: Severity::Warn,
+                subject: entry.path.clone(),
+                message: format!(
+                    "linked worktree `{}` is checked out on delivered branch `{branch}` ({})",
+                    entry.path,
+                    ids.join(", ")
+                ),
+                fix_hint: Some(format!("git worktree remove {}", shell_quote(&entry.path))),
+            });
+        }
+    }
+
     for (branch, ids) in &delivered_branches {
         findings.push(CheckFinding {
             code: "branch_delivered".to_string(),
@@ -116,44 +158,23 @@ pub(super) fn check_git_hygiene(
             fix_hint: Some(format!("git branch -d {}", shell_quote(branch))),
         });
     }
-
-    if delivered_branches.is_empty() {
-        return Ok(());
-    }
-
-    let worktrees_out = git_output(repo_root, &["worktree", "list", "--porcelain", "-z"])?;
-    // The first stanza in `git worktree list --porcelain -z` is always the main worktree (or bare
-    // repository); linked worktrees are entries 1..N.
-    for entry in checked_worktrees(&worktrees_out).into_iter().skip(1) {
-        if entry.prunable {
-            continue;
-        }
-        let is_current = fs::canonicalize(&entry.path)
-            .map(|p| p == top_level)
-            .unwrap_or_else(|_| Path::new(&entry.path) == top_level);
-        if is_current {
-            continue;
-        }
-        let Some(branch) = entry.branch else {
-            continue;
-        };
-        let Some(ids) = delivered_branches.get(&branch) else {
-            continue;
-        };
-        findings.push(CheckFinding {
-            code: "worktree_delivered".to_string(),
-            severity: Severity::Warn,
-            subject: entry.path.clone(),
-            message: format!(
-                "linked worktree `{}` is checked out on delivered branch `{branch}` ({})",
-                entry.path,
-                ids.join(", ")
-            ),
-            fix_hint: Some(format!("git worktree remove {}", shell_quote(&entry.path))),
-        });
-    }
+    findings.extend(worktree_findings);
 
     Ok(())
+}
+
+fn worktree_has_local_changes(wt_path: &Path) -> bool {
+    git_output(
+        wt_path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--ignore-submodules=none",
+        ],
+    )
+    .map(|out| !out.is_empty())
+    .unwrap_or(true)
 }
 
 #[derive(Debug, PartialEq, Eq)]

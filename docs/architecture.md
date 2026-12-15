@@ -341,11 +341,14 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 - `item_reopened` (`warn`): an open work item whose ID also appears in delivered Git trailers.
 - `item_body_empty` (`warn`): an open work item whose Markdown body is empty (skips `item_missing_acceptance` for that item).
 - `item_missing_acceptance` (`warn`): an open work item with a non-empty body and no Markdown heading line matching `acceptance criteria` (case-insensitive, ignoring fenced code blocks).
-- `branch_delivered` (`warn`): a local branch other than `base_branch` and the current branch that is merged into `base_branch` and whose tip commit carries a `<trailer>: <ID>` trailer (`fix_hint`: `git branch -d <name>`, POSIX single-quoted when needed).
-- `worktree_delivered` (`warn`): a non-prunable linked worktree (excluding the current worktree) checked out on such a branch (`fix_hint`: `git worktree remove <path>`, POSIX single-quoted when needed).
+- `branch_delivered` (`warn`): a local branch other than `base_branch` and the current branch that is merged into `base_branch` and whose tip commit carries a `<trailer>: <ID>` trailer (`fix_hint`: `git branch -d <name>`, POSIX single-quoted when needed). A branch whose tip equals the base tip (a fresh lot branch cut from a delivery commit) and a branch checked out in another worktree with local changes (`git status --porcelain` non-empty, or unreadable) are not reported.
+- `worktree_delivered` (`warn`): a non-prunable linked worktree (excluding the current worktree) checked out on such a branch and without local changes (`fix_hint`: `git worktree remove <path>`, POSIX single-quoted when needed).
 - `delivery_without_trailer` (`error`, `--since` only): a commit deleted `<work_items_dir>/<ID>.md` without carrying `<trailer>: <ID>`.
 - `trailer_without_delivery` (`error`, `--since` only): a commit carries `<trailer>: <ID>` without deleting `<work_items_dir>/<ID>.md`.
-- `unreviewed_path_change` (`warn`, `--since` only): a commit touches at least one path matching `[review].required_on` and carries no delivery trailer at all.
+- `trailer_id_invalid` (`error`, `--since` only; additive): a commit carries `<trailer>: <value>` where `<value>` is not a valid work-item ID (path separator, `:`, control character, trailing dot, reserved device name, ...). Subject: `<short oid> (<value>)`. Only valid IDs count as delivery trailers, so an invalid value neither triggers `trailer_without_delivery` nor hides `unreviewed_path_change`.
+- `unreviewed_path_change` (`warn`, `--since` only): a commit touches at least one path matching `[review].required_on` and carries no valid delivery trailer.
+
+The `--since` audit reads `git log --first-parent -m --name-status -z` with a purely NUL-framed format (`%x00%H%x00<trailer values joined by %x0a>`): Git cannot emit NUL inside a path or a commit message, and `unfold` keeps each trailer value on one line, so control bytes in paths or trailer values never split a commit record.
 
 ### Delivery stats (`kalibr stats`)
 

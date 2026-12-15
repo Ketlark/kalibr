@@ -42,7 +42,7 @@ pub(crate) fn work_item_id_problem(id: &str) -> Option<String> {
     if id.ends_with('.') {
         return Some(format!("work item id `{id}` must not end with a dot"));
     }
-    if id.contains(['/', '\\', '\0', '\r', '\n', ':']) {
+    if id.contains(['/', '\\', ':']) || id.chars().any(char::is_control) {
         return Some(format!("work item id `{id}` cannot be used as a file name"));
     }
     let mut components = Path::new(id).components();
@@ -326,6 +326,8 @@ mod tests {
             "a\\b",
             "a\0b",
             "a\nb",
+            "a\x1fb",
+            "a\x1eb",
             "C:FEAT",
             "foo:bar",
             "CON",
