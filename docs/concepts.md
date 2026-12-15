@@ -1,0 +1,57 @@
+# Core concepts
+
+## Work items
+
+One Markdown file per item, at `<work_items_dir>/<ID>.md`, with a `+++` TOML frontmatter block:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Must equal the filename stem. Unique. |
+| `title` | string | yes | Single-line short title. |
+| `priority` | `p0` \| `p1` \| `p2` \| `later` \| `waiting` | yes | Board order: priority, then `rank`, then `id`. |
+| `rank` | unsigned integer (`0`–`4294967295`) | no (`0`) | Lower comes first within a priority. |
+| `lane` | string | no (`"feature"`) | Free-form stream (`core`, `cli`, `adapter`, …). |
+| `depends_on` | list of IDs | no | Dependency graph. |
+| `source` | list of strings | no | Pointers to specs, ADRs, issues. |
+
+The body is free-form Markdown: context, acceptance criteria, objective metrics.
+
+## Delivered, ready, blocked
+
+- **Delivered**: a commit reachable from `HEAD` carries the trailer `<trailer>: <ID>` (default `Work-Item`). The delivery commit also removes the item file.
+- **Ready**: an open item (file present) whose every dependency is delivered *and* no longer open.
+- **Blocked**: anything else, with `unmet_dependencies` listing the reasons. Unknown IDs count as unmet. A reopened item (file present again despite an old trailer) is open and keeps its dependents blocked.
+- **Cycles** are reported on the board and never crash a command.
+
+## The gate
+
+`[gate].command` runs from the repository root through `sh -c` (`cmd /S /C` on Windows).
+
+- `{{base}}` expands to `--base` or `base_branch`. Because it is interpolated into a shell command, it must be non-empty, must not start with `-` or `~`, and may only contain `[A-Za-z0-9._/@~-]` (so `origin/main` and `HEAD~1` work).
+- Inherited `GIT_*` repository-selection and config-override variables are removed, so hooks and worktrees cannot redirect Git calls made by the gate.
+- **Human mode** inherits stdio and prints a one-line summary on stderr.
+- **`--json` mode** captures bounded 16 KiB stdout/stderr tails, never leaks child output to stdout, and reports `exit_code` and `duration_ms`. `*_truncated: true` means the tail may be incomplete.
+- A failing gate is a *result*, not a kalibr error: `ok: true`, `passed: false`. kalibr exits with the gate's own exit code; if the gate was killed by a signal (`exit_code: null`) or returned a code outside `1..=255`, it exits with `1`.
+
+## Repository contract (`.delivery.toml`)
+
+```toml
+work_items_dir = "docs/work-items"      # relative, must stay inside the repository
+trailer        = "Work-Item"            # Git trailer token: [A-Za-z0-9][A-Za-z0-9-]*
+base_branch    = "main"
+finish_mode    = "merge"                # "merge" (solo, local) | "pr" (team, remote)
+# metrics_file is still accepted for v1 compatibility but unused (stats read Git trailers + numstat)
+
+[gate]
+command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -- --include-ignored"
+
+[review]
+cross_family = true                     # reviewer should come from another model family
+required_on  = ["crates/core/**"]       # paths where cross-family review is mandatory
+```
+
+`kalibr init [--agents]` scaffolds `.delivery.toml` by auto-detecting `base_branch` and `[gate]` for Cargo, npm/pnpm/yarn/bun, Go, and pytest repositories. If no known manifest is found, `[gate]` is left commented out: set `command` yourself before running `kalibr gate`.
+
+---
+
+See also: [CLI reference](cli.md) · [For AI agents](agents.md) · [Architecture & contracts](architecture.md)
