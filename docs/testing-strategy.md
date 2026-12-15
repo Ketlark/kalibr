@@ -32,6 +32,28 @@
 | Mutation score — full-workspace (`--test-workspace=true`) | **83.8%** caught-only (`145/173`), **84.0%** incl. 2 timeouts (`147/175`) | 28 true survivors, 145 caught, 19 unviable, 2 timeouts |
 | Mutation score — excluding 4 equivalent/platform-gated survivors | **85.8%** caught-only (`145/169`), **86.0%** incl. 2 timeouts (`147/171`) | 24 actionable gaps remaining (see §3.3) |
 
+### 2.3 Current Warm Baseline and Budget (2026-12-15, `CORE-METRICS-HARDENING`)
+
+The suite grew from 80 to 357 tests across the delivery, review, finish, check, metrics and MCP slices. The **10 s** budget of §2.1 no longer holds and is replaced by a **20 s** warm local budget (`AGENTS.md`). Measured with `cargo test --workspace` (warm build, `--no-run` first), macOS arm64, 10 cores, shared machine at load average ~13; minimum of 3 runs of each binary's `finished in`:
+
+| Binary | Tests | Min (s) | Binary | Tests | Min (s) |
+| --- | --- | --- | --- | --- | --- |
+| `kalibr` unit | 43 | 0.04 | `kalibr-core` unit | 119 | 0.05 |
+| `check_cli` | 5 | 0.31 | `check` | 26 | 0.90 |
+| `commands_cli` | 6 | 0.34 | `finish` | 36 | 4.01 |
+| `contracts` | 5 | 2.03 | `gate` | 9 | 0.17 |
+| `finish_cli` | 6 | 0.96 | `git_timeout` | 2 | 0.07 |
+| `gate_cli` | 9 | 0.01 | `invariants` | 9 | 0.05 |
+| `json_robustness` | 6 | 0.02 | `metrics` | 5 | 0.77 |
+| `mcp_stdio` | 3 | 2.26 | `review` | 16 | 2.20 |
+| `review_cli` | 5 | 0.51 | `work_items` | 31 | 0.60 |
+| `update_cli` | 4 | 0.85 | `work_items_cli` | 12 | 0.34 |
+
+Sum of per-binary minima **16.5 s**; wall `/usr/bin/time -p` of the whole command **17.4 s** (min of 3: 23.4, 17.4, 17.4 s; the first run still paid cache warm-up). Rationale for raising the budget instead of cutting tests:
+
+- Cargo runs test binaries sequentially, and 70 % of the time sits in five binaries (`finish` 4.0, `mcp_stdio` 2.3, `review` 2.2, `contracts` 2.0, `finish_cli` 1.0) whose tests are the real-boundary owners of the finish, review and delivery-loop behaviours (several `kalibr` + `git` process spawns per test, no sleeps). Reaching 10 s would mean dropping or merging behaviour owners, which `AGENTS.md` forbids without a named replacement.
+- CI keeps its own advisory warn thresholds (8 s Ubuntu/macOS, 15 s Windows, `ci.yml`); they measure runner wall time and are unchanged.
+
 ### 2.2 Test Inventory (All 80 Tests)
 
 Runtime classes (measured individually on macOS arm64; process-launch overhead ~4 ms per standalone invocation):
@@ -403,7 +425,7 @@ Exact, short, enforceable section (8 bullets) ready to paste into `AGENTS.md` un
 - **No duplicate test harnesses.** Reuse the shared `TempDir` / `TempRepo` helper (`crates/core/tests/common/mod.rs`, `crates/cli/tests/common/mod.rs`). Never call `git init` in a test that does not use Git, and never hand-copy `GIT_*` env lists — always call `kalibr_core::git::scrub_git_env`.
 - **Spec-first and fail-first.** Derive at least one test per acceptance criterion in `docs/work-items/<ID>.md` before implementing. Every regression test must fail against the original defect. Assert discriminating outcomes (asymmetric counts, exact error variants/context, resource bounds) — never bare `is_err()` when multiple error paths exist.
 - **No silent test weakening.** Never delete a `#[test]`, add `#[ignore]`, or loosen an assertion unless the commit message and PR explicitly explain why the old contract changed (e.g. a subsumed test).
-- **No hardcoded multi-second sleeps.** Inject short durations for timeout/grace tests via an internal helper while asserting the production default constant; keep `cargo test --workspace` under **10 seconds** locally.
+- **No hardcoded multi-second sleeps.** Inject short durations for timeout/grace tests via an internal helper while asserting the production default constant; keep warm `cargo test --workspace` under **20 seconds** locally (see §2.3).
 - **Cross-family review test check.** Reviewers must verify: (1) every acceptance criterion maps to a test, (2) zero unexplained test deletions/weakenings, (3) for every new test: *"Which existing test would also fail for this defect, and what additional behaviour does the new test prove?"*, and (4) advisory `cargo mutants --in-diff` survivors on `crates/core/src/**` are either killed or explicitly classified as equivalent.
 - **JSON contract discipline.** Removing or retyping a `schema_version = 1` key is a breaking change; adding a key is backwards-compatible for consumers (`README.md`) but must update `docs/architecture.md` and `crates/cli/tests/contracts.rs` in the same commit.
 ```
@@ -417,7 +439,7 @@ Exact, short, enforceable section (8 bullets) ready to paste into `AGENTS.md` un
 | Job / Check | Trigger | Blocking? | Advisory Mechanism & Outputs | What It Runs | Expected Runner Time |
 | --- | --- | --- | --- | --- | --- |
 | `gate (ubuntu-latest, macos-latest, windows-latest)` | `push` (`main`), `pull_request`, `workflow_dispatch` | **Blocking** (`fmt`, `clippy`, `test`) | — | `cargo fmt --all -- --check` (`ubuntu`), `cargo clippy --workspace --all-targets --locked -- -D warnings` (`ubuntu`, `windows`), `cargo test --workspace --locked --no-run` + `--no-fail-fast` | ~1–3 min (cached) |
-| `test` timing telemetry *(inside `gate`)* | `push` (`main`), `pull_request`, `workflow_dispatch` | **Advisory only** | Writes warm timing to `$GITHUB_STEP_SUMMARY`; emits `::warning::` if `elapsed > 8 s` (`ubuntu-latest`, `macos-latest`) or `elapsed > 15 s` (`windows-latest`) | Compiles test binaries with `--no-run` first, then times warm `cargo test --workspace --locked --no-fail-fast` execution separately (local budget: `10 s`) | +0.2 min (reuses compiled binaries) |
+| `test` timing telemetry *(inside `gate`)* | `push` (`main`), `pull_request`, `workflow_dispatch` | **Advisory only** | Writes warm timing to `$GITHUB_STEP_SUMMARY`; emits `::warning::` if `elapsed > 8 s` (`ubuntu-latest`, `macos-latest`) or `elapsed > 15 s` (`windows-latest`) | Compiles test binaries with `--no-run` first, then times warm `cargo test --workspace --locked --no-fail-fast` execution separately (local budget: `20 s`, §2.3) | +0.2 min (reuses compiled binaries) |
 | `msrv (1.88)` | `push` (`main`), `pull_request`, `workflow_dispatch` | **Blocking** | — | `cargo check --workspace --all-targets --locked` on Rust `1.88` | ~1 min (cached) |
 | `test-deletion-guard` *(in `quality-signals.yml`)* | `pull_request` (`Cargo.*`, `crates/**`, `.cargo/mutants.toml`) | **Advisory only** | Job-level `continue-on-error: true` + explicit `exit 0`; emits inline `::warning` annotations + counts in `$GITHUB_STEP_SUMMARY` | `git diff "$BASE_SHA...HEAD" -- 'crates/**'` scanned via `awk` for removed `#[test]`, added `#[ignore]`, and deleted `assert*!` lines | ~5 s |
 | `coverage` *(in `quality-signals.yml`)* | `pull_request`, `push` (`main`) | **Advisory only** | Job-level `continue-on-error: true`; writes summary table + `< 80%` list to `$GITHUB_STEP_SUMMARY`, emits `::warning` per file `< 80%` lines, uploads `lcov` artifact | `cargo-llvm-cov@0.9.4` (prebuilt via `taiki-e/install-action@v2`): `--no-report` run, `--summary-only`, `--lcov --output-path lcov.info`, `--json --summary-only` | ~1.5 min (cached) |
@@ -453,7 +475,7 @@ exclude_re = [
 
 Both `.github/workflows/ci.yml` and `.github/workflows/quality-signals.yml` run with least-privilege `permissions: contents: read`, pinned action major versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`), and pinned prebuilt tool binaries (`cargo-llvm-cov@0.9.4`, `cargo-mutants@27.1.0`).
 
-- **Test timing (`ci.yml` → `gate`)**: Open the workflow run summary to inspect `Warm workspace test execution (<os>): <N>s`. Thresholds are **8 s** on `ubuntu-latest` / `macos-latest` and **15 s** on `windows-latest` (reflecting Windows process-spawn overhead vs. the `10 s` local budget). Single-run `::warning::` spikes from runner jitter are expected; investigate repeated breaches across commits.
+- **Test timing (`ci.yml` → `gate`)**: Open the workflow run summary to inspect `Warm workspace test execution (<os>): <N>s`. Thresholds are **8 s** on `ubuntu-latest` / `macos-latest` and **15 s** on `windows-latest` (reflecting Windows process-spawn overhead vs. the `20 s` local budget of §2.3). Single-run `::warning::` spikes from runner jitter are expected; investigate repeated breaches across commits.
 - **Test-deletion guard (`quality-signals.yml` → `test-deletion-guard`)**: Check PR inline annotations and the `Test Deletion & Weakening Guard` summary counts (`Removed #[test]`, `Added #[ignore]`, `Deleted assert*! lines`). Reviewers verify that every flagged removal/weakening has an explicit justification (e.g., subsumed by a unit/property test) rather than silent weakening.
 - **Coverage (`quality-signals.yml` → `coverage`)**: Check the `Workspace Coverage Summary` table and `Files below 80% line coverage (advisory)` list in `$GITHUB_STEP_SUMMARY`, plus inline `::warning` annotations on files under 80% line coverage. Download the `lcov` artifact (`lcov.info`) for line-by-line inspection in an editor.
 - **Mutation testing (`quality-signals.yml` → `mutants-diff`, `mutants-full`)**:

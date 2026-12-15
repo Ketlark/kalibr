@@ -258,14 +258,37 @@ fn parse_nl_trailer_values(raw: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Split `\x1f`-delimited trailer values from a single `%(trailers:...,separator=%x1f)` field.
-fn parse_trailer_values(raw: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(raw)
-        .split('\x1f')
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .collect()
+/// One `git log -z` record: `fields` are the fixed `--format` fields after the `%x00` record
+/// leader, `items` the non-empty NUL-terminated `--name-status` / `--numstat` tokens after them.
+struct LogRecord {
+    fields: Vec<String>,
+    items: Vec<String>,
+}
+
+/// Split purely NUL-delimited `git log -z` output whose format is `%x00` + `field_count` fields
+/// separated by `%x00`. Git forbids NUL in paths and commit messages, so no other byte can split
+/// a record. Fields are taken by count, so empty fields never read as a record leader; item
+/// tokens are never empty, so an empty token after the fields is the next record's leader.
+/// Records cut short of `field_count` fields are dropped.
+fn parse_log_records(raw: &[u8], field_count: usize) -> Vec<LogRecord> {
+    let lossy = |token: &[u8]| String::from_utf8_lossy(token).into_owned();
+    let mut records = Vec::new();
+    let mut tokens = raw.split(|&b| b == 0).peekable();
+    while let Some(leader) = tokens.next() {
+        if !leader.is_empty() {
+            continue;
+        }
+        let fields: Vec<String> = tokens.by_ref().take(field_count).map(lossy).collect();
+        if fields.len() < field_count {
+            break;
+        }
+        let mut items = Vec::new();
+        while let Some(token) = tokens.next_if(|t| !t.is_empty()) {
+            items.push(lossy(token));
+        }
+        records.push(LogRecord { fields, items });
+    }
+    records
 }
 
 /// Query first-parent commits in `<since_oid>..HEAD`, collecting each commit's oid,
@@ -307,47 +330,26 @@ pub fn query_delivery_commits(
 /// Parse NUL-delimited `git log --name-status -z` output produced by [`query_delivery_commits`].
 pub(crate) fn parse_delivery_commits(raw: &[u8]) -> Vec<DeliveryCommit> {
     let mut commits = Vec::new();
-    // Tokens per commit: `""` leader, oid, trailer values (`\n`-joined), then `status, path` pairs
-    // until the next empty leader token.
-    let mut tokens = raw.split(|&b| b == 0).peekable();
-    while let Some(delim) = tokens.next() {
-        if !delim.is_empty() {
-            continue;
-        }
-        let Some(oid_raw) = tokens.next() else {
-            break;
-        };
-        let oid = String::from_utf8_lossy(oid_raw).trim().to_string();
+    // Fields: oid, trailer values (`\n`-joined). Items: `status, path` pairs.
+    for record in parse_log_records(raw, 2) {
+        let oid = record.fields[0].trim().to_string();
         if oid.is_empty() {
             continue;
         }
-        let trailers = tokens
-            .next()
-            .map(parse_nl_trailer_values)
-            .unwrap_or_default();
+        let trailers = parse_nl_trailer_values(record.fields[1].as_bytes());
 
         let mut deleted_paths = Vec::new();
         let mut changed_paths = Vec::new();
-        while tokens.peek().is_some_and(|t| !t.is_empty()) {
-            let Some(status_raw) = tokens.next() else {
-                break;
-            };
-            let status_str = String::from_utf8_lossy(status_raw);
-            let status = status_str.trim();
-            if status.is_empty() {
-                continue;
-            }
-            let Some(path_raw) = tokens.next() else {
-                break;
-            };
-            let path = String::from_utf8_lossy(path_raw).into_owned();
-            if path.is_empty() {
+        let (pairs, _) = record.items.as_chunks::<2>();
+        for [status, path] in pairs {
+            let status = status.trim();
+            if status.is_empty() || path.is_empty() {
                 continue;
             }
             if status == "D" {
                 deleted_paths.push(path.clone());
             }
-            changed_paths.push(path);
+            changed_paths.push(path.clone());
         }
 
         commits.push(DeliveryCommit {
@@ -397,14 +399,14 @@ pub fn query_delivery_log(
         return Ok(Vec::new());
     }
     let format_arg = format!(
-        "--format=%x1e%H%x00%ct%x00\
-         %(trailers:key={trailer},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={IMPL_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEWER_MODEL_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={IMPL_THINKING_TRAILER},valueonly,unfold,separator=%x1f)%x00\
-         %(trailers:key={REVIEWER_THINKING_TRAILER},valueonly,unfold,separator=%x1f)"
+        "--format=%x00%H%x00%ct%x00\
+         %(trailers:key={trailer},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={IMPL_MODEL_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={REVIEWER_MODEL_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={IMPL_THINKING_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={REVIEWER_THINKING_TRAILER},valueonly,unfold,separator=%x0a)"
     );
     let raw = run_numstat_log(repo_root, &format_arg, since_unix, until_unix)?;
     Ok(parse_delivery_log(&raw)
@@ -417,47 +419,70 @@ pub fn query_delivery_log(
         .collect())
 }
 
-/// Run `git log --numstat -z` over non-merge commits reachable from `HEAD` with `format_arg`,
-/// restricted by committer date. Callers still enforce exact inclusive bounds after parsing.
+/// Run `git log --numstat -z` with `format_arg` over the non-merge commits reachable from `HEAD`
+/// whose committer date is in `[since_unix, until_unix]`, newest first.
+///
+/// Two passes, both plain Git: a cheap one without diffs lists every commit's committer date, the
+/// window is selected here on those exact dates, and only the selected commits are diffed (oids
+/// fed through stdin to `--no-walk=unsorted`). There is deliberately no `--since`: Git stops the
+/// whole traversal at the first commit older than it, which drops newer commits behind it when
+/// committer dates are not monotonic (rebases, clock skew). Diffing the whole history instead
+/// would grow linearly with its size.
 fn run_numstat_log(
     repo_root: &Path,
     format_arg: &str,
     since_unix: u64,
     until_unix: u64,
 ) -> Result<Vec<u8>> {
-    // Git's approxidate treats `@0` as invalid/now, so omit `--since` / `--until` when `0`.
-    let since_arg = (since_unix > 0).then(|| format!("--since=@{since_unix}"));
-    let until_arg = (until_unix > 0).then(|| format!("--until=@{until_unix}"));
-    let mut args = vec![
-        "log",
-        "--no-merges",
-        "--no-renames",
-        "--root",
-        "--ignore-submodules=none",
-        "--numstat",
-        "-z",
-        format_arg,
-    ];
-    if let Some(ref since) = since_arg {
-        args.push(since);
+    let listing = run_git(
+        repo_root,
+        &[],
+        &["log", "--no-merges", "-z", "--format=%H%x00%ct", "HEAD"],
+        &[],
+        None,
+    )?;
+    let tokens: Vec<&[u8]> = listing.split(|&b| b == 0).collect();
+    let (pairs, _) = tokens.as_chunks::<2>();
+    let mut stdin = String::new();
+    for [oid, committed_at] in pairs {
+        let Ok(committed_at) = String::from_utf8_lossy(committed_at).trim().parse::<u64>() else {
+            continue;
+        };
+        if committed_at >= since_unix && committed_at <= until_unix {
+            stdin.push_str(String::from_utf8_lossy(oid).trim());
+            stdin.push('\n');
+        }
     }
-    if let Some(ref until) = until_arg {
-        args.push(until);
+    if stdin.is_empty() {
+        // Without revisions `git log --stdin` would fall back to `HEAD`.
+        return Ok(Vec::new());
     }
-    args.push("HEAD");
-    run_git(repo_root, &[], &args, &[], None)
+    run_git(
+        repo_root,
+        &[],
+        &[
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--no-merges",
+            "--no-renames",
+            "--root",
+            "--ignore-submodules=none",
+            "--numstat",
+            "-z",
+            format_arg,
+        ],
+        &[],
+        Some(stdin.as_bytes()),
+    )
 }
 
-/// Parse the trailing `--numstat -z` items of one `git log` record (leading newlines and empty
-/// items skipped, binary `-` counts read as `0`).
-fn parse_numstat_items<'a>(items: impl Iterator<Item = &'a [u8]>) -> Vec<NumstatEntry> {
+/// Parse the trailing `--numstat -z` items of one `git log` record (leading newlines skipped,
+/// binary `-` counts read as `0`).
+fn parse_numstat_items(items: &[String]) -> Vec<NumstatEntry> {
     let mut numstat = Vec::new();
-    for item_raw in items {
-        let item = String::from_utf8_lossy(item_raw);
+    for item in items {
         let stripped = item.trim_start_matches(['\n', '\r']);
-        if stripped.is_empty() {
-            continue;
-        }
         let mut fields = stripped.splitn(3, '\t');
         let (Some(added_raw), Some(deleted_raw), Some(path)) =
             (fields.next(), fields.next(), fields.next())
@@ -499,7 +524,7 @@ pub fn query_commit_log(
     }
     let raw = run_numstat_log(
         repo_root,
-        "--format=%x1e%H%x00%ct%x00%B%x00",
+        "--format=%x00%H%x00%ct%x00%B",
         since_unix,
         until_unix,
     )?;
@@ -511,97 +536,65 @@ pub fn query_commit_log(
         .collect())
 }
 
-/// Parse NUL/RS-delimited `git log --numstat -z` output produced by [`query_commit_log`].
+/// Parse NUL-delimited `git log --numstat -z` output produced by [`query_commit_log`].
 pub(crate) fn parse_commit_log(raw: &[u8]) -> Vec<CommitLogEntry> {
-    let mut entries = Vec::new();
-    for record in raw.split(|&b| b == 0x1e) {
-        let mut parts = record.split(|&b| b == 0);
-        let oid = parts
-            .next()
-            .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
-            .unwrap_or_default();
-        let committed_at_unix = parts
-            .next()
-            .and_then(|raw| String::from_utf8_lossy(raw).trim().parse::<u64>().ok());
-        let message = parts
-            .next()
-            .map(|raw| String::from_utf8_lossy(raw).into_owned());
-        let (false, Some(committed_at_unix), Some(message)) =
-            (oid.is_empty(), committed_at_unix, message)
-        else {
-            continue;
-        };
-        entries.push(CommitLogEntry {
-            oid,
-            committed_at_unix,
-            message,
-            numstat: parse_numstat_items(parts),
-        });
-    }
-    entries
+    // Fields: oid, committer timestamp, full message.
+    parse_log_records(raw, 3)
+        .into_iter()
+        .filter_map(|record| {
+            let oid = record.fields[0].trim().to_string();
+            let committed_at_unix = record.fields[1].trim().parse::<u64>().ok()?;
+            if oid.is_empty() {
+                return None;
+            }
+            Some(CommitLogEntry {
+                oid,
+                committed_at_unix,
+                message: record.fields[2].clone(),
+                numstat: parse_numstat_items(&record.items),
+            })
+        })
+        .collect()
 }
 
-/// Parse NUL/RS-delimited `git log --numstat -z` output produced by [`query_delivery_log`].
+/// Parse NUL-delimited `git log --numstat -z` output produced by [`query_delivery_log`].
 pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
-    let mut entries = Vec::new();
-    for record in raw.split(|&b| b == 0x1e) {
-        if record.is_empty() {
-            continue;
-        }
-        let mut parts = record.split(|&b| b == 0);
-        let Some(oid_raw) = parts.next() else {
-            continue;
-        };
-        let oid = String::from_utf8_lossy(oid_raw).trim().to_string();
-        if oid.is_empty() {
-            continue;
-        }
-        let Some(ts_raw) = parts.next() else {
-            continue;
-        };
-        let Ok(committed_at_unix) = String::from_utf8_lossy(ts_raw).trim().parse::<u64>() else {
-            continue;
-        };
-        let work_items = parts.next().map(parse_trailer_values).unwrap_or_default();
-        let impl_model = parts
-            .next()
-            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
-        let reviewer_model = parts
-            .next()
-            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
-        let review_rounds = parts
-            .next()
-            .and_then(|raw| parse_trailer_values(raw).into_iter().next())
-            .and_then(|val| val.parse::<u32>().ok())
-            .filter(|&rounds| rounds >= 1);
-        let review_issues = parts.next().map(parse_review_issues).unwrap_or_default();
-        let impl_thinking = parts
-            .next()
-            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
-        let reviewer_thinking = parts
-            .next()
-            .and_then(|raw| parse_trailer_values(raw).into_iter().next());
-
-        entries.push(DeliveryLogEntry {
-            oid,
-            committed_at_unix,
-            work_items,
-            impl_model,
-            impl_thinking,
-            reviewer_model,
-            reviewer_thinking,
-            review_rounds,
-            review_issues,
-            numstat: parse_numstat_items(parts),
-        });
-    }
-    entries
+    // Fields: oid, timestamp, then the seven trailer fields in `query_delivery_log` order.
+    parse_log_records(raw, 9)
+        .into_iter()
+        .filter_map(|record| {
+            let oid = record.fields[0].trim().to_string();
+            let committed_at_unix = record.fields[1].trim().parse::<u64>().ok()?;
+            if oid.is_empty() {
+                return None;
+            }
+            let first = |idx: usize| {
+                parse_nl_trailer_values(record.fields[idx].as_bytes())
+                    .into_iter()
+                    .next()
+            };
+            Some(DeliveryLogEntry {
+                oid,
+                committed_at_unix,
+                work_items: parse_nl_trailer_values(record.fields[2].as_bytes()),
+                impl_model: first(3),
+                impl_thinking: first(7),
+                reviewer_model: first(4),
+                reviewer_thinking: first(8),
+                review_rounds: first(5)
+                    .and_then(|val| val.parse::<u32>().ok())
+                    .filter(|&rounds| rounds >= 1),
+                review_issues: parse_review_issues(record.fields[6].as_bytes()),
+                numstat: parse_numstat_items(&record.items),
+            })
+        })
+        .collect()
 }
 
 /// Parse comma-separated `Review-Issues` trailer values into a sorted, deduplicated list.
 fn parse_review_issues(raw: &[u8]) -> Vec<String> {
     let mut issues = BTreeSet::new();
-    for line in parse_trailer_values(raw) {
+    for line in parse_nl_trailer_values(raw) {
         for token in line.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             issues.insert(token.to_string());
         }
@@ -828,12 +821,13 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
         assert!(parse_delivery_log(b"").is_empty());
 
         let raw = concat!(
-            "\x1e1111111111111111111111111111111111111111\01700000100\0CORE-1\0claude-opus\0gpt-5\02\0tests, bug , tests\0high\0medium\0",
-            "\n12\t3\tsrc/lib.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
-            "\x1e2222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0\0\0",
+            "\01111111111111111111111111111111111111111\01700000100\0CORE-1\x1fx\n CORE-9 \0claude-opus\0gpt-5\02\0tests, bug , tests\0high\0medium\0",
+            // Control bytes in a path (`0x1e`, `0x1f`) stay inside the numstat item.
+            "\n12\t3\tsrc/li\x1eb\x1f.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
+            "\02222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0\0\0",
             "\n5\t0\ttests/a.rs\0",
             // Invalid rounds (0 or non-numeric) becomes None; empty diff stays empty.
-            "\x1e3333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\x1fspec_drift\0low\0\0",
+            "\03333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\nspec_drift\0low\0\0",
         );
         assert_eq!(
             parse_delivery_log(raw.as_bytes()),
@@ -841,7 +835,7 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                 DeliveryLogEntry {
                     oid: "1111111111111111111111111111111111111111".to_string(),
                     committed_at_unix: 1_700_000_100,
-                    work_items: vec!["CORE-1".to_string()],
+                    work_items: vec!["CORE-1\x1fx".to_string(), "CORE-9".to_string()],
                     impl_model: Some("claude-opus".to_string()),
                     impl_thinking: Some("high".to_string()),
                     reviewer_model: Some("gpt-5".to_string()),
@@ -852,7 +846,7 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                         NumstatEntry {
                             added: 12,
                             deleted: 3,
-                            path: "src/lib.rs".to_string(),
+                            path: "src/li\x1eb\x1f.rs".to_string(),
                         },
                         NumstatEntry {
                             added: 0,
@@ -903,11 +897,12 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
         assert!(parse_commit_log(b"").is_empty());
 
         let raw = concat!(
-            // Real framing: `%B` ends with a newline, then the `%x00` and the `-z` terminator.
-            "\x1e1111111111111111111111111111111111111111\01700000100\0feat: a\n\nbody\n\nThis reverts commit abc.\n\0\0\n3\t1\tsrc/a b.rs\0-\t-\tlogo.png\0",
-            "\x1e2222222222222222222222222222222222222222\01700000200\0chore: empty\n\0\0",
+            // Real framing: `%B` ends with a newline, then the `-z` terminator; control bytes in the
+            // message or a path stay inside their field.
+            "\01111111111111111111111111111111111111111\01700000100\0feat: a\x1e\n\nbody\x1f\n\nThis reverts commit abc.\n\0\n3\t1\tsrc/a b\x1e.rs\0-\t-\tlogo.png\0",
+            "\02222222222222222222222222222222222222222\01700000200\0chore: empty\n\0",
             // Unparseable timestamp: record skipped.
-            "\x1e3333333333333333333333333333333333333333\0nope\0fix: x\n\0\0",
+            "\03333333333333333333333333333333333333333\0nope\0fix: x\n\0",
         );
         assert_eq!(
             parse_commit_log(raw.as_bytes()),
@@ -915,12 +910,12 @@ worktree /r/gone\0HEAD ccc\0branch refs/heads/old\0prunable gitdir file points t
                 CommitLogEntry {
                     oid: "1111111111111111111111111111111111111111".to_string(),
                     committed_at_unix: 1_700_000_100,
-                    message: "feat: a\n\nbody\n\nThis reverts commit abc.\n".to_string(),
+                    message: "feat: a\x1e\n\nbody\x1f\n\nThis reverts commit abc.\n".to_string(),
                     numstat: vec![
                         NumstatEntry {
                             added: 3,
                             deleted: 1,
-                            path: "src/a b.rs".to_string(),
+                            path: "src/a b\x1e.rs".to_string(),
                         },
                         NumstatEntry {
                             added: 0,

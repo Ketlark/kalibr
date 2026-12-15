@@ -394,6 +394,8 @@ fn linked_worktree_on_delivered_branch_reports_worktree_delivered_and_excludes_c
     repo.git(&["worktree", "add", "-q", "-b", "feat/wt-dirty", dirty_wt_str]);
     repo.commit_empty_in(&dirty_wt, "feat: deliver WT-3\n\nWork-Item: WT-3");
     assert!(fs::write(dirty_wt.join("scratch.txt"), "local edit\n").is_ok());
+    // The untracked file must count even when the user's config hides untracked files.
+    repo.git(&["config", "status.showUntrackedFiles", "no"]);
 
     // Merge the delivered branch into main.
     repo.git(&[

@@ -81,7 +81,7 @@ jobs:
             echo "- Warm execution: ${elapsed}s (advisory warn threshold: ${{ matrix.test_warn_seconds }}s)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$elapsed" -gt "${{ matrix.test_warn_seconds }}" ]; then
-            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 10s). Investigate repeated breaches."
+            echo "::warning::Workspace test execution on ${{ matrix.os }} took ${elapsed}s (warn threshold: ${{ matrix.test_warn_seconds }}s; local budget: 20s). Investigate repeated breaches."
           fi
       - name: delivery audit (advisory)
         if: >-

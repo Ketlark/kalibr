@@ -72,8 +72,8 @@ enum GitStdin<'a> {
     Output,
     /// `Command::spawn()` with `Stdio::null()` and separate spawn/wait error messages.
     Null,
-    /// `Command::spawn()` with `Stdio::piped()`; non-`BrokenPipe` write errors kill the child
-    /// and fail with `"failed to write to git stdin"`.
+    /// `Command::spawn()` with `Stdio::piped()`, written by a helper thread while stdout and
+    /// stderr are drained; non-`BrokenPipe` write errors fail with `"failed to write to git stdin"`.
     CheckedPipe(&'a [u8]),
 }
 
@@ -117,25 +117,51 @@ fn spawn_git<V: AsRef<OsStr>>(
         message: format!("failed to spawn git: {source}"),
     })?;
 
-    if let (Some(bytes), Some(mut pipe)) = (pipe_mode, child.stdin.take()) {
-        // Git only answers after reading all input, so writing first cannot deadlock. A broken
-        // pipe means git exited early; its exit status below carries the real failure.
-        if let Err(source) = pipe.write_all(bytes)
-            && source.kind() != ErrorKind::BrokenPipe
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::Git {
+    let Some((bytes, pipe)) = pipe_mode.zip(child.stdin.take()) else {
+        return wait_for_git(child, &command, timeout);
+    };
+    // Feed stdin from a scoped thread while this thread drains stdout and stderr: a request
+    // stream larger than the stdin pipe buffer would otherwise block `git cat-file --batch`
+    // on a full stdout pipe while we are still blocked writing (deadlock).
+    std::thread::scope(|scope| {
+        let writer = std::thread::Builder::new()
+            .name("kalibr-git-stdin".to_string())
+            .spawn_scoped(scope, move || {
+                let mut pipe = pipe;
+                pipe.write_all(bytes)
+            });
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(source) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Git {
+                    command,
+                    message: format!("failed to spawn git stdin writer thread: {source}"),
+                });
+            }
+        };
+        let output = wait_for_git(child, &command, timeout);
+        // A broken pipe means git exited early; its exit status carries the real failure.
+        match writer.join() {
+            Ok(Err(source)) if source.kind() != ErrorKind::BrokenPipe => Err(Error::Git {
                 command,
                 message: format!("failed to write to git stdin: {source}"),
-            });
+            }),
+            Err(_) => Err(Error::Git {
+                command,
+                message: "git stdin writer thread panicked".to_string(),
+            }),
+            _ => output,
         }
-    }
+    })
+}
 
+fn wait_for_git(child: Child, command: &str, timeout: Option<Duration>) -> Result<Output> {
     match timeout {
-        Some(limit) => wait_with_timeout(child, &command, limit),
+        Some(limit) => wait_with_timeout(child, command, limit),
         None => child.wait_with_output().map_err(|source| Error::Git {
-            command,
+            command: command.to_string(),
             message: format!("failed to wait for git: {source}"),
         }),
     }

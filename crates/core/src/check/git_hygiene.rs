@@ -170,6 +170,8 @@ fn worktree_has_local_changes(wt_path: &Path) -> bool {
             "--no-optional-locks",
             "status",
             "--porcelain",
+            // Explicit: `status.showUntrackedFiles=no` must not hide untracked files here.
+            "--untracked-files=normal",
             "--ignore-submodules=none",
         ],
     )

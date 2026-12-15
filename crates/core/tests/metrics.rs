@@ -3,9 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Error;
+use kalibr_core::git::read_git_blobs;
 use kalibr_core::metrics::{
     MetricsError, UNKNOWN_LANE, collect_deliveries, compute_retro, compute_stats,
 };
@@ -334,4 +338,109 @@ fn stats_handles_unborn_head_and_rejects_zero_days() {
         zero_retro,
         Err(Error::Metrics(MetricsError::InvalidDays))
     ));
+}
+
+fn load_config(repo: &TempRepo) -> ProjectConfig {
+    repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");
+    match ProjectConfig::load(repo.root()) {
+        Ok(cfg) => cfg,
+        Err(err) => panic!("config load failed: {err}"),
+    }
+}
+
+#[test]
+fn stats_keeps_in_window_deliveries_behind_an_older_dated_commit() {
+    let repo = TempRepo::new();
+    let config = load_config(&repo);
+    let now: u64 = 1_750_000_000;
+    let day: u64 = 86_400;
+
+    // History (oldest first): in-window delivery, a commit dated 40 days ago (rebase or clock
+    // skew), in-window delivery. `git log --since` would stop at the 40-day-old commit and lose
+    // the oldest delivery.
+    repo.write("src/a.rs", "fn a() {}\n");
+    let first = commit_at(&repo, now - 3 * day, "feat: first\n\nWork-Item: A-1");
+    repo.write("src/skew.rs", "fn skew() {}\n");
+    commit_at(&repo, now - 40 * day, "chore: skewed date");
+    repo.write("src/b.rs", "fn b() {}\nfn b2() {}\n");
+    let last = commit_at(&repo, now - day, "feat: last\n\nWork-Item: B-1");
+
+    let records = match collect_deliveries(repo.root(), &config, 14, now) {
+        Ok(r) => r,
+        Err(err) => panic!("collect_deliveries failed: {err}"),
+    };
+    let commits: Vec<&str> = records.iter().map(|r| r.commit.as_str()).collect();
+    assert_eq!(commits, [last.as_str(), first.as_str()]);
+}
+
+/// Paths and messages are free text: `0x1e` / `0x1f` must not split a record or a field. Git
+/// cannot store them on Windows file systems, hence unix only.
+#[cfg(unix)]
+#[test]
+fn stats_and_retro_survive_control_bytes_in_paths_and_messages() {
+    let repo = TempRepo::new();
+    let config = load_config(&repo);
+    let now: u64 = 1_750_000_000;
+    let day: u64 = 86_400;
+
+    commit_at(&repo, now - 30 * day, "chore: config");
+    repo.write("src/we\x1eird\x1f.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");
+    let weird = commit_at(
+        &repo,
+        now - 5 * day,
+        "feat(core): weird path\n\nWork-Item: W-1",
+    );
+    repo.write("src/other.rs", "fn o() {}\n");
+    commit_at(
+        &repo,
+        now - 4 * day,
+        &format!(
+            "Revert \"feat(core): weird path\"\n\nnote \x1e and \x1f here\n\nThis reverts commit {weird}."
+        ),
+    );
+    repo.write("src/after.rs", "fn after() {}\n");
+    let after = commit_at(&repo, now - day, "feat(core): after\n\nWork-Item: W-2");
+
+    let records = match collect_deliveries(repo.root(), &config, 14, now) {
+        Ok(r) => r,
+        Err(err) => panic!("collect_deliveries failed: {err}"),
+    };
+    let lines: Vec<(&str, u32)> = records
+        .iter()
+        .map(|r| (r.commit.as_str(), r.prod_lines_added))
+        .collect();
+    assert_eq!(lines, [(after.as_str(), 1), (weird.as_str(), 3)]);
+
+    let retro = match compute_retro(repo.root(), &config, 14, now) {
+        Ok(r) => r,
+        Err(err) => panic!("compute_retro failed: {err}"),
+    };
+    let reverted: u32 = retro.matrix.iter().map(|row| row.deliveries_reverted).sum();
+    assert_eq!(reverted, 1);
+}
+
+/// `git cat-file --batch` answers while it reads: a request stream above the stdin pipe buffer
+/// whose answers overflow the stdout pipe buffer deadlocked when requests were written first.
+#[test]
+fn read_git_blobs_drains_stdout_while_writing_thousands_of_requests() {
+    let repo = TempRepo::new();
+    let fiche = "docs/work-items/A-VERY-LONG-WORK-ITEM-ID-FOR-THE-PIPE-BUFFER.md";
+    let body = "x".repeat(200);
+    repo.write(fiche, &body);
+    repo.commit_all("feat: seed");
+
+    let specs: Vec<String> = (0..3_000).map(|_| format!("HEAD:{fiche}")).collect();
+    let root = repo.root().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(read_git_blobs(&root, &specs));
+    });
+    // Generous bound for slow CI; the fixed code answers in milliseconds.
+    let blobs = match rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(Ok(blobs)) => blobs,
+        Ok(Err(err)) => panic!("read_git_blobs failed: {err}"),
+        Err(err) => panic!("read_git_blobs did not finish (stdin/stdout deadlock?): {err}"),
+    };
+    assert_eq!(blobs.len(), 3_000);
+    assert!(blobs.iter().all(|b| b.as_deref() == Some(body.as_bytes())));
 }

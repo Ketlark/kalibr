@@ -16,7 +16,7 @@
 - **Strict compiler gate.** Workspace lints deny `unsafe_code`, `clippy::all`, `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::print_stdout`. Use `output.rs` in the CLI and explicit `Result` propagation everywhere.
 - **No single-implementation traits** unless required to inject a test seam cleanly.
 - **Explicit state machines in `kalibr-core`.** Model multi-step workflows (review eligibility, finish lifecycle, check findings) as typed enums/structs in `kalibr-core`, never ad-hoc CLI flags or scattered booleans.
-- **Keep tests fast and non-duplicative.** Put exhaustive edge-case matrices in `crates/core` tests; keep `crates/cli/tests/` focused on wiring, exit codes, and JSON contract shape so `cargo test --workspace` stays under 10 seconds.
+- **Keep tests fast and non-duplicative.** Put exhaustive edge-case matrices in `crates/core` tests; keep `crates/cli/tests/` focused on wiring, exit codes, and JSON contract shape so `cargo test --workspace` stays within the warm budget below.
 
 ### Module layout & scope discipline
 - **Kernel vs. feature slices.** Keep `crates/core/src/` split between the minimal shared kernel (`git/`, `config.rs`, `error.rs`) and cohesive feature slice directories (`work_item/`, `gate/`, `review/`, `check/`, `finish/`, `metrics/`).
@@ -35,7 +35,7 @@ Rationale and evidence: `docs/testing-strategy.md`.
 - **One harness.** Use the shared `TempDir` / `TempRepo` in `crates/{core,cli}/tests/common/mod.rs`. Never run `git init` in a test that does not use Git, and never hand-copy `GIT_*` lists: always call `kalibr_core::git::scrub_git_env`.
 - **Spec-first, fail-first.** Derive at least one test per acceptance criterion of the work item before implementing it. A regression test must fail against the original defect. Assert discriminating outcomes: asymmetric counts, exact error variants, resource bounds. Never a bare `is_err()` when several error paths exist.
 - **No silent weakening.** Never delete a `#[test]`, add `#[ignore]` or loosen an assertion unless the commit message names the test that now owns the behaviour, or explains why the contract changed.
-- **No multi-second sleeps.** Inject short durations through an internal seam and assert the production constant. Keep `cargo test --workspace` under 10 seconds.
+- **No multi-second sleeps.** Inject short durations through an internal seam and assert the production constant. Keep warm `cargo test --workspace` under **20 seconds** locally (cargo runs the test binaries one after the other; measured per-binary table in `docs/testing-strategy.md` §2.3). A new test must not push a binary past its table row without a stated reason.
 - **Reviewers check tests too.** Every acceptance criterion maps to a test, no test was deleted or weakened without explanation, and for each new test ask: *"Which existing test would also fail for this defect, and what does this one add?"*
 - **JSON contract discipline.** Removing or retyping a schema-v1 key is breaking. Adding a key is compatible for consumers, but update `docs/architecture.md` and `crates/cli/tests/contracts.rs` in the same commit.
 
