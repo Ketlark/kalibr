@@ -125,6 +125,9 @@ pub struct WorkItem {
     pub path: PathBuf,
     pub state: WorkItemState,
     pub unmet_dependencies: Vec<String>,
+    /// Full oid of the delivering commit; `Some` only for a delivered item returned by
+    /// [`Board::show`], `null` in JSON for every open item.
+    pub delivered_commit: Option<String>,
 }
 
 fn serialize_portable_path<S: serde::Serializer>(

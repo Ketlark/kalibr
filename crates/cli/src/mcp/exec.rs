@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::tools::ToolCall;
 use crate::gate_cmd::gate_output;
 use crate::output::Envelope;
-use crate::work_items_cmd::{ReadyData, load_board};
+use crate::work_items_cmd::{ReadyData, load_board, show_item};
 
 /// What a tool call produced: a JSON payload, and whether it is a failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +60,7 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
             ToolOutput::report(&ReadyData { items }, false)
         }
         ToolCall::Board => ToolOutput::report(&load_board(repo)?, false),
-        ToolCall::ShowItem(args) => ToolOutput::report(&load_board(repo)?.get(&args.id)?, false),
+        ToolCall::ShowItem(args) => ToolOutput::report(&show_item(repo, &args.id)?, false),
         ToolCall::Check => {
             let report = run_check(repo)?;
             ToolOutput::report(&report, !report.ok)

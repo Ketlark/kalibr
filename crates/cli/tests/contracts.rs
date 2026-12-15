@@ -233,7 +233,14 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
     let obj = check_exact_keys(
         context,
         value,
-        &["body", "meta", "path", "state", "unmet_dependencies"],
+        &[
+            "body",
+            "delivered_commit",
+            "meta",
+            "path",
+            "state",
+            "unmet_dependencies",
+        ],
     )?;
     require_str(context, obj, "body")?;
     let path = require_str(context, obj, "path")?;
@@ -249,6 +256,17 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
         )));
     }
     require_str_array(context, obj, "unmet_dependencies")?;
+    match (state, obj.get("delivered_commit")) {
+        ("delivered", Some(Value::String(oid)))
+            if matches!(oid.len(), 40 | 64)
+                && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => {}
+        ("ready" | "blocked", Some(Value::Null)) => {}
+        (_, found) => {
+            return Err(breaking_change(format!(
+                "`{context}.delivered_commit` must be a full (40 or 64 lowercase hex) commit oid exactly when `state` is \"delivered\" and null otherwise, got {found:?} with state `{state}`"
+            )));
+        }
+    }
 
     let meta_ctx = format!("{context}.meta");
     let Some(meta_val) = obj.get("meta") else {
@@ -1357,6 +1375,25 @@ fn guard_3_update_wire_contract_schema_v1() {
 }
 
 #[test]
+fn guard_3_delivered_show_carries_the_delivering_commit() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.write_item("A", "rank = 1\n", "Body A\n");
+    repo.commit_all("chore: add A");
+    repo.git(&["rm", "-q", "docs/work-items/A.md"]);
+    let delivered = repo.commit_all("feat: deliver A\n\nWork-Item: A");
+
+    let args = ["--json", "show", "A"];
+    let show_json = parse_json(&kalibr(&repo, &args), &args);
+    if let Err(msg) = check_show_contract(&show_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(show_json["data"]["state"], "delivered");
+    assert_eq!(show_json["data"]["delivered_commit"], delivered);
+    assert_eq!(show_json["data"]["path"], "docs/work-items/A.md");
+}
+
+#[test]
 fn guard_3_negative_fixtures_catch_contract_breaks() {
     let valid_item = json!({
         "meta": {
@@ -1371,8 +1408,25 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         "body": "Body",
         "path": "docs/work-items/A.md",
         "state": "ready",
-        "unmet_dependencies": []
+        "unmet_dependencies": [],
+        "delivered_commit": null
     });
+
+    // `delivered_commit` must be a full oid exactly when the item is delivered.
+    for (state, commit) in [
+        ("delivered", Value::Null),
+        ("ready", json!("0123456789abcdef0123456789abcdef01234567")),
+        ("delivered", json!("abc123")),
+    ] {
+        let mut item = valid_item.clone();
+        item["state"] = json!(state);
+        item["delivered_commit"] = commit;
+        let res = check_work_item_contract("show.data", &item);
+        assert!(
+            matches!(&res, Err(msg) if msg.contains("delivered_commit")),
+            "{state}: {res:?}"
+        );
+    }
 
     // Added key in `board.data`
     let board_added = json!({
@@ -1453,7 +1507,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "body": "Body",
             "path": "docs\\work-items\\A.md",
             "state": "ready",
-            "unmet_dependencies": []
+            "unmet_dependencies": [],
+            "delivered_commit": null
         }
     });
     let res = check_show_contract(&backslash_show);

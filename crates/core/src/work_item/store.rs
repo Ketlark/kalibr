@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::{
-    check_existing_ancestors, ensure_worktree_root, git_output, head_exists,
-    is_valid_trailer_token, refuse_symlink_file, work_item_id_problem,
+    check_existing_ancestors, ensure_worktree_root, head_exists, is_valid_trailer_token,
+    query_trailer_commits, refuse_symlink_file, work_item_id_problem,
 };
 use crate::work_item::parse::parse_work_item;
 use crate::work_item::{Board, Priority, WorkItem, WorkItemError, WorkItemMeta};
@@ -149,12 +149,9 @@ pub(super) fn delivered_commits(
             message: format!("`trailer` must match ^[A-Za-z0-9][A-Za-z0-9-]*$, got `{trailer}`"),
         });
     }
-    // `\x1e` marks the commit line; the trailer values of that commit follow.
-    let format = format!("--format=%x1e%H%n%(trailers:key={trailer},valueonly,unfold)");
-    // The trailing `--` keeps a file named `HEAD` from making the revision ambiguous.
     // One process on the common path; the unborn-HEAD probe only runs once `log` has failed.
-    let out = match git_output(repo_root, &["log", &format, "HEAD", "--"]) {
-        Ok(out) => out,
+    let log = match query_trailer_commits(repo_root, trailer) {
+        Ok(log) => log,
         Err(err) => {
             return if head_exists(repo_root)? {
                 Err(err)
@@ -164,15 +161,10 @@ pub(super) fn delivered_commits(
         }
     };
     let mut commits = BTreeMap::new();
-    let mut current = "";
-    for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Some(hash) = line.strip_prefix('\x1e') {
-            current = hash;
-        } else {
+    for commit in log {
+        for value in commit.values {
             // Newest commit first: the first sighting is the delivering commit.
-            commits
-                .entry(line.to_string())
-                .or_insert_with(|| current.to_string());
+            commits.entry(value).or_insert_with(|| commit.oid.clone());
         }
     }
     Ok(commits)

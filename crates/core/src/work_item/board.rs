@@ -5,8 +5,8 @@ use serde::Serialize;
 
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
-use crate::git::ensure_worktree_root;
-use crate::work_item::parse::work_items_dir_problem;
+use crate::git::{ensure_worktree_root, read_git_blobs};
+use crate::work_item::parse::{parse_work_item, portable_path, work_items_dir_problem};
 use crate::work_item::store::{delivered_commits, load_parsed_items, scan_work_items_dir};
 use crate::work_item::{WorkItem, WorkItemError, WorkItemMeta, WorkItemState};
 
@@ -84,6 +84,53 @@ impl Board {
         })
     }
 
+    /// Look up a work item for display: the open item when its file exists (also for a
+    /// reopened item), otherwise the fiche of a delivered item read from the first parent of
+    /// its delivering commit, with `state = Delivered` and `delivered_commit` set. Unlike
+    /// [`Board::get`], a delivered item is not an error; an unknown ID is `NotFound`.
+    ///
+    /// A delivered item whose fiche cannot be recovered (root delivering commit, no fiche in
+    /// `<oid>^`, non-UTF-8 or unparsable fiche, or a fiche carrying another ID) is a
+    /// `WorkItemError` naming the delivering commit.
+    pub fn show(&self, repo_root: &Path, config: &ProjectConfig, id: &str) -> Result<WorkItem> {
+        if let Some(item) = self.items.iter().find(|item| item.meta.id == id) {
+            return Ok(item.clone());
+        }
+        let Some(commit) = self.delivered_commits.get(id) else {
+            return Err(WorkItemError::NotFound { id: id.to_string() }.into());
+        };
+        let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
+        let path = relative_dir.join(format!("{id}.md"));
+        let spec = format!("{commit}^:{}", portable_path(&path));
+        let unavailable = || WorkItemError::Delivered {
+            id: id.to_string(),
+            commit: Some(commit.clone()),
+        };
+        let blob = read_git_blobs(repo_root, std::slice::from_ref(&spec))?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(unavailable)?;
+        let invalid = |message: String| WorkItemError::Invalid {
+            path: PathBuf::from(&spec),
+            message,
+        };
+        let raw = String::from_utf8(blob)
+            .map_err(|_| invalid("historical fiche is not valid UTF-8".to_string()))?;
+        let (meta, body) = parse_work_item(Path::new(&spec), &raw)?;
+        if meta.id != id {
+            return Err(invalid(format!("historical fiche carries id `{}`", meta.id)).into());
+        }
+        Ok(WorkItem {
+            meta,
+            body,
+            path,
+            state: WorkItemState::Delivered,
+            unmet_dependencies: Vec::new(),
+            delivered_commit: Some(commit.clone()),
+        })
+    }
+
     /// Look up an open work item by ID.
     pub fn get(&self, id: &str) -> Result<WorkItem> {
         self.items
@@ -133,6 +180,7 @@ pub(crate) fn resolve_board(
                     WorkItemState::Blocked
                 },
                 unmet_dependencies: unmet,
+                delivered_commit: None,
             }
         })
         .collect();

@@ -282,7 +282,11 @@ All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `dat
   - `items`: every open item (file present, `later` / `waiting` included, each with its dependency-resolved `state`), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY` (actionable), `DEFERRED` (`later` / `waiting` with met dependencies), `BLOCKED`, `DELIVERED` and `CYCLES`;
   - `delivered`: sorted IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD` (empty on an unborn `HEAD`);
   - `cycles`: dependency cycles among open items; each cycle and the list are sorted, a self-dependency is a cycle of one. Items in a cycle are `blocked`; cycles are reported, never a hard error.
-- `kalibr show <ID> --json` → one `WorkItem`; it is an error envelope (`ok = false`) when the ID has no open file. An ID that has an open file is shown normally even if it also appears in `delivered` (a reopened item).
+- `kalibr show <ID> --json` (and MCP `show_item`) → one `WorkItem` (`Board::show`):
+  - an ID with an open file is shown normally, even if it also appears in `delivered` (a reopened item): `delivered_commit = null`;
+  - otherwise, an ID delivered via trailer returns its historical fiche read from `<oid>^:<work_items_dir>/<ID>.md`, where `<oid>` is the most recent commit carrying the trailer: `state = "delivered"`, `unmet_dependencies = []`, `path = <work_items_dir>/<ID>.md`, `delivered_commit = <oid>`. When the fiche cannot be recovered (root delivering commit, no fiche in `<oid>^`) the envelope is an error (`ok = false`) naming `<oid>` (`WorkItemError::Delivered`); a non-UTF-8 or unparsable historical fiche, or one carrying another `id`, is `WorkItemError::Invalid` with `<oid>^:<path>` as its path. Only the first parent of the delivering commit is read; Git is never mutated;
+  - any other ID is an error envelope (`ok = false`, not found).
+  `Board::get` stays strict (open items only, `WorkItemError::Delivered` otherwise), so `review` and `finish` still reject delivered items.
 
 `WorkItem`:
 
@@ -292,11 +296,12 @@ All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `dat
   "body": "Markdown body without the frontmatter",
   "path": "docs/work-items/X.md",
   "state": "ready",
-  "unmet_dependencies": []
+  "unmet_dependencies": [],
+  "delivered_commit": null
 }
 ```
 
-- `path` is relative to the repository root and always uses `/` separators, on every platform; `state` is `"ready"` or `"blocked"` (`"delivered"` exists in the enum but is never produced for open files).
+- `path` is relative to the repository root and always uses `/` separators, on every platform; `state` is `"ready"` or `"blocked"` for open files; `"delivered"` is produced only by `show` for a delivered item. `delivered_commit` (additive, nullable) is `null` for every open item (`new` / `ready` / `board` / `show`) and the full delivering commit oid (40 hex digits, or 64 in a SHA-256 repository) when `state = "delivered"`.
 - A dependency is satisfied only if its ID is delivered via trailer **and** has no open file; a reopened item stays open and keeps its dependents blocked. Unknown dependency IDs are unmet. `unmet_dependencies` is sorted.
 - Config constraints (enforced by `.delivery.toml` validation and again by `Board::load` for direct callers, as `InvalidConfig`): `trailer` must match `^[A-Za-z0-9][A-Za-z0-9-]*$` (it is interpolated into a `git log --format` trailer key); `work_items_dir` must be a non-empty relative path made only of normal components (no `..`, `.`, root or prefix, so it cannot escape the repository).
 - Git handling: every `git` call runs as `git -C <repo>` via `git/process.rs` (on macOS, when `PATH` resolves `git` to the `/usr/bin/git` `xcrun` shim, the program is `<git --exec-path>/git`, resolved once per process by a bounded probe; plain `git` from `PATH` in every other case) with repository-selection variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_PREFIX`, `GIT_SHALLOW_FILE`) and command-scoped config overrides (`GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`) removed. `Board::load` first requires a Git repository (`Error::Git` otherwise). Only a genuinely unborn `HEAD` (symbolic ref to a missing branch) yields an empty delivered set; an unreadable `HEAD` commit (corrupt ref, missing object) is an error.

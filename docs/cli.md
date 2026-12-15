@@ -12,7 +12,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
                           Scaffold a new work item under <work_items_dir>
   ready                   Actionable (p0, p1, p2) open items whose dependencies are all delivered; later/waiting items are excluded
   board                   All open items (READY, DEFERRED for later/waiting, BLOCKED), delivered IDs and dependency cycles
-  show <ID>               One open work item (errors with the delivering commit if already delivered)
+  show <ID>               One work item; a delivered item is read from its delivering commit's parent (`state: delivered`, `delivered_commit`)
   gate [--base <REF>]     Run the repository quality gate
   check [--since <REF>]   Lint the repository contract, backlog, Git hygiene, and optional `--since` delivery history (read-only)
   review record <ID> --impl <MODEL> [--impl-thinking <LEVEL>] --reviewer <MODEL> [--reviewer-thinking <LEVEL>] --verdict <V> [--rounds <N>] [--summary <S>] [--issue <CATEGORY>]... [--base <REF>]
@@ -69,7 +69,7 @@ Example, `kalibr --json gate`:
 | `new` | `WorkItem` (same shape as `show`) |
 | `ready` | `{ "items": [WorkItem] }` (`p0`/`p1`/`p2` items with `state = "ready"` only) |
 | `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` (every open item, `later`/`waiting` included) |
-| `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies }` |
+| `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies, delivered_commit }` (`delivered_commit` is `null` unless `state` is `delivered`) |
 | `gate` | `GateReport` (above) |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |

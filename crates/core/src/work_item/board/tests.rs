@@ -18,6 +18,7 @@ fn find_cycles_reports_two_cycle_and_self_loop() {
             path: PathBuf::from(format!("{id}.md")),
             state: WorkItemState::Blocked,
             unmet_dependencies: Vec::new(),
+            delivered_commit: None,
         }
     }
     let items = vec![
@@ -197,6 +198,7 @@ fn find_cycles_matches_reachability_oracle_for_all_512_three_vertex_graphs() {
                     path: PathBuf::from(format!("{}.md", NODES[u])),
                     state: WorkItemState::Blocked,
                     unmet_dependencies: Vec::new(),
+                    delivered_commit: None,
                 }
             })
             .collect();

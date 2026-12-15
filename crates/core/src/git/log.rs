@@ -64,6 +64,37 @@ fn parse_log_records(raw: &[u8], field_count: usize) -> Vec<LogRecord> {
     records
 }
 
+/// A commit reachable from `HEAD` and the unfolded values of one trailer key on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrailerCommit {
+    pub oid: String,
+    pub values: Vec<String>,
+}
+
+/// Commits reachable from `HEAD`, newest first, with their non-empty `trailer` values.
+/// Purely NUL-delimited (`%x00` record leader + `-z`), like [`query_delivery_commits`], so no
+/// byte inside a trailer value can pose as a record boundary. Errors on an unborn `HEAD`.
+pub fn query_trailer_commits(repo_root: &Path, trailer: &str) -> Result<Vec<TrailerCommit>> {
+    check_trailer_config(repo_root, trailer)?;
+    let format_arg =
+        format!("--format=%x00%H%x00%(trailers:key={trailer},valueonly,unfold,separator=%x0a)");
+    // The trailing `--` keeps a file named `HEAD` from making the revision ambiguous.
+    let raw = run_git(
+        repo_root,
+        &[],
+        &["log", "-z", &format_arg, "HEAD", "--"],
+        &[],
+        None,
+    )?;
+    Ok(parse_log_records(&raw, 2)
+        .into_iter()
+        .map(|record| TrailerCommit {
+            oid: record.fields[0].trim().to_string(),
+            values: parse_nl_trailer_values(record.fields[1].as_bytes()),
+        })
+        .collect())
+}
+
 /// Query first-parent commits in `<since_oid>..HEAD`, collecting each commit's oid,
 /// values for `trailer`, deleted paths, and all changed paths.
 pub fn query_delivery_commits(

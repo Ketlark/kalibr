@@ -498,3 +498,36 @@ fn show_of_a_delivered_item_is_an_error_envelope_naming_the_commit() {
         "{message}"
     );
 }
+
+#[test]
+fn show_of_a_delivered_item_prints_its_historical_fiche() {
+    let repo = seeded();
+    repo.commit_all("chore: track the fiches");
+    repo.git(&["rm", "-q", "docs/work-items/A.md"]);
+    let commit = repo.commit_all("feat: deliver A\n\nWork-Item: A");
+
+    let out = kalibr(&repo, &["--json", "show", "A"]);
+    assert_eq!(out.status.code(), Some(0));
+    let value = parse_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["data"]["state"], "delivered");
+    assert_eq!(value["data"]["delivered_commit"], commit);
+    assert_eq!(value["data"]["meta"]["title"], "Title A");
+    assert_eq!(value["data"]["path"], "docs/work-items/A.md");
+
+    let human = kalibr(&repo, &["show", "A"]);
+    assert_eq!(human.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&human.stdout).into_owned();
+    assert!(text.contains("A [p0/1] delivered Title A"), "{text}");
+    assert!(
+        text.contains(&format!("delivered_commit: {commit}")),
+        "{text}"
+    );
+    assert!(text.contains("Body A"), "{text}");
+
+    // An open item has no delivered_commit line and a null JSON key.
+    let open = json(&repo, &["--json", "show", "B"]);
+    assert_eq!(open["data"]["delivered_commit"], Value::Null);
+    let open_text = kalibr(&repo, &["show", "B"]);
+    assert!(!String::from_utf8_lossy(&open_text.stdout).contains("delivered_commit"));
+}

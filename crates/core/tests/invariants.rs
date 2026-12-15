@@ -1693,6 +1693,7 @@ fn guard_4_negative_fixtures_catch_cycles_and_parse_errors() {
             path: PathBuf::from("docs/work-items/LOOP-1.md"),
             state: WorkItemState::Blocked,
             unmet_dependencies: vec!["LOOP-1".to_string()],
+            delivered_commit: None,
         }],
         delivered: Vec::new(),
         cycles: vec![vec!["LOOP-1".to_string()]],

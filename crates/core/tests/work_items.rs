@@ -858,3 +858,134 @@ fn show_of_a_delivered_item_names_its_most_recent_delivering_commit() {
         Err(Error::WorkItem(WorkItemError::NotFound { .. }))
     ),);
 }
+
+/// `A` has a fiche committed, then a delivery commit removing it. Returns the delivery oid.
+fn deliver_a_with_fiche(repo: &TempRepo) -> String {
+    write_work_item(repo, "A", "p1", 7, &["DEP"]);
+    repo.commit_all("chore: add A");
+    remove_item(repo, "A");
+    repo.commit_all("feat(core): deliver A\n\nWork-Item: A")
+}
+
+fn show(repo: &TempRepo, id: &str) -> kalibr_core::error::Result<WorkItem> {
+    let config = ProjectConfig::default();
+    Board::load(repo.root(), &config)?.show(repo.root(), &config, id)
+}
+
+#[test]
+fn show_of_a_delivered_item_returns_the_fiche_from_the_delivery_parent() {
+    let repo = TempRepo::new();
+    let oid = deliver_a_with_fiche(&repo);
+    // Later commits and an unrelated open item must not influence the historical read.
+    write_work_item(&repo, "B", "p0", 1, &[]);
+    repo.commit_all("chore: add B");
+
+    let item = match show(&repo, "A") {
+        Ok(item) => item,
+        Err(err) => panic!("show A failed: {err}"),
+    };
+    assert_eq!(item.meta.id, "A");
+    assert_eq!(item.meta.priority, Priority::P1);
+    assert_eq!(item.meta.rank, 7);
+    assert_eq!(item.meta.depends_on, vec!["DEP".to_string()]);
+    assert!(item.body.contains("Body of A"), "{}", item.body);
+    assert_eq!(item.path, Path::new("docs/work-items/A.md"));
+    assert_eq!(item.state, WorkItemState::Delivered);
+    assert!(item.unmet_dependencies.is_empty());
+    assert_eq!(item.delivered_commit.as_deref(), Some(oid.as_str()));
+}
+
+#[test]
+fn show_of_a_reopened_item_returns_the_open_item() {
+    let repo = TempRepo::new();
+    deliver_a_with_fiche(&repo);
+    write_work_item(&repo, "A", "p2", 9, &[]);
+    repo.commit_all("chore: reopen A");
+
+    let item = match show(&repo, "A") {
+        Ok(item) => item,
+        Err(err) => panic!("show A failed: {err}"),
+    };
+    assert_eq!(item.meta.priority, Priority::P2);
+    assert_eq!(item.state, WorkItemState::Ready);
+    assert_eq!(item.delivered_commit, None);
+}
+
+#[test]
+fn show_of_an_unknown_id_is_not_found() {
+    let repo = TempRepo::new();
+    deliver_a_with_fiche(&repo);
+    assert!(matches!(
+        show(&repo, "NOPE"),
+        Err(Error::WorkItem(WorkItemError::NotFound { ref id })) if id == "NOPE"
+    ));
+}
+
+#[test]
+fn show_of_a_delivery_without_a_recoverable_fiche_names_the_commit() {
+    // Root delivering commit: no parent.
+    let root = TempRepo::new();
+    let root_oid = root.commit_empty("feat: deliver A\n\nWork-Item: A");
+    // Parent never had the fiche.
+    let missing = TempRepo::new();
+    missing.commit_empty("chore: seed");
+    let missing_oid = missing.commit_empty("feat: deliver A\n\nWork-Item: A");
+
+    for (repo, oid) in [(&root, root_oid), (&missing, missing_oid)] {
+        match show(repo, "A") {
+            Err(Error::WorkItem(WorkItemError::Delivered { id, commit })) => {
+                assert_eq!(id, "A");
+                assert_eq!(commit.as_deref(), Some(oid.as_str()));
+            }
+            other => panic!("expected Delivered naming {oid}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn show_of_a_delivery_with_an_unparsable_historical_fiche_names_the_commit() {
+    let repo = TempRepo::new();
+    repo.write("docs/work-items/A.md", "not a work item\n");
+    repo.commit_all("chore: add broken A");
+    remove_item(&repo, "A");
+    let oid = repo.commit_all("feat: deliver A\n\nWork-Item: A");
+
+    match show(&repo, "A") {
+        Err(err @ Error::WorkItem(WorkItemError::Invalid { .. })) => {
+            let message = err.to_string();
+            assert!(
+                message.contains(&oid) && message.contains("missing frontmatter"),
+                "{message}"
+            );
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn board_get_still_rejects_a_delivered_item() {
+    let repo = TempRepo::new();
+    let oid = deliver_a_with_fiche(&repo);
+    match board(&repo).get("A") {
+        Err(Error::WorkItem(WorkItemError::Delivered { id, commit })) => {
+            assert_eq!(id, "A");
+            assert_eq!(commit.as_deref(), Some(oid.as_str()));
+        }
+        other => panic!("expected Delivered, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_record_separator_in_a_trailer_value_cannot_hijack_the_delivering_commit() {
+    let repo = TempRepo::new();
+    repo.commit_empty("chore: seed");
+    let decoy = repo.git(&["rev-parse", "HEAD"]);
+    // The first trailer value mimics a commit boundary line followed by a decoy oid.
+    let oid = repo.commit_empty(&format!(
+        "feat: deliver B\n\nWork-Item: \u{1e}{decoy}\nWork-Item: B"
+    ));
+    assert_ne!(oid, decoy);
+
+    let b = board(&repo);
+    assert_eq!(b.delivered_commits.get("B"), Some(&oid));
+}

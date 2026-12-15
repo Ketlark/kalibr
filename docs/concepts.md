@@ -18,7 +18,7 @@ The body is free-form Markdown: context, acceptance criteria, objective metrics.
 
 ## Delivered, ready, blocked
 
-- **Delivered**: a commit reachable from `HEAD` carries the trailer `<trailer>: <ID>` (default `Work-Item`). The delivery commit also removes the item file.
+- **Delivered**: a commit reachable from `HEAD` carries the trailer `<trailer>: <ID>` (default `Work-Item`). The delivery commit also removes the item file. `kalibr show <ID>` (and MCP `show_item`) still returns a delivered item: its fiche is read from the parent of the delivering commit and reported with `state: delivered` and `delivered_commit`.
 - **Ready**: an open item (file present) with an actionable priority (`p0`, `p1`, `p2`) whose every dependency is delivered *and* no longer open. `kalibr ready` and the MCP `list_ready_items` return only these.
 - **Deferred**: an open `later` or `waiting` item whose dependencies are met. Its `state` stays `ready` in JSON, but it is not offered as next work; `kalibr board` lists it under `DEFERRED`. It still counts as open for its dependents (they stay blocked) and can be targeted by ID with `show` and `finish`.
 - **Blocked**: anything else, with `unmet_dependencies` listing the reasons. Unknown IDs count as unmet. A reopened item (file present again despite an old trailer) is open and keeps its dependents blocked.

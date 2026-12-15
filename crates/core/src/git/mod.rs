@@ -4,8 +4,9 @@ mod repo;
 mod rules;
 
 pub use log::{
-    CommitLogEntry, DeliveryCommit, DeliveryLogEntry, NumstatEntry, query_commit_log,
-    query_delivery_commits, query_delivery_log, read_git_blobs,
+    CommitLogEntry, DeliveryCommit, DeliveryLogEntry, NumstatEntry, TrailerCommit,
+    query_commit_log, query_delivery_commits, query_delivery_log, query_trailer_commits,
+    read_git_blobs,
 };
 pub(crate) use process::run_git;
 pub use process::{

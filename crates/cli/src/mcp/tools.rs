@@ -184,8 +184,10 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "show_item",
-            "Show one open work item: metadata, state and the full Markdown spec with its \
-             acceptance criteria. Call this before implementing an item.",
+            "Show one work item: metadata, state and the full Markdown spec with its \
+             acceptance criteria. A delivered item is returned from its delivering commit's \
+             parent with `state = delivered` and `delivered_commit`. Call this before \
+             implementing an item.",
             schema(
                 &json!({ "id": id("Work item ID, e.g. `CLI-MCP-SERVER`.") }),
                 &["id"],

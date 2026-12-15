@@ -317,6 +317,17 @@ fn full_delivery_loop_over_stdio() {
     let ready = session.call("list_ready_items", json!({}));
     assert_eq!(payload(&ready)["items"], json!([]));
 
+    // show_item on the delivered item returns its historical fiche and the delivering commit.
+    let shown = session.call("show_item", json!({ "id": ID }));
+    assert_eq!(shown["isError"], false, "{shown}");
+    assert_eq!(payload(&shown)["state"], "delivered");
+    assert_eq!(
+        payload(&shown)["delivered_commit"],
+        repo.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(payload(&shown)["meta"]["id"], ID);
+    assert_eq!(payload(&shown)["unmet_dependencies"], json!([]));
+
     let stats = session.call("delivery_stats", json!({}));
     assert_eq!(stats["isError"], false, "{stats}");
     assert_text_matches_structured(&stats);

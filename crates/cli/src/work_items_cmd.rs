@@ -43,6 +43,14 @@ pub(crate) fn load_board(repo: &Path) -> Result<Board> {
     Board::load_with_top_level(repo, &top_level, &config)
 }
 
+/// Open item, or the historical fiche of a delivered one (`kalibr show`, MCP `show_item`).
+pub(crate) fn show_item(repo: &Path, id: &str) -> Result<WorkItem> {
+    let top_level = ensure_worktree_root(repo)?;
+    let config = ProjectConfig::load(repo)?;
+    let board = Board::load_with_top_level(repo, &top_level, &config)?;
+    board.show(repo, &config, id)
+}
+
 /// `kalibr new <ID> --title <t> ...`: scaffold a new work item and print it.
 pub fn new_item(repo: &Path, json: bool, input: NewWorkItemInput) -> Result<()> {
     let item = create_work_item(repo, input)?;
@@ -107,15 +115,18 @@ pub fn board(repo: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `kalibr show <ID>`: header, metadata and Markdown body of one open item.
+/// `kalibr show <ID>`: header, metadata and Markdown body of one open or delivered item.
 pub fn show(repo: &Path, json: bool, id: &str) -> Result<()> {
-    let item = load_board(repo)?.get(id)?;
+    let item = show_item(repo, id)?;
     if json {
         write_json(&Envelope::ok(&item));
         return Ok(());
     }
     write_line(&item_line(&item));
     write_line(&format!("path: {}", item.path.display()));
+    if let Some(commit) = &item.delivered_commit {
+        write_line(&format!("delivered_commit: {commit}"));
+    }
     write_line(&format!("lane: {}", item.meta.lane));
     if !item.meta.depends_on.is_empty() {
         write_line(&format!("depends_on: {}", item.meta.depends_on.join(", ")));
