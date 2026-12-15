@@ -146,8 +146,11 @@ impl Run {
         let push = self.git(&["push", &self.remote, &refspec])?;
         if !push.success() {
             let remote = shell_quote(&self.remote);
+            // Reconciling (a rebase, a merge) replaces the delivery commit as the branch tip:
+            // the hint pushes the branch, never the original commit.
+            let branch = shell_quote(&self.head_ref);
             let next = format!(
-                "`git fetch {remote}`, reconcile `{}` with it, then run `git push {remote} {refspec}`",
+                "`git fetch {remote}`, reconcile `{}` with it, then push the reconciled branch tip (not {commit}, which a rebase replaces): `git push {remote} {branch}`",
                 short(&self.head_ref)
             );
             let why = format!("`git push {}` failed: {}", self.remote, push.diagnostic());

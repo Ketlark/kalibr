@@ -320,7 +320,7 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
             "finish never commits uncommitted changes onto the base branch: `git switch -c <branch>` carries them to a new branch, then finish there"
         }
         R::BehindBase => {
-            "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history"
+            "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history. Before rebasing, move aside an ignored local file (such as `.env`) that the base now tracks: the rebase overwrites it"
         }
         R::RemoteUnavailable => {
             "add the remote (git remote add <name> <url>) or set `branch.<name>.remote`, then finish again"
@@ -339,7 +339,7 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
             "resolve the repository problem named in the message and retry; nothing was changed"
         }
         R::CommitFailed => {
-            "fix what git reported (identity, signing, ...) and finish again; the index was reset to HEAD and the item file restored, every other change is still in the working tree"
+            "fix what is reported (git identity or signing, a file edited after the review, ...) and finish again; the index was reset to HEAD and the item file restored, every other change is still in the working tree"
         }
         R::RefMoved => {
             "the base moved while finish was running: rebase onto it, re-run the gate and the review, then finish again"

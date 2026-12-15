@@ -356,8 +356,10 @@ fn merge_from_a_feature_branch_moves_the_base_with_update_ref() {
     let report = run_with(root, &load_config(root), ID, &message, false);
 
     assert!(report.success, "{report:?}");
+    // The feature branch is the one to delete, and Git refuses while it is checked out.
     assert!(
-        report.message.contains("git branch -d feature"),
+        report.message.contains("git branch -d feature")
+            && report.message.contains("Git refuses while it does"),
         "{}",
         report.message
     );
@@ -404,6 +406,12 @@ fn merge_on_the_base_branch_is_already_integrated_by_the_commit() {
     let report = run_in(root, false);
 
     assert!(report.success, "{report:?}");
+    // The base is the current branch: deleting it is not advice worth giving.
+    assert!(
+        !report.message.contains("git branch -d") && !report.message.contains("deleted"),
+        "{}",
+        report.message
+    );
     let Some(Integration::Merge(merge)) = report.integration.clone() else {
         panic!("no merge payload in {report:?}");
     };
@@ -619,11 +627,27 @@ fn a_rejected_push_keeps_the_commit_and_the_hint_restores_the_uncommitted_work()
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
     let hint = report.recovery_hint.clone().unwrap_or_default();
+    // Once the branch is reconciled the delivery commit is no longer its tip (a rebase
+    // replaces it): the hint pushes the branch, not that commit.
     assert!(
-        hint.contains(&format!("git push origin {commit}:refs/heads/feature")),
+        hint.contains("`git push origin refs/heads/feature`"),
+        "{hint}"
+    );
+    assert!(
+        !hint.contains(&format!("git push origin {commit}")),
         "{hint}"
     );
     assert!(!hint.contains("--force"), "{hint}");
+    // Reconcile as the hint says, then push what it names: the merged tip lands on the remote,
+    // which the delivery commit alone (not a fast-forward of their branch) never would.
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["merge", "-q", "--no-edit", "origin/feature"]);
+    repo.git(&["push", "-q", "origin", "refs/heads/feature"]);
+    assert_eq!(
+        remote_ref(&remote, "refs/heads/feature"),
+        repo.git(&["rev-parse", "HEAD"])
+    );
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), commit);
     // The undo command in the hint moves the branch back and restores the item file, and
     // the implementation is still in the working tree (`git reset --keep` would drop it).
     assert_undo_hint(&report, &tip);
@@ -863,6 +887,12 @@ fn an_operation_in_progress_and_a_stale_branch_are_refused() {
     let report = run_in(root, false);
     assert_refused(&repo, &report, FailureReason::BehindBase);
     assert!(report.message.contains("main"), "{}", report.message);
+    // The rebase it advises overwrites an ignored file that the base now tracks.
+    let hint = report.recovery_hint.clone().unwrap_or_default();
+    assert!(
+        hint.contains("git rebase") && hint.contains("ignored local file"),
+        "{hint}"
+    );
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
 }
 
@@ -1359,10 +1389,12 @@ fn a_failing_git_commit_resets_the_index_and_keeps_every_change_in_the_working_t
 }
 
 /// A clean filter that only misbehaves outside the review snapshot (which runs with a private
-/// `GIT_INDEX_FILE`): the tree `git add -A` commits is not the one that was reviewed.
+/// `GIT_INDEX_FILE`) stands for an edit made after the post-gate snapshot: `git add -A` then
+/// stages a tree that was not reviewed. Committing the snapshot's own index is not an option
+/// (its objects are private), so the staged tree is compared with the reviewed one first.
 #[cfg(unix)]
 #[test]
-fn a_delivery_commit_with_another_tree_than_the_reviewed_one_is_kept_and_the_hint_undoes_it() {
+fn a_tree_staged_differently_from_the_reviewed_one_is_refused_before_any_commit_exists() {
     let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     repo.git(&[
         "config",
@@ -1379,7 +1411,39 @@ fn a_delivery_commit_with_another_tree_than_the_reviewed_one_is_kept_and_the_hin
     let report = run_in(repo.root(), false);
 
     assert_failed(&report, FinishStep::Commit, FailureReason::CommitFailed);
-    assert!(report.message.contains("tree"), "{}", report.message);
+    assert!(
+        report.message.contains("staged by `git add -A`")
+            && report.message.contains("nothing was committed"),
+        "{}",
+        report.message
+    );
+    // No commit exists: HEAD and the base did not move, the index is back at HEAD, and the
+    // implementation and the item are still in the working tree.
+    assert!(report.commit.is_none() && report.integration.is_none());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(repo.git(&["rev-parse", "main"]), main_before);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "?? docs/new.md");
+    assert!(repo.root().join(ITEM).exists());
+}
+
+/// The commit is verified after it is made too: a comment character that strips the trailer
+/// line is a setting finish cannot see beforehand. The commit is kept and the hint undoes it.
+#[cfg(unix)]
+#[test]
+fn a_delivery_commit_that_lost_its_trailer_is_kept_and_the_hint_undoes_it() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.git(&["config", "commit.cleanup", "strip"]);
+    repo.git(&["config", "core.commentChar", "W"]);
+    repo.write("docs/new.md", "new\n");
+    let (tip, main_before) = (
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "main"]),
+    );
+
+    let report = run_in(repo.root(), false);
+
+    assert_failed(&report, FinishStep::Commit, FailureReason::CommitFailed);
+    assert!(report.message.contains("trailers"), "{}", report.message);
     // The commit is kept on the branch and nothing was integrated.
     let commit = report.commit.clone().unwrap_or_default();
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);

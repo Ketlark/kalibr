@@ -201,9 +201,9 @@ impl Run {
 
     // ----- Commit ------------------------------------------------------------------------
 
-    /// `git add -A`, `git rm` the work item, `git commit` with the delivery trailer, with no
-    /// hook running. Commit settings still apply, so the new commit (parent, tree, trailer) is
-    /// verified afterwards.
+    /// `git add -A`, `git rm` the work item, a check that the index holds the reviewed tree,
+    /// then `git commit` with the delivery trailer, with no hook running. Commit settings still
+    /// apply, so the new commit (parent, tree, trailer) is verified afterwards.
     pub(super) fn commit_step(&mut self) -> StepResult {
         // No hook runs for the delivery commit (an empty private directory is its hooks path):
         // a `pre-commit`, `post-commit` or `post-index-change` hook could otherwise rewrite
@@ -218,13 +218,13 @@ impl Run {
             self.review_trailers.as_ref(),
         );
         let item = self.item_path.clone();
-        let attempt = [
-            vec!["add", "-A"],
-            vec!["rm", "-q", "--", &item],
-            vec!["commit", "-q", "-m", &message],
-        ]
-        .iter()
-        .try_for_each(|args| self.commit_git(&hooks, args));
+        // `git commit` takes the index as it is, so checking the staged tree first means an
+        // edit made after the post-gate snapshot is refused before any commit exists.
+        let attempt = [vec!["add", "-A"], vec!["rm", "-q", "--", &item]]
+            .iter()
+            .try_for_each(|args| self.commit_git(&hooks, args))
+            .and_then(|()| self.check_staged_tree(&hooks))
+            .and_then(|()| self.commit_git(&hooks, &["commit", "-q", "-m", &message]));
         if let Err(mut why) = attempt {
             // Index back to HEAD (the content stays in the working tree), item file restored.
             let restore = [vec!["reset", "-q"], vec!["checkout", "--", &item]]
@@ -271,6 +271,25 @@ impl Run {
             return Err(Failure::new(R::CommitFailed, problem).with_hint(hint));
         }
         Ok(format!("committed {oid} on `{}`", short(&self.head_ref)))
+    }
+
+    /// The index holds exactly the tree that was gated and reviewed. `git write-tree` refreshes
+    /// the index's tree cache, which is an index write: hooks stay disabled for it too.
+    fn check_staged_tree(&self, hooks: &str) -> Result<(), String> {
+        let run = self
+            .git(&["-c", hooks, "write-tree"])
+            .map_err(|failure| failure.message)?;
+        if !run.success() {
+            return Err(format!("git write-tree failed: {}", run.diagnostic()));
+        }
+        let staged = run.stdout.trim();
+        if staged == self.expected_tree {
+            return Ok(());
+        }
+        Err(format!(
+            "the tree staged by `git add -A` is {staged}, expected {} (the reviewed working tree without the work item): the working tree changed after the review, or a clean filter or setting changed the content; nothing was committed",
+            self.expected_tree
+        ))
     }
 
     /// One `git` command of the commit step, hooks disabled; the error is a readable cause.

@@ -8,8 +8,9 @@
 //!   the same commit as the item removal and the trailer.
 //! - Every step before `Commit` leaves refs, index and working tree alone (the gate is checked:
 //!   the candidate tree must be identical and `HEAD` unmoved afterwards).
-//! - `Commit` is porcelain: `git add -A`, `git rm`, `git commit` with all hooks disabled; the new
-//!   commit (parent, tree, trailer) is then verified.
+//! - `Commit` is porcelain: `git add -A`, `git rm`, a check that the staged tree is the reviewed
+//!   one, then `git commit`, all with hooks disabled; the new commit (parent, tree, trailer) is
+//!   then verified.
 //! - `Integrate` is one standard Git command: `merge --ff-only` in the worktree that holds the
 //!   base, a guarded `update-ref`, or a `push`. Nothing is rolled back or rewritten when it
 //!   fails: the delivery commit stays on the feature branch and the hint says how to finish or
@@ -391,8 +392,15 @@ impl Run {
                 "dry run: `{}` can be finished; no ref, index or file was changed",
                 self.work_item
             ),
+            (None, false, FinishMode::Merge) if self.head_ref == self.base_ref => format!(
+                "finished `{}`: commit {commit} integrated into `{}`, the current branch",
+                self.work_item,
+                short(&self.base_ref)
+            ),
+            // Only a feature branch distinct from the base is worth deleting, and Git refuses
+            // while it is checked out, in this worktree or another.
             (None, false, FinishMode::Merge) => format!(
-                "finished `{}`: commit {commit} integrated into `{}`; this worktree stays on `{}`, which can now be deleted (`git branch -d {}`)",
+                "finished `{}`: commit {commit} integrated into `{}`; this worktree stays on `{}`, which can be deleted once no worktree has it checked out (`git branch -d {}`; Git refuses while it does)",
                 self.work_item,
                 short(&self.base_ref),
                 short(&self.head_ref),
