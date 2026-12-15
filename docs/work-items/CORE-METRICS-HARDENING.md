@@ -13,7 +13,9 @@ Non-blocking findings from the `CORE-METRICS-LEDGER` review (`804ccef`). Model-i
 ## Scope
 - `git cat-file --batch` writes every request before it drains stdout, and blocks with about 5,000 requests (`git/repo.rs`, `git/process.rs`). Drain stdout while writing, or send bounded batches.
 - `--since` can stop the traversal early when commit dates are not monotonic. Use `--since-as-filter`, or rely on the exact Rust timestamp bounds that already exist, and check the minimum Git version CI runs.
-- `cargo test --workspace` takes about 15 s warm on an idle macOS machine, against a 10 s budget in `AGENTS.md`. Either bring it back under budget without dropping any behaviour owner, or update the budget in `AGENTS.md` and `docs/testing-strategy.md` with measured per-binary timings.
+- `query_delivery_log` and `query_commit_log` (stats, retro) still frame records with `0x1e`/`0x1f`, so a path or trailer containing those bytes corrupts a record. Move them to the NUL-only framing that `query_delivery_commits` adopted in `d86fa1d`, sharing one parser.
+- `check` hygiene runs `git status --porcelain`, which honours `status.showUntrackedFiles=no`; pass `--untracked-files=normal` so untracked files always count as local changes.
+- `cargo test --workspace` takes about 18 s warm on an idle macOS machine, against a 10 s budget in `AGENTS.md`. Either bring it back under budget without dropping any behaviour owner, or update the budget in `AGENTS.md` and `docs/testing-strategy.md` with measured per-binary timings.
 
 ## Non-goals
 - No new stats keys, and no change to trailer names or order.
