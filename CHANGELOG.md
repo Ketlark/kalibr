@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-16
+
 ### Added
+- **Allowed paths per item (`paths`)**: a work item may declare `paths`, a list of globs; `kalibr finish` refuses in `pre_flight` (also with `--dry-run`, before the gate) any path changed since the merge base outside them, with `path_outside_item`. The globs are read from the item as committed in `HEAD`, which must be a regular file (`work_item_unavailable` otherwise); `kalibr check` reports a glob that can never match with `item_paths_invalid`, and `show --json` exposes `meta.paths`.
 - **Explicit, recorded waiver of a required review (`kalibr finish --waive-review "<reason>"`)**: when the review is `required` (a `[review].required_on` match and no receipt), the review check passes and the delivery commit carries `Review-Waived: <reason>`; MCP `finish_item` gains `waive_review`. Refused in `pre_flight` (also with `--dry-run`, before the gate) with `waiver_not_applicable` when a receipt exists for the base or no review is required, and with `invalid_waiver` unless the reason is one non-empty line without control characters; a receipt recorded during the gate ends in `review_changed`. `FinishReport` gains `review_waived`; `kalibr stats` / `kalibr retro` count waived deliveries in a new `waived` field, apart from reviewed and unreviewed ones.
+
+### Changed
+- **A recorded review engages the lot**: a current receipt on the same base makes the review policy apply even when no `[review].required_on` glob matches, so a `fix_before_merge` or `block` verdict, a stale receipt or a same-family reviewer now refuses `finish` instead of being ignored. `review status` reports why the review applies in a new `required_by` key (`required_on`, `receipt` or `null`).
 
 ## [0.2.2] - 2026-12-16
 

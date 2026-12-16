@@ -6,6 +6,12 @@ The roadmap *is* the backlog: run `kalibr board` in this repository for the live
 
 See [`CHANGELOG.md`](CHANGELOG.md) for full release notes.
 
+### 0.2.3 (2026-12-16)
+
+- **Allowed paths**: an item may declare `paths`; `finish` refuses any change outside them in `pre_flight` (`path_outside_item`).
+- **Review integrity**: a recorded review engages the lot even outside `required_on`, so a negative or stale verdict blocks `finish`.
+- **Explicit waiver**: `finish --waive-review "<reason>"` delivers a required review without a receipt and records `Review-Waived` on the commit.
+
 ### 0.2.2 (2026-12-16)
 
 - **Message check**: `[commit].message_check` checks the exact delivery message in `pre_flight`, before the gate (`message_rejected`, `review_changed`); delivery commits are verbatim.
