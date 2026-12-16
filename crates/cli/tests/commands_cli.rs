@@ -221,6 +221,53 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     );
 }
 
+/// A waived delivery is told apart from a reviewed and from an unreviewed one in the human
+/// tables: `del`, `rev`, `waiv` per model row.
+#[test]
+fn stats_human_output_counts_waived_deliveries_apart_from_reviewed_ones() {
+    let repo = TempRepo::new();
+    repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");
+    repo.write_item("CORE-1", "lane = \"core\"\n", "Body\n");
+    repo.write_item("CORE-2", "lane = \"core\"\n", "Body\n");
+    repo.commit_all("chore: seed");
+    assert!(fs::remove_file(repo.root().join("docs/work-items/CORE-1.md")).is_ok());
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.commit_all(
+        "feat(core): reviewed\n\nWork-Item: CORE-1\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1",
+    );
+    assert!(fs::remove_file(repo.root().join("docs/work-items/CORE-2.md")).is_ok());
+    repo.write("src/b.rs", "pub fn b() {}\n");
+    repo.commit_all(
+        "feat(core): waived\n\nWork-Item: CORE-2\nImpl-Model: gpt-5-codex\nReview-Waived: data only",
+    );
+
+    let out = kalibr(&repo, &["stats"]);
+
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let header: Vec<&str> = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("model "))
+        .map(|l| l.split_whitespace().take(4).collect())
+        .unwrap_or_default();
+    assert_eq!(header, ["model", "del", "rev", "waiv"], "{stdout}");
+    let counts = |model: &str| -> Vec<String> {
+        stdout
+            .lines()
+            .find(|l| l.trim_start().starts_with(model))
+            .map(|l| {
+                l.split_whitespace()
+                    .skip(1)
+                    .take(3)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(counts("claude-opus"), ["1", "1", "0"], "{stdout}");
+    assert_eq!(counts("gpt-5-codex"), ["1", "0", "1"], "{stdout}");
+}
+
 #[test]
 #[ignore = "slow"]
 fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {

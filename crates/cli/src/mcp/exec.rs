@@ -98,6 +98,7 @@ fn run(repo: &Path, call: ToolCall) -> Result<ToolOutput> {
                 dry_run: args.dry_run.unwrap_or(false),
                 impl_model: args.impl_model.as_deref(),
                 impl_thinking: args.impl_thinking.as_deref(),
+                waive_review: args.waive_review.as_deref(),
             };
             let report = finish(repo, &config, &request, gate_output(true))?;
             ToolOutput::report(&report, !report.success)

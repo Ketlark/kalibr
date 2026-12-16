@@ -89,6 +89,8 @@ pub struct FinishItemArgs {
     pub impl_model: Option<String>,
     #[serde(default, deserialize_with = "non_null")]
     pub impl_thinking: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    pub waive_review: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -289,6 +291,12 @@ pub fn definitions() -> Vec<Value> {
                          trailers take precedence).",
                     ),
                     "impl_thinking": thinking_level("implementing"),
+                    "waive_review": id(
+                        "Waive a required review that has no receipt: the delivery commit \
+                         carries `Review-Waived: <reason>`. One non-empty line without control \
+                         characters. Refused (`waiver_not_applicable`) when a receipt exists or \
+                         no review is required.",
+                    ),
                 }),
                 &["id", "message"],
             ),
@@ -401,7 +409,7 @@ mod tests {
             }),
             "finish_item" => json!({
                 "id": "A", "message": "feat: x", "dry_run": true,
-                "impl_model": "m1", "impl_thinking": "high",
+                "impl_model": "m1", "impl_thinking": "high", "waive_review": "data only",
             }),
             "delivery_stats" => json!({ "days": 7 }),
             "delivery_retro" => json!({ "days": 30 }),
@@ -473,6 +481,7 @@ mod tests {
                 dry_run: None,
                 impl_model: None,
                 impl_thinking: None,
+                waive_review: None,
             }))
         );
         let record = parse_call(
@@ -593,6 +602,11 @@ mod tests {
                 json!({ "id": "A", "message": "m" }),
                 "impl_thinking",
             ),
+            (
+                "finish_item",
+                json!({ "id": "A", "message": "m" }),
+                "waive_review",
+            ),
             ("review_record", record.clone(), "base"),
             ("review_record", record.clone(), "impl_thinking"),
             ("review_record", record.clone(), "reviewer_thinking"),
@@ -621,6 +635,7 @@ mod tests {
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["id", "message"]));
         assert_eq!(schema["properties"]["impl_model"]["type"], "string");
+        assert_eq!(schema["properties"]["waive_review"]["type"], "string");
         assert_eq!(
             schema["properties"]["impl_thinking"]["pattern"],
             "^[a-z0-9][a-z0-9._-]{0,31}$"

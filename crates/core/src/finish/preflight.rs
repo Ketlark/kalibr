@@ -3,13 +3,13 @@ use std::path::Path;
 use crate::config::FinishMode;
 use crate::gate::run_shell_with_stdin;
 use crate::git::read_git_blobs;
-use crate::review::{WorkTreeSnapshot, check_impl_attribution};
+use crate::review::{ReviewReport, ReviewStatus, WorkTreeSnapshot, check_impl_attribution};
 use crate::work_item::{Board, parse_work_item, paths_outside, portable_path};
 
 use super::steps::review_trailers;
 use super::validate::{
-    Failure, ensure, find_reserved_trailer_injection, index_problems, list_names,
-    submodule_changes, submodule_message, validate_commit_message,
+    Failure, check_waiver_reason, ensure, find_reserved_trailer_injection, index_problems,
+    list_names, submodule_changes, submodule_message, validate_commit_message,
 };
 use super::{FailureReason as R, Run, StepResult, short};
 
@@ -41,6 +41,7 @@ impl Run {
             return Err(Failure::new(R::TrailerInMessage, why));
         }
         self.check_attribution()?;
+        self.check_waiver_reason()?;
         ensure(self.config.gate.is_some(), R::GateNotConfigured, || {
             "no `[gate]` configured: finish refuses to close an item without running it".into()
         })?;
@@ -111,7 +112,8 @@ impl Run {
         }
         self.capture_candidate()?;
         self.check_item_paths()?;
-        self.check_message()?;
+        let review = self.review_for_message_and_waiver()?;
+        self.check_message(review.as_ref())?;
         Ok(format!(
             "branch `{}` at {} contains `{}`; the delivery commit changes {} path(s)",
             short(&self.head_ref),
@@ -190,14 +192,13 @@ impl Run {
         })
     }
 
-    /// `[commit].message_check`, when configured, on the exact message the delivery commit will
-    /// carry. The trailers it ends with come from the review of the candidate tree, which the
-    /// gate may not change; `review_check` refuses a message that differs after the gate. An
-    /// unsatisfied review only means no review trailers here: `review_check` refuses it later.
-    fn check_message(&mut self) -> Result<(), Failure> {
-        let Some(command) = self.config.commit.message_check.clone() else {
-            return Ok(());
-        };
+    /// The review of the candidate tree, only when something needs it before the gate: the
+    /// message check (the trailers come from the review) or a waiver, which must find a
+    /// required review without a receipt.
+    fn review_for_message_and_waiver(&self) -> Result<Option<ReviewReport>, Failure> {
+        if self.waiver.is_none() && self.config.commit.message_check.is_none() {
+            return Ok(None);
+        }
         let Some(candidate) = self.candidate.as_ref() else {
             return Err(Failure::new(
                 R::ReviewUnavailable,
@@ -205,7 +206,36 @@ impl Run {
             ));
         };
         let report = self.review_of(candidate)?;
-        let message = self.delivery_message(review_trailers(&report).as_ref());
+        if self.waiver.is_some() && report.status != ReviewStatus::Required {
+            let item = &self.work_item;
+            let why = if report.status == ReviewStatus::NotRequired {
+                format!("no review of `{item}` is required: there is nothing to waive")
+            } else {
+                format!(
+                    "the review of `{item}` is `{}`: a receipt exists for this work item and base, and an engaged review is resolved, never waived",
+                    report.status.as_str()
+                )
+            };
+            return Err(Failure::new(R::WaiverNotApplicable, why));
+        }
+        Ok(Some(report))
+    }
+
+    /// `[commit].message_check`, when configured, on the exact message the delivery commit will
+    /// carry. The trailers it ends with come from the review of the candidate tree, which the
+    /// gate may not change; `review_check` refuses a message that differs after the gate. An
+    /// unsatisfied review only means no review trailers here: `review_check` refuses it later.
+    fn check_message(&mut self, review: Option<&ReviewReport>) -> Result<(), Failure> {
+        let Some(command) = self.config.commit.message_check.clone() else {
+            return Ok(());
+        };
+        let Some(report) = review else {
+            return Err(Failure::new(
+                R::ReviewUnavailable,
+                "the review was not computed",
+            ));
+        };
+        let message = self.delivery_message(review_trailers(report).as_ref());
         let report = run_shell_with_stdin(&self.top, &command, &message, self.gate_output)
             .map_err(|e| {
                 Failure::new(
@@ -222,6 +252,17 @@ impl Run {
             format!("the message check rejected the delivery message ({exit}) after {ms} ms")
         })?;
         self.checked_message = Some(message);
+        Ok(())
+    }
+
+    /// The `--waive-review` reason is one non-empty line without control characters; what is
+    /// recorded is the trimmed reason.
+    fn check_waiver_reason(&mut self) -> Result<(), Failure> {
+        let Some(reason) = self.waiver.as_deref() else {
+            return Ok(());
+        };
+        check_waiver_reason(reason).map_err(|problem| Failure::new(R::InvalidWaiver, problem))?;
+        self.waiver = Some(reason.trim().to_string());
         Ok(())
     }
 

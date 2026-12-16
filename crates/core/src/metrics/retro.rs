@@ -42,6 +42,9 @@ pub struct ModelLaneRow {
     pub lane: String,
     pub deliveries: u32,
     pub reviewed: u32,
+    /// Deliveries whose required review was waived (`Review-Waived`): neither reviewed nor
+    /// unreviewed.
+    pub waived: u32,
     pub first_round_accepts: u32,
     /// Median `review_rounds` among deliveries carrying `Review-Rounds`, or `None`.
     pub median_review_rounds: Option<f64>,
@@ -97,6 +100,7 @@ pub struct RetroReport {
 struct MatrixAcc {
     deliveries: u32,
     reviewed: u32,
+    waived: u32,
     rounds_recorded: u32,
     first_round_accepts: u32,
     rounds: Vec<u32>,
@@ -141,7 +145,9 @@ pub fn aggregate_retro(
             .entry((rec.impl_model.clone(), rec.lane.clone()))
             .or_default();
         cell.deliveries = cell.deliveries.saturating_add(1);
-        if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
+        if rec.review_waived.is_some() {
+            cell.waived = cell.waived.saturating_add(1);
+        } else if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
             cell.reviewed = cell.reviewed.saturating_add(1);
         }
         if let Some(rounds) = rec.review_rounds {
@@ -182,6 +188,7 @@ pub fn aggregate_retro(
             lane,
             deliveries: acc.deliveries,
             reviewed: acc.reviewed,
+            waived: acc.waived,
             first_round_accepts: acc.first_round_accepts,
             median_review_rounds: median_u32(&mut acc.rounds),
             first_round_accept_rate: share_ratio(acc.first_round_accepts, acc.rounds_recorded),

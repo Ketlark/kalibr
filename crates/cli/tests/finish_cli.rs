@@ -370,3 +370,83 @@ fn a_missing_message_is_a_usage_error() {
         "{value}"
     );
 }
+
+/// `feature_repo` whose `docs/**` changes need a review.
+fn waiver_repo(gate: &str) -> TempRepo {
+    let repo = feature_repo("merge", gate);
+    repo.write_config(&format!(
+        "base_branch = \"main\"\nfinish_mode = \"merge\"\n\n[gate]\ncommand = \"{gate}\"\n\n\
+         [review]\nrequired_on = [\"docs/**\"]\n"
+    ));
+    repo.commit_all("chore: require a review on docs");
+    repo
+}
+
+#[test]
+#[ignore = "slow"]
+fn waive_review_reaches_the_core_and_records_the_waiver_trailer() {
+    let repo = waiver_repo("exit 0");
+
+    let out = kalibr(
+        &repo,
+        &[
+            "--json",
+            "finish",
+            "FEAT-1",
+            "-m",
+            MESSAGE,
+            "--waive-review",
+            "data only",
+        ],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value = envelope(&out);
+    assert_contract(&value, true, true);
+    assert_eq!(value["data"]["review_status"], "required");
+    assert_eq!(value["data"]["review_waived"], "data only");
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%(trailers:unfold)"]),
+        "Work-Item: FEAT-1\nReview-Waived: data only"
+    );
+}
+
+#[test]
+fn a_waiver_that_does_not_apply_or_is_malformed_is_a_computed_pre_flight_refusal() {
+    // The gate would fail: the refusal must come first, in a real run and in a dry run.
+    let required = waiver_repo("exit 1");
+    let not_required = feature_repo("merge", "exit 1");
+    for (repo, reason, expected) in [
+        (&not_required, "data only", "waiver_not_applicable"),
+        (&required, "first\nsecond", "invalid_waiver"),
+        (&required, "  ", "invalid_waiver"),
+    ] {
+        for dry in [false, true] {
+            let mut argv = vec![
+                "--json",
+                "finish",
+                "FEAT-1",
+                "-m",
+                MESSAGE,
+                "--waive-review",
+                reason,
+            ];
+            if dry {
+                argv.push("--dry-run");
+            }
+            let out = kalibr(repo, &argv);
+            assert_eq!(out.status.code(), Some(1), "{reason:?}");
+            let value = envelope(&out);
+            if let Err(msg) = check_finish_refusal(&value, "pre_flight", expected) {
+                panic!("{msg}: {value}");
+            }
+            assert_eq!(value["data"]["gate"], Value::Null);
+            assert_eq!(value["data"]["review_waived"], Value::Null);
+        }
+    }
+}

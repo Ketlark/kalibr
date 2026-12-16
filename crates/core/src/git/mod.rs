@@ -20,8 +20,8 @@ pub use repo::{
 };
 pub use rules::{
     IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
-    REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER, ScratchDir,
-    ensure_temp_dir_outside_worktree, is_valid_trailer_token,
+    REVIEW_TRAILERS, REVIEW_WAIVED_TRAILER, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER,
+    ScratchDir, ensure_temp_dir_outside_worktree, is_valid_trailer_token,
 };
 pub(crate) use rules::{
     check_existing_ancestors, check_trailer_config, refuse_symlink_file, shell_quote,

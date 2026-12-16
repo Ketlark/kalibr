@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::git::{
     IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
-    REVIEW_TRAILERS, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER,
+    REVIEW_TRAILERS, REVIEW_WAIVED_TRAILER, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER,
 };
 use crate::review::ReviewIssue;
 
@@ -133,10 +133,34 @@ pub(super) fn build_commit_message(
     out
 }
 
-/// Check `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)` of the
-/// new `HEAD`: it must be a single child of `old_head`, its tree must be exactly the reviewed
-/// candidate tree minus the work item (`expected_tree`), and it must carry exactly one
-/// `<trailer>: <work_item>`. A clean filter, a commit setting or a concurrent writer could otherwise change
+/// `Err(why)` unless `reason` is one non-empty line without control characters.
+pub(super) fn check_waiver_reason(reason: &str) -> std::result::Result<(), String> {
+    if reason.trim().is_empty() {
+        return Err("the waiver reason is empty".to_string());
+    }
+    if reason.chars().any(char::is_control) {
+        return Err(
+            "the waiver reason must be one line without control characters (no newline, tab, ...)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// `message` (as [`build_commit_message`] built it) with `Review-Waived: <waiver>` closing its
+/// trailer paragraph.
+pub(super) fn with_waiver(mut message: String, waiver: Option<&str>) -> String {
+    if let Some(reason) = waiver {
+        message.push_str(&format!("{REVIEW_WAIVED_TRAILER}: {reason}\n"));
+    }
+    message
+}
+
+/// Check `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)%x00
+/// %(trailers:key=Review-Waived,valueonly,unfold)` of the new `HEAD`: it must be a single child
+/// of `old_head`, its tree must be exactly the reviewed candidate tree minus the work item
+/// (`expected_tree`), it must carry exactly one `<trailer>: <work_item>`, and exactly the
+/// `Review-Waived` reason that was requested (`waived`), none otherwise. A clean filter, a commit setting or a concurrent writer could otherwise change
 /// what the gate and the review saw, and "delivered" is proved by the trailer alone.
 pub(super) fn verify_delivery_commit(
     log: &str,
@@ -144,7 +168,9 @@ pub(super) fn verify_delivery_commit(
     work_item: &str,
     old_head: &str,
     expected_tree: &str,
+    waived: Option<&str>,
 ) -> std::result::Result<(), String> {
+    let (log, waivers) = log.split_once('\0').unwrap_or((log, ""));
     let mut lines = log.lines();
     let mut next = || lines.next().unwrap_or_default().trim();
     let (oid, parents, tree) = (next(), next(), next());
@@ -159,13 +185,23 @@ pub(super) fn verify_delivery_commit(
         ));
     }
     let found: Vec<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
-    if found == [work_item] {
-        Ok(())
-    } else {
-        Err(format!(
+    if found != [work_item] {
+        return Err(format!(
             "the new commit {oid} has `{trailer}` trailers {found:?}, expected exactly [{work_item:?}]: a hook or commit setting changed the message"
-        ))
+        ));
     }
+    let found: Vec<&str> = waivers
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let expected: Vec<&str> = waived.into_iter().collect();
+    if found != expected {
+        return Err(format!(
+            "the new commit {oid} has `{REVIEW_WAIVED_TRAILER}` trailers {found:?}, expected {expected:?}: a hook or commit setting changed the message"
+        ));
+    }
+    Ok(())
 }
 
 /// Paths of `git ls-files -v -z` that make an index unusable for a finish: unmerged entries
@@ -287,6 +323,12 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         R::TrailerInMessage => "remove the trailer line from the message: kalibr adds it itself",
         R::InvalidAttribution => {
             "pass --impl-model <model> (a plain identifier such as `claude-opus`, not mixing vendor families) and, optionally with it, --impl-thinking <level> (^[a-z0-9][a-z0-9._-]{0,31}$); nothing was changed"
+        }
+        R::InvalidWaiver => {
+            "pass --waive-review \"<reason>\": one non-empty line without control characters; nothing was changed"
+        }
+        R::WaiverNotApplicable => {
+            "drop --waive-review: it only waives a required review that has no receipt yet (`kalibr review status <ID>`); nothing was changed"
         }
         R::GateNotConfigured => "add a `[gate]` section with `command = \"...\"` to .delivery.toml",
         R::WorkItemUnavailable => {

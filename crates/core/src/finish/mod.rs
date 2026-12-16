@@ -32,7 +32,7 @@ use serde::Serialize;
 use crate::config::{CONFIG_FILE_NAME, FinishMode, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::gate::{CommandReport, GateOutput, GateReport};
-use crate::git::{GitPaths, check_trailer_config, open_worktree};
+use crate::git::{GitPaths, REVIEW_WAIVED_TRAILER, check_trailer_config, open_worktree};
 use crate::review::{ReviewStatus, WorkTreeSnapshot};
 use crate::work_item::{Board, work_items_dir_problem};
 
@@ -115,6 +115,11 @@ pub enum FailureReason {
     /// `--impl-model` / `--impl-thinking` rejected: invalid model or level, or a level without
     /// a model.
     InvalidAttribution,
+    /// `--waive-review` reason empty, on several lines or with control characters.
+    InvalidWaiver,
+    /// `--waive-review` while no review is required, or a receipt for the base exists: an
+    /// engaged review is resolved, never waived.
+    WaiverNotApplicable,
     GateNotConfigured,
     WorkItemUnavailable,
     HeadUnavailable,
@@ -209,6 +214,9 @@ pub struct FinishReport {
     pub reason: Option<FailureReason>,
     /// Review status seen by the review check, when one ran.
     pub review_status: Option<ReviewStatus>,
+    /// The reason the review check waived a required review for (`--waive-review`); `null`
+    /// when no waiver was requested or the check did not pass.
+    pub review_waived: Option<String>,
     pub message: String,
     pub recovery_hint: Option<String>,
     /// Present whenever the gate ran, passed or not.
@@ -235,6 +243,9 @@ pub struct FinishRequest<'a> {
     pub impl_model: Option<&'a str>,
     /// Recorded as `Impl-Thinking` next to `impl_model`; refused without it.
     pub impl_thinking: Option<&'a str>,
+    /// Waives a required review that has no receipt: the delivery commit carries
+    /// `Review-Waived: <reason>`. One non-empty line without control characters.
+    pub waive_review: Option<&'a str>,
 }
 
 /// Run the finish pipeline for `request.work_item_id` in the worktree rooted at `repo_root`.
@@ -272,6 +283,8 @@ struct Run {
     dry_run: bool,
     impl_model: Option<String>,
     impl_thinking: Option<String>,
+    /// The `--waive-review` reason: validated, then trimmed, by `PreFlight`.
+    waiver: Option<String>,
     gate_output: GateOutput,
     // Pinned by PreFlight.
     board: Option<Board>,
@@ -291,6 +304,7 @@ struct Run {
     commit_paths: Vec<String>,
     // Progress.
     review_status: Option<ReviewStatus>,
+    review_waived: Option<String>,
     review_trailers: Option<ReviewTrailers>,
     /// The delivery message `[commit].message_check` accepted in `PreFlight`; `review_check`
     /// refuses a message that has since changed.
@@ -320,6 +334,7 @@ impl Run {
             dry_run: request.dry_run,
             impl_model: request.impl_model.map(str::to_string),
             impl_thinking: request.impl_thinking.map(str::to_string),
+            waiver: request.waive_review.map(str::to_string),
             gate_output,
             board: None,
             item_path: text(),
@@ -334,6 +349,7 @@ impl Run {
             expected_tree: text(),
             commit_paths: Vec::new(),
             review_status: None,
+            review_waived: None,
             review_trailers: None,
             checked_message: None,
             message_check: None,
@@ -383,7 +399,10 @@ impl Run {
 
     /// What a dry run reports for a step it does not execute.
     fn plan(&self, step: FinishStep) -> String {
-        let trailer = format!("{}: {}", self.config.trailer, self.work_item);
+        let mut trailer = format!("{}: {}", self.config.trailer, self.work_item);
+        if let Some(reason) = &self.waiver {
+            trailer.push_str(&format!("` and `{REVIEW_WAIVED_TRAILER}: {reason}"));
+        }
         match (step, &self.config.finish_mode) {
             (FinishStep::Gate, _) => self
                 .config
@@ -449,6 +468,7 @@ impl Run {
             failed_step: failure.as_ref().map(|(step, _)| *step),
             reason: failure.as_ref().map(|(_, f)| f.reason),
             review_status: self.review_status,
+            review_waived: self.review_waived,
             message,
             recovery_hint: failure
                 .map(|(_, f)| f.hint.unwrap_or_else(|| default_hint(f.reason).to_string())),

@@ -48,7 +48,7 @@ A repository uses kalibr if it contains `.delivery.toml` at its root.
 | `run_gate {base?}` | `gate --json` | verify your work (output captured) |
 | `review_status {id, base?}` | `review status --json` | is a cross-family review still needed? |
 | `review_record {id, impl_model, impl_thinking?, reviewer_model, reviewer_thinking?, verdict, rounds?, summary?, base?, issues?}` | `review record --json` | record the reviewer's verdict |
-| `finish_item {id, message, dry_run?, impl_model?, impl_thinking?}` | `finish --json` | deliver; normally called by the host/orchestrator, not the implementing agent (`dry_run` previews `commit_paths`; `impl_model` / `impl_thinking` record `Impl-Model` / `Impl-Thinking` on a delivery without a review receipt, so `stats` / `retro` attribute it; an accepted receipt takes precedence) |
+| `finish_item {id, message, dry_run?, impl_model?, impl_thinking?, waive_review?}` | `finish --json` | deliver; normally called by the host/orchestrator, not the implementing agent (`dry_run` previews `commit_paths`; `impl_model` / `impl_thinking` record `Impl-Model` / `Impl-Thinking` on a delivery without a review receipt, so `stats` / `retro` attribute it; an accepted receipt takes precedence; `waive_review` waives a required review that has no receipt, recording `Review-Waived: <reason>`, and is refused with `waiver_not_applicable` otherwise) |
 | `delivery_stats {days?}` | `stats --json` | empirical delivery stats from Git trailers and numstat (read-only) |
 | `delivery_retro {days?}` | `retro --json` | evidence-based steering signals from Git delivery history (read-only) |
 

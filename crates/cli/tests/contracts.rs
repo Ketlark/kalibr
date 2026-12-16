@@ -517,6 +517,7 @@ fn check_model_stats_row(ctx: &str, row: &Value, with_thinking: bool) -> Result<
         "test_lines_added",
         "test_lines_deleted",
         "test_to_prod_ratio",
+        "waived",
     ];
     if with_thinking {
         keys.push("thinking");
@@ -528,6 +529,7 @@ fn check_model_stats_row(ctx: &str, row: &Value, with_thinking: bool) -> Result<
     }
     require_u64(ctx, m, "deliveries")?;
     require_u64(ctx, m, "reviewed")?;
+    require_u64(ctx, m, "waived")?;
     require_u64(ctx, m, "first_round_accepts")?;
     require_nullable_number(ctx, m, "median_review_rounds")?;
     require_u64(ctx, m, "prod_lines_added")?;
@@ -606,12 +608,14 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
                 "median_test_to_prod_ratio",
                 "reviewed",
                 "rework_is_approximate",
+                "waived",
             ],
         )?;
         require_nullable_str(&ctx, m, "impl_model")?;
         require_str(&ctx, m, "lane")?;
         require_u64(&ctx, m, "deliveries")?;
         require_u64(&ctx, m, "reviewed")?;
+        require_u64(&ctx, m, "waived")?;
         require_u64(&ctx, m, "first_round_accepts")?;
         require_nullable_number(&ctx, m, "median_review_rounds")?;
         require_nullable_number(&ctx, m, "first_round_accept_rate")?;
@@ -878,7 +882,7 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const FINISH_DATA_KEYS: [&str; 15] = [
+const FINISH_DATA_KEYS: [&str; 16] = [
     "commit",
     "commit_paths",
     "dry_run",
@@ -891,6 +895,7 @@ const FINISH_DATA_KEYS: [&str; 15] = [
     "reason",
     "recovery_hint",
     "review_status",
+    "review_waived",
     "steps",
     "success",
     "work_item",
@@ -940,6 +945,8 @@ pub(crate) fn check_finish_contract(
         }
     }
     require_nullable_str("finish.data", obj, "review_status")?;
+    // Additive key: the reason a required review was waived for, `null` otherwise.
+    require_nullable_str("finish.data", obj, "review_waived")?;
     require_nullable_str("finish.data", obj, "commit")?;
     // `commit` names the delivery commit once it exists: also when `integrate` failed.
     if obj.get("commit").is_some_and(Value::is_string) != committed {
@@ -1060,7 +1067,7 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
     let data = json!({
         "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
         "integration": null, "message": "m", "message_check": null, "mode": "merge", "reason": null,
-        "recovery_hint": null, "review_status": null, "success": true, "work_item": "A",
+        "recovery_hint": null, "review_status": null, "review_waived": null, "success": true, "work_item": "A",
         "steps": []
     });
     let envelope = |data: Value| json!({ "schema_version": 1, "ok": true, "data": data });
@@ -1115,6 +1122,17 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
         "invalid_attribution",
     );
     assert_eq!(ok, Ok(()));
+    // The waiver reason is a string or `null`.
+    for (value, expected_ok) in [(json!("data only"), true), (json!(true), false)] {
+        let mut waived = refused.clone();
+        waived["review_waived"] = value;
+        let res = check_finish_refusal(&envelope(waived), "pre_flight", "invalid_attribution");
+        match (res, expected_ok) {
+            (Ok(()), true) => {}
+            (Err(msg), false) => assert!(msg.contains("review_waived"), "{msg}"),
+            (other, _) => panic!("unexpected {other:?}"),
+        }
+    }
     assert_eq!(refused["commit_paths"], json!([]));
     let res = check_finish_refusal(&envelope(refused.clone()), "gate", "invalid_attribution");
     assert!(
@@ -2026,6 +2044,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "model": "claude-opus",
                 "deliveries": 1,
                 "reviewed": 1,
+                "waived": 0,
                 "first_round_accepts": 1,
                 "median_review_rounds": 1.0,
                 "prod_lines_added": 10,

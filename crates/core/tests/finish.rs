@@ -102,6 +102,7 @@ fn run_attributed(
         dry_run: dry,
         impl_model,
         impl_thinking,
+        waive_review: None,
     };
     let output = GateOutput::Capture {
         tail_bytes: DEFAULT_TAIL_BYTES,
@@ -1790,6 +1791,7 @@ fn errors_are_reserved_for_what_prevents_the_state_machine_from_starting() {
         dry_run: true,
         impl_model: None,
         impl_thinking: None,
+        waive_review: None,
     };
     let output = || GateOutput::Capture {
         tail_bytes: DEFAULT_TAIL_BYTES,
@@ -2250,4 +2252,288 @@ fn paths_are_read_from_the_committed_item_never_the_working_tree() {
     );
     let hint = report.recovery_hint.clone().unwrap_or_default();
     assert!(hint.contains("regular committed file"), "{hint}");
+}
+
+// ----- --waive-review ------------------------------------------------------------------------
+
+/// `required_on` covers `docs/**`, which the feature branch changes: a review is required.
+fn waiver_repo(gate: &str) -> TempRepo {
+    feature_repo(&config_toml("merge", gate, "\"docs/**\""))
+}
+
+fn run_waived(
+    root: &Path,
+    config: &ProjectConfig,
+    dry: bool,
+    attribution: Option<&str>,
+    reason: &str,
+) -> FinishReport {
+    let request = FinishRequest {
+        work_item_id: ID,
+        message: MESSAGE,
+        dry_run: dry,
+        impl_model: attribution,
+        impl_thinking: None,
+        waive_review: Some(reason),
+    };
+    let output = GateOutput::Capture {
+        tail_bytes: DEFAULT_TAIL_BYTES,
+    };
+    match finish(root, config, &request, output) {
+        Ok(report) => report,
+        Err(err) => panic!("finish returned an error: {err}"),
+    }
+}
+
+/// Required review, no receipt, a waiver: the review check passes (its status stays `required`),
+/// the delivery commit carries `Review-Waived` after the delivery trailer (and the requested
+/// attribution), no review trailer, and `stats` / `retro` count it as waived, not reviewed.
+#[test]
+#[ignore = "slow"]
+fn a_required_review_without_a_receipt_is_waived_and_recorded_on_the_commit() {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let repo = waiver_repo("exit 0");
+            let config = load_config(repo.root());
+
+            let done = run_waived(repo.root(), &config, false, None, "data only, no new logic");
+
+            assert!(done.success, "{done:?}");
+            assert_eq!(done.review_status, Some(ReviewStatus::Required));
+            assert_eq!(
+                done.review_waived.as_deref(),
+                Some("data only, no new logic")
+            );
+            let commit = done.commit.clone().unwrap_or_default();
+            assert_eq!(
+                commit_trailers(&repo, &commit),
+                format!("Work-Item: {ID}\nReview-Waived: data only, no new logic")
+            );
+            assert_delivered(repo.root());
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let stats = match compute_stats(repo.root(), &config, 1, now + 60) {
+                Ok(stats) => stats,
+                Err(err) => panic!("stats: {err}"),
+            };
+            let row = &stats.by_model[0];
+            assert_eq!((row.deliveries, row.reviewed, row.waived), (1, 0, 1));
+            let retro = match compute_retro(repo.root(), &config, 1, now + 60) {
+                Ok(retro) => retro,
+                Err(err) => panic!("retro: {err}"),
+            };
+            let cell = &retro.matrix[0];
+            assert_eq!((cell.deliveries, cell.reviewed, cell.waived), (1, 0, 1));
+        });
+        s.spawn(|| {
+            let repo = waiver_repo("exit 0");
+            let config = load_config(repo.root());
+
+            let done = run_waived(
+                repo.root(),
+                &config,
+                false,
+                Some("gemini-4-neon"),
+                "  padded  ",
+            );
+
+            assert!(done.success, "{done:?}");
+            let commit = done.commit.clone().unwrap_or_default();
+            assert_eq!(
+                commit_trailers(&repo, &commit),
+                format!("Work-Item: {ID}\nImpl-Model: gemini-4-neon\nReview-Waived: padded")
+            );
+        });
+    });
+}
+
+/// An engaged review is resolved, never waived; and there is nothing to waive when no review is
+/// required. Every case refuses in `pre_flight` (a dry run too) before the gate runs: the gate's
+/// marker file is absent and nothing changed.
+#[test]
+#[ignore = "slow"]
+fn a_waiver_is_refused_when_a_receipt_exists_or_no_review_is_required() {
+    let gate = "touch gate-ran; exit 0";
+    let cases: [(&str, &str, Option<ReviewVerdict>, bool); 4] = [
+        (
+            "an approved receipt",
+            "\"docs/**\"",
+            Some(ReviewVerdict::Accept),
+            false,
+        ),
+        (
+            "a blocking receipt",
+            "",
+            Some(ReviewVerdict::FixBeforeMerge),
+            false,
+        ),
+        (
+            "a stale receipt",
+            "\"docs/**\"",
+            Some(ReviewVerdict::Accept),
+            true,
+        ),
+        ("no review required", "", None, false),
+    ];
+    std::thread::scope(|s| {
+        for (name, required_on, verdict, edit_after) in cases {
+            s.spawn(move || {
+                let repo = feature_repo(&config_toml("merge", gate, required_on));
+                let root = repo.root();
+                if let Some(verdict) = verdict {
+                    approve_with(&repo, "claude-opus", "gpt-5", verdict, 1);
+                }
+                if edit_after {
+                    repo.write("docs/f.md", "edited after review\n");
+                }
+                let config = load_config(root);
+                let before = state(&repo, root);
+
+                for dry in [false, true] {
+                    let report = run_waived(root, &config, dry, None, "data only");
+
+                    assert_refused(&repo, &report, FailureReason::WaiverNotApplicable);
+                    assert_eq!(report.review_waived, None, "{name}: {report:?}");
+                    assert!(!root.join("gate-ran").exists(), "{name}: the gate ran");
+                    assert_eq!(state(&repo, root), before, "{name}");
+                }
+            });
+        }
+    });
+}
+
+/// The reason is one non-empty line without control characters; a bad one refuses in
+/// `pre_flight` before the gate, even where the waiver would otherwise apply.
+#[test]
+#[ignore = "slow"]
+fn a_waiver_reason_that_is_not_one_clean_line_is_refused_before_the_gate() {
+    let repo = waiver_repo("touch gate-ran; exit 0");
+    let root = repo.root();
+    let config = load_config(root);
+    let before = state(&repo, root);
+
+    for reason in [
+        "",
+        "  \t ",
+        "first\nsecond",
+        "first\r\nsecond",
+        "bell\u{7}",
+        "tab\there",
+    ] {
+        for dry in [false, true] {
+            let report = run_waived(root, &config, dry, None, reason);
+
+            assert_refused(&repo, &report, FailureReason::InvalidWaiver);
+            assert!(!root.join("gate-ran").exists(), "{reason:?}: the gate ran");
+            assert_eq!(state(&repo, root), before, "{reason:?}");
+        }
+    }
+}
+
+/// A dry run applies the waiver to the read-only steps only: success, the reason reported, no
+/// gate run, no ref, index or file changed.
+#[test]
+#[ignore = "slow"]
+fn a_dry_run_with_a_waiver_reports_it_and_changes_nothing() {
+    let repo = waiver_repo("touch gate-ran; exit 0");
+    let root = repo.root();
+    let before = state(&repo, root);
+
+    let report = run_waived(root, &load_config(root), true, None, "data only");
+
+    assert!(report.success, "{report:?}");
+    assert_eq!(report.review_status, Some(ReviewStatus::Required));
+    assert_eq!(report.review_waived.as_deref(), Some("data only"));
+    assert!(report.commit.is_none());
+    assert!(!root.join("gate-ran").exists());
+    assert_eq!(state(&repo, root), before);
+}
+
+/// The message check sees the exact message the commit carries, the waiver trailer included, and
+/// can reject on it before the gate; the commit carries it byte for byte.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn the_message_check_sees_the_waiver_trailer_and_the_commit_carries_it_verbatim() {
+    let repo = waiver_repo("touch gate-ran; exit 0");
+    let root = repo.root();
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+
+    let rejecting = with_message_check(&load_config(root), REJECT_WIP);
+    let refused = run_waived(root, &rejecting, false, None, "WIP shortcut");
+    assert_refused(&repo, &refused, FailureReason::MessageRejected);
+    assert!(!root.join("gate-ran").exists(), "the gate ran");
+
+    // A gate that leaves the tree alone, so the delivery can go through.
+    let repo = waiver_repo("exit 0");
+    let recording = with_message_check(
+        &load_config(repo.root()),
+        &format!("cat > '{}'", seen.display()),
+    );
+    let done = run_waived(repo.root(), &recording, false, None, "data only");
+
+    assert!(done.success, "{done:?}");
+    let received = fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        received,
+        format!("{MESSAGE}\n\nWork-Item: {ID}\nReview-Waived: data only\n")
+    );
+    let commit = done.commit.clone().unwrap_or_default();
+    assert_eq!(raw_commit_message(&repo, &commit), received);
+}
+
+/// A receipt that appears while the gate runs changes the review state a waiver was accepted
+/// for: the review check refuses with `review_changed` (with or without a message check), and no
+/// commit carries both a waiver and review trailers.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_receipt_recorded_during_the_gate_refuses_a_waived_finish_as_review_changed() {
+    for with_check in [false, true] {
+        let repo = waiver_repo("exit 0");
+        let root = repo.root();
+        // Record a receipt, keep a copy and remove it: the gate puts it back.
+        assert_eq!(
+            approve(&repo, "claude-opus", "gpt-5"),
+            ReviewStatus::Approved
+        );
+        let out = TempDir::new("core-finish-check-out");
+        let receipt = root.join(".git/kalibr/reviews/FEAT-1.json");
+        let saved = out.path().join("receipt.json");
+        assert!(fs::copy(&receipt, &saved).is_ok());
+        assert!(fs::remove_file(&receipt).is_ok());
+        let base = with_gate(
+            &load_config(root),
+            &format!("cp '{}' '{}'", saved.display(), receipt.display()),
+        );
+        let config = if with_check {
+            with_message_check(&base, "cat > /dev/null")
+        } else {
+            base
+        };
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let main = repo.git(&["rev-parse", "main"]);
+
+        let report = run_waived(root, &config, false, None, "data only");
+
+        assert_failed(
+            &report,
+            FinishStep::ReviewCheck,
+            FailureReason::ReviewChanged,
+        );
+        let hint = report.recovery_hint.clone().unwrap_or_default();
+        assert!(
+            hint.contains("without `--waive-review`") && !hint.contains("message"),
+            "with_check = {with_check}: {hint}"
+        );
+        assert_eq!(report.commit, None, "with_check = {with_check}");
+        assert_eq!(report.review_waived, None);
+        assert_eq!(report.gate.map(|g| g.passed), Some(true));
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["rev-parse", "main"]), main);
+        assert!(root.join(ITEM).exists());
+    }
 }

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Explicit, recorded waiver of a required review (`kalibr finish --waive-review "<reason>"`)**: when the review is `required` (a `[review].required_on` match and no receipt), the review check passes and the delivery commit carries `Review-Waived: <reason>`; MCP `finish_item` gains `waive_review`. Refused in `pre_flight` (also with `--dry-run`, before the gate) with `waiver_not_applicable` when a receipt exists for the base or no review is required, and with `invalid_waiver` unless the reason is one non-empty line without control characters; a receipt recorded during the gate ends in `review_changed`. `FinishReport` gains `review_waived`; `kalibr stats` / `kalibr retro` count waived deliveries in a new `waived` field, apart from reviewed and unreviewed ones.
+
 ## [0.2.2] - 2026-12-16
 
 ### Added

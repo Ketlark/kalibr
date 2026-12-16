@@ -14,13 +14,17 @@ pub const REVIEW_ROUNDS_TRAILER: &str = "Review-Rounds";
 pub const REVIEW_ISSUES_TRAILER: &str = "Review-Issues";
 pub const IMPL_THINKING_TRAILER: &str = "Impl-Thinking";
 pub const REVIEWER_THINKING_TRAILER: &str = "Reviewer-Thinking";
-pub const REVIEW_TRAILERS: [&str; 6] = [
+/// Written by `finish --waive-review` instead of the receipt's trailers: a required review that
+/// was waived, with its reason.
+pub const REVIEW_WAIVED_TRAILER: &str = "Review-Waived";
+pub const REVIEW_TRAILERS: [&str; 7] = [
     IMPL_MODEL_TRAILER,
     REVIEWER_MODEL_TRAILER,
     REVIEW_ROUNDS_TRAILER,
     REVIEW_ISSUES_TRAILER,
     IMPL_THINKING_TRAILER,
     REVIEWER_THINKING_TRAILER,
+    REVIEW_WAIVED_TRAILER,
 ];
 
 /// `true` iff `trailer` matches `^[A-Za-z0-9][A-Za-z0-9-]*$`.

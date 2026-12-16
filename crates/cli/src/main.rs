@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use kalibr_core::config::{ProjectConfig, upsert_agents_md};
 use kalibr_core::error::Error;
+use kalibr_core::finish::FinishRequest;
 use kalibr_core::metrics::{DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS};
 use kalibr_core::work_item::NewWorkItemInput;
 
@@ -120,6 +121,9 @@ configuration, not a repository)."
         /// Record `Impl-Thinking: <level>` next to `--impl-model` (refused without it).
         #[arg(long)]
         impl_thinking: Option<String>,
+        /// Waive a required review that has no receipt, recording `Review-Waived: <reason>` on the delivery commit (one non-empty line). Refused when a receipt exists or no review is required.
+        #[arg(long, value_name = "REASON")]
+        waive_review: Option<String>,
     },
     /// Show empirical delivery stats from Git trailers and numstat.
     Stats {
@@ -332,15 +336,20 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             dry_run,
             impl_model,
             impl_thinking,
-        } => Ok(finish_cmd::finish(
-            &cli.repo,
-            cli.json,
-            id,
-            message,
-            *dry_run,
-            impl_model.as_deref(),
-            impl_thinking.as_deref(),
-        )?),
+            waive_review,
+        } => {
+            // Like `git commit -m a -m b`: every `-m` is one paragraph.
+            let message = message.join("\n\n");
+            let request = FinishRequest {
+                work_item_id: id,
+                message: &message,
+                dry_run: *dry_run,
+                impl_model: impl_model.as_deref(),
+                impl_thinking: impl_thinking.as_deref(),
+                waive_review: waive_review.as_deref(),
+            };
+            Ok(finish_cmd::finish(&cli.repo, cli.json, &request)?)
+        }
         Command::Stats { days } => Ok(stats_cmd::stats(&cli.repo, cli.json, *days)?),
         Command::Retro { days } => Ok(retro_cmd::retro(&cli.repo, cli.json, *days)?),
         Command::Update { check } => Ok(update::update(cli.json, *check)?),

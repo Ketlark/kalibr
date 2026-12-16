@@ -9,7 +9,7 @@ use crate::git::process::run_git;
 use crate::git::repo::head_exists;
 use crate::git::rules::{
     IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
-    REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER, check_trailer_config,
+    REVIEW_WAIVED_TRAILER, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER, check_trailer_config,
 };
 
 /// Facts about a single first-parent commit in `<since>..HEAD`, used by `check --since`.
@@ -186,6 +186,8 @@ pub struct DeliveryLogEntry {
     pub reviewer_thinking: Option<String>,
     pub review_rounds: Option<u32>,
     pub review_issues: Vec<String>,
+    /// The `Review-Waived` reason: the lot's required review was waived, not done.
+    pub review_waived: Option<String>,
     pub numstat: Vec<NumstatEntry>,
 }
 
@@ -207,7 +209,8 @@ pub fn query_delivery_log(
          %(trailers:key={REVIEW_ROUNDS_TRAILER},valueonly,unfold,separator=%x0a)%x00\
          %(trailers:key={REVIEW_ISSUES_TRAILER},valueonly,unfold,separator=%x0a)%x00\
          %(trailers:key={IMPL_THINKING_TRAILER},valueonly,unfold,separator=%x0a)%x00\
-         %(trailers:key={REVIEWER_THINKING_TRAILER},valueonly,unfold,separator=%x0a)"
+         %(trailers:key={REVIEWER_THINKING_TRAILER},valueonly,unfold,separator=%x0a)%x00\
+         %(trailers:key={REVIEW_WAIVED_TRAILER},valueonly,unfold,separator=%x0a)"
     );
     let raw = run_numstat_log(repo_root, &format_arg, since_unix, until_unix)?;
     let mut entries = parse_delivery_log(&raw);
@@ -358,8 +361,8 @@ pub(crate) fn parse_commit_log(raw: &[u8]) -> Vec<CommitLogEntry> {
 
 /// Parse NUL-delimited `git log --numstat -z` output produced by [`query_delivery_log`].
 pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
-    // Fields: oid, timestamp, then the seven trailer fields in `query_delivery_log` order.
-    parse_log_records(raw, 9)
+    // Fields: oid, timestamp, then the eight trailer fields in `query_delivery_log` order.
+    parse_log_records(raw, 10)
         .into_iter()
         .filter_map(|record| {
             let oid = record.fields[0].trim().to_string();
@@ -384,6 +387,7 @@ pub(crate) fn parse_delivery_log(raw: &[u8]) -> Vec<DeliveryLogEntry> {
                     .and_then(|val| val.parse::<u32>().ok())
                     .filter(|&rounds| rounds >= 1),
                 review_issues: parse_review_issues(record.fields[6].as_bytes()),
+                review_waived: first(9),
                 numstat: parse_numstat_items(&record.items),
             })
         })

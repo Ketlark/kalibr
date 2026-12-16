@@ -136,6 +136,7 @@ pub fn median_f64(values: &mut [f64]) -> Option<f64> {
 struct ModelAcc {
     deliveries: u32,
     reviewed: u32,
+    waived: u32,
     first_round_accepts: u32,
     rounds: Vec<u32>,
     review_issues: BTreeMap<String, u32>,
@@ -148,7 +149,9 @@ struct ModelAcc {
 impl ModelAcc {
     fn add(&mut self, rec: &DeliveryRecord) {
         self.deliveries = self.deliveries.saturating_add(1);
-        if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
+        if rec.review_waived.is_some() {
+            self.waived = self.waived.saturating_add(1);
+        } else if rec.review_rounds.is_some() || rec.reviewer_model.is_some() {
             self.reviewed = self.reviewed.saturating_add(1);
         }
         if let Some(rounds) = rec.review_rounds {
@@ -180,6 +183,7 @@ impl ModelAcc {
             model,
             deliveries: self.deliveries,
             reviewed: self.reviewed,
+            waived: self.waived,
             first_round_accepts: self.first_round_accepts,
             median_review_rounds: median_u32(&mut self.rounds),
             prod_lines_added: self.prod_added,

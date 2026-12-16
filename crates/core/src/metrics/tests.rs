@@ -163,6 +163,7 @@ fn record(
         reviewer_thinking: None,
         review_rounds,
         review_issues: review_issues.iter().map(|s| (*s).to_string()).collect(),
+        review_waived: None,
         prod_lines_added: prod.0,
         prod_lines_deleted: prod.1,
         test_lines_added: test.0,
@@ -383,6 +384,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 model: Some("claude-opus".to_string()),
                 deliveries: 2,
                 reviewed: 2,
+                waived: 0,
                 first_round_accepts: 1,
                 median_review_rounds: Some(1.5),
                 prod_lines_added: 200,
@@ -396,6 +398,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 model: Some("gemini-4-neon".to_string()),
                 deliveries: 1,
                 reviewed: 1,
+                waived: 0,
                 first_round_accepts: 0,
                 median_review_rounds: Some(3.0),
                 prod_lines_added: 0,
@@ -409,6 +412,7 @@ fn aggregate_stats_filters_window_computes_medians_ratios_and_is_order_invariant
                 model: None,
                 deliveries: 1,
                 reviewed: 0,
+                waived: 0,
                 first_round_accepts: 0,
                 median_review_rounds: None,
                 prod_lines_added: 20,
@@ -618,6 +622,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 lane: "core".to_string(),
                 deliveries: 5,
                 reviewed: 5,
+                waived: 0,
                 first_round_accepts: 3,
                 median_review_rounds: Some(1.0),
                 first_round_accept_rate: Some(0.6),
@@ -632,6 +637,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 lane: "cli".to_string(),
                 deliveries: 1,
                 reviewed: 1,
+                waived: 0,
                 first_round_accepts: 0,
                 median_review_rounds: None,
                 first_round_accept_rate: None,
@@ -646,6 +652,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
                 lane: "cli".to_string(),
                 deliveries: 1,
                 reviewed: 0,
+                waived: 0,
                 first_round_accepts: 0,
                 median_review_rounds: None,
                 first_round_accept_rate: None,
@@ -992,4 +999,91 @@ fn a_later_delivery_commit_with_a_fix_subject_counts_as_rework() {
     // D1 is reworked by D2; D2 is not reworked by D1 (earlier) nor by itself.
     assert_eq!(found.get("oid-D1"), Some(&REWORKED));
     assert_eq!(found.get("oid-D2"), None);
+}
+
+fn waived(mut rec: DeliveryRecord, reason: &str) -> DeliveryRecord {
+    rec.review_waived = Some(reason.to_string());
+    rec
+}
+
+/// Three deliveries of one implementer: reviewed, waived, and with neither trailer. The waived
+/// one is its own bucket: it adds to `waived`, never to `reviewed`, and `deliveries` is the sum.
+fn reviewed_waived_and_plain() -> Vec<DeliveryRecord> {
+    let now = 1_750_000_000;
+    let rec = |id: &str, reviewer: Option<&str>, rounds: Option<u32>| {
+        record(
+            id,
+            now - 100,
+            "core",
+            Some("claude-opus"),
+            reviewer,
+            rounds,
+            &[],
+            (10, 0),
+            (5, 0),
+        )
+    };
+    vec![
+        rec("R-1", Some("gpt-5"), Some(1)),
+        waived(rec("W-1", None, None), "data only"),
+        rec("P-1", None, None),
+    ]
+}
+
+#[test]
+fn stats_count_a_waived_delivery_in_its_own_bucket() {
+    let report = aggregate_stats(&reviewed_waived_and_plain(), 14, 1_750_000_000);
+
+    assert_eq!(report.by_model.len(), 1, "{report:?}");
+    let row = &report.by_model[0];
+    assert_eq!((row.deliveries, row.reviewed, row.waived), (3, 1, 1));
+    // Same split under the thinking view.
+    let split = &report.by_model_thinking[0].stats;
+    assert_eq!((split.deliveries, split.reviewed, split.waived), (3, 1, 1));
+}
+
+#[test]
+fn a_delivery_with_a_waiver_is_never_also_counted_as_reviewed() {
+    // A hand-made commit with both a waiver and review trailers: the waiver wins the bucket.
+    let now = 1_750_000_000;
+    let both = waived(
+        record(
+            "B-1",
+            now - 100,
+            "core",
+            Some("claude-opus"),
+            Some("gpt-5"),
+            Some(2),
+            &[],
+            (10, 0),
+            (5, 0),
+        ),
+        "data only",
+    );
+
+    let stats = aggregate_stats(std::slice::from_ref(&both), 14, now);
+    let retro = aggregate_retro(&[both], &BTreeMap::new(), 14, now);
+
+    let row = &stats.by_model[0];
+    assert_eq!((row.deliveries, row.reviewed, row.waived), (1, 0, 1));
+    let cell = &retro.matrix[0];
+    assert_eq!((cell.deliveries, cell.reviewed, cell.waived), (1, 0, 1));
+}
+
+#[test]
+fn retro_counts_a_waived_delivery_in_its_own_bucket() {
+    let report = aggregate_retro(
+        &reviewed_waived_and_plain(),
+        &BTreeMap::new(),
+        14,
+        1_750_000_000,
+    );
+
+    assert_eq!(report.matrix.len(), 1, "{report:?}");
+    let cell = &report.matrix[0];
+    assert_eq!(
+        (cell.deliveries, cell.reviewed, cell.waived),
+        (3, 1, 1),
+        "{cell:?}"
+    );
 }

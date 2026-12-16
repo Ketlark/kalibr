@@ -44,6 +44,8 @@ fn reasons_and_methods_serialize_in_snake_case() {
         (R::InvalidMessage, "invalid_message"),
         (R::TrailerInMessage, "trailer_in_message"),
         (R::InvalidAttribution, "invalid_attribution"),
+        (R::InvalidWaiver, "invalid_waiver"),
+        (R::WaiverNotApplicable, "waiver_not_applicable"),
         (R::GateNotConfigured, "gate_not_configured"),
         (R::WorkItemUnavailable, "work_item_unavailable"),
         (R::HeadUnavailable, "head_unavailable"),
@@ -221,6 +223,14 @@ fn reserved_trailer_injection_catches_delivery_and_review_trailers() {
             "feat: x\n\n\treviewer-thinking: max",
             Some((3, "Reviewer-Thinking")),
         ),
+        (
+            "feat: x\n\nReview-Waived: no logic",
+            Some((3, "Review-Waived")),
+        ),
+        (
+            "feat: x\n\n  review-waived : data only",
+            Some((3, "Review-Waived")),
+        ),
         ("feat: x\n\nThe Impl-Model: trailer is added later", None),
     ] {
         assert_eq!(
@@ -346,7 +356,7 @@ const OLD: &str = "1111111";
 const TREE: &str = "2222222";
 
 fn verify(log: &str) -> std::result::Result<(), String> {
-    verify_delivery_commit(log, "Work-Item", "FEAT-1", OLD, TREE)
+    verify_delivery_commit(log, "Work-Item", "FEAT-1", OLD, TREE, None)
 }
 
 #[test]
@@ -420,4 +430,86 @@ fn only_gitlink_entries_of_the_raw_diff_are_submodule_changes() {
         Vec::<String>::new()
     );
     assert_eq!(submodule_changes(""), Vec::<String>::new());
+}
+
+#[test]
+fn a_waiver_reason_is_one_non_empty_line_without_control_characters() {
+    for ok in [
+        "data only, no new logic",
+        "  padded  ",
+        "règle: données seules — pas de logique",
+        "a: b: c",
+    ] {
+        assert_eq!(check_waiver_reason(ok), Ok(()), "{ok:?}");
+    }
+    for (bad, expected) in [
+        ("", "empty"),
+        (" \t ", "empty"),
+        ("one\ntwo", "control"),
+        ("one\r\ntwo", "control"),
+        ("tab\there", "control"),
+        ("bell\u{7}", "control"),
+        ("esc\u{1b}[0m", "control"),
+        ("nul\0", "control"),
+    ] {
+        match check_waiver_reason(bad) {
+            Err(problem) => assert!(
+                problem.contains(expected),
+                "{bad:?}: `{problem}` should mention `{expected}`"
+            ),
+            Ok(()) => panic!("{bad:?} must be rejected"),
+        }
+    }
+}
+
+#[test]
+fn the_waiver_trailer_closes_the_trailer_paragraph_after_the_attribution() {
+    let build = |review: Option<&ReviewTrailers>, model, thinking| {
+        with_waiver(
+            build_commit_message("feat(core): x", "Work-Item", "A-1", review, model, thinking),
+            Some("data only"),
+        )
+    };
+    assert_eq!(
+        build(None, None, None),
+        "feat(core): x\n\nWork-Item: A-1\nReview-Waived: data only\n"
+    );
+    assert_eq!(
+        build(None, Some("gemini-4-neon"), Some("high")),
+        "feat(core): x\n\nWork-Item: A-1\nImpl-Model: gemini-4-neon\nImpl-Thinking: high\nReview-Waived: data only\n"
+    );
+    assert_eq!(
+        with_waiver("m\n\nWork-Item: A-1\n".to_string(), None),
+        "m\n\nWork-Item: A-1\n"
+    );
+}
+
+#[test]
+fn a_waived_delivery_commit_carries_exactly_the_requested_waiver() {
+    let verify_waived = |log: &str, waived: Option<&str>| {
+        verify_delivery_commit(log, "Work-Item", "FEAT-1", OLD, TREE, waived)
+    };
+    let head = format!("abc123\n{OLD}\n{TREE}\nFEAT-1\n");
+    assert_eq!(
+        verify_waived(&format!("{head}\0data only\n"), Some("data only")),
+        Ok(())
+    );
+    assert_eq!(verify_waived(&format!("{head}\0\n"), None), Ok(()));
+    assert_eq!(verify_waived(&head, None), Ok(()));
+    for (log, waived) in [
+        // A hook or setting dropped or rewrote the trailer.
+        (format!("{head}\0\n"), Some("data only")),
+        (format!("{head}\0other\n"), Some("data only")),
+        // A waiver nobody asked for, or a second one.
+        (format!("{head}\0data only\n"), None),
+        (format!("{head}\0data only\ndata only\n"), Some("data only")),
+    ] {
+        match verify_waived(&log, waived) {
+            Err(problem) => assert!(
+                problem.contains("Review-Waived") && problem.contains("abc123"),
+                "{log:?}: `{problem}`"
+            ),
+            Ok(()) => panic!("{log:?} / {waived:?} must be rejected"),
+        }
+    }
 }

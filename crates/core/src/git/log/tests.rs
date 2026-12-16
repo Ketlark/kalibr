@@ -45,13 +45,13 @@ fn parses_delivery_log_with_review_trailers_and_numstat_including_binary() {
     assert!(parse_delivery_log(b"").is_empty());
 
     let raw = concat!(
-        "\01111111111111111111111111111111111111111\01700000100\0CORE-1\x1fx\n CORE-9 \0claude-opus\0gpt-5\02\0tests, bug , tests\0high\0medium\0",
+        "\01111111111111111111111111111111111111111\01700000100\0CORE-1\x1fx\n CORE-9 \0claude-opus\0gpt-5\02\0tests, bug , tests\0high\0medium\0\0",
         // Control bytes in a path (`0x1e`, `0x1f`) stay inside the numstat item.
         "\n12\t3\tsrc/li\x1eb\x1f.rs\0-\t-\tassets/logo.png\00\t15\tdocs/work-items/CORE-1.md\0",
-        "\02222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0\0\0",
+        "\02222222222222222222222222222222222222222\01700000200\0CORE-2\0\0\0\0\0\0\0\0",
         "\n5\t0\ttests/a.rs\0",
         // Invalid rounds (0 or non-numeric) becomes None; empty diff stays empty.
-        "\03333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\nspec_drift\0low\0\0",
+        "\03333333333333333333333333333333333333333\01700000300\0CORE-3\0m1\0m2\00\0scope\nspec_drift\0low\0\0data only: manual\0",
     );
     assert_eq!(
         parse_delivery_log(raw.as_bytes()),
@@ -66,6 +66,7 @@ fn parses_delivery_log_with_review_trailers_and_numstat_including_binary() {
                 reviewer_thinking: Some("medium".to_string()),
                 review_rounds: Some(2),
                 review_issues: vec!["bug".to_string(), "tests".to_string()],
+                review_waived: None,
                 numstat: vec![
                     NumstatEntry {
                         added: 12,
@@ -94,6 +95,7 @@ fn parses_delivery_log_with_review_trailers_and_numstat_including_binary() {
                 reviewer_thinking: None,
                 review_rounds: None,
                 review_issues: vec![],
+                review_waived: None,
                 numstat: vec![NumstatEntry {
                     added: 5,
                     deleted: 0,
@@ -110,6 +112,7 @@ fn parses_delivery_log_with_review_trailers_and_numstat_including_binary() {
                 reviewer_thinking: None,
                 review_rounds: None,
                 review_issues: vec!["scope".to_string(), "spec_drift".to_string()],
+                review_waived: Some("data only: manual".to_string()),
                 numstat: vec![],
             },
         ]

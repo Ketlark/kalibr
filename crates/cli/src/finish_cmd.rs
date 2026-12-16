@@ -12,26 +12,9 @@ use crate::output::{Envelope, write_err_line, write_json, write_line};
 /// a computed result: in `--json` mode it is still an `ok: true` envelope with
 /// `data.success = false`. `Err` (an `ok: false` envelope) is reserved for problems before the
 /// state machine can run: configuration, not a repository, not a worktree top-level.
-pub fn finish(
-    repo: &Path,
-    json: bool,
-    work_item_id: &str,
-    messages: &[String],
-    dry_run: bool,
-    impl_model: Option<&str>,
-    impl_thinking: Option<&str>,
-) -> Result<ExitCode> {
+pub fn finish(repo: &Path, json: bool, request: &FinishRequest) -> Result<ExitCode> {
     let config = ProjectConfig::load(repo)?;
-    // Like `git commit -m a -m b`: every `-m` is one paragraph.
-    let message = messages.join("\n\n");
-    let request = FinishRequest {
-        work_item_id,
-        message: &message,
-        dry_run,
-        impl_model,
-        impl_thinking,
-    };
-    let report = run_finish(repo, &config, &request, gate_output(json))?;
+    let report = run_finish(repo, &config, request, gate_output(json))?;
 
     if json {
         write_json(&Envelope::ok(&report));

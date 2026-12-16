@@ -1,14 +1,14 @@
 use std::path::Path;
 
 use crate::gate::{GateItem, run_gate_for_item};
-use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
+use crate::git::{GitRun, REVIEW_WAIVED_TRAILER, ScratchDir, git_paths, git_run, shell_quote};
 use crate::review::{
     Pinned, ReviewReport, ReviewRequirement, ReviewStatus, WorkTreeSnapshot, check_review_policy_in,
 };
 
 use super::validate::{
     Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
-    verify_delivery_commit,
+    verify_delivery_commit, with_waiver,
 };
 use super::{FailureReason as R, Run, StepResult, short};
 
@@ -201,15 +201,18 @@ impl Run {
     }
 
     /// The delivery commit message for `review`, the trailers of the current accepted receipt
-    /// (if any): what `PreFlight` hands to the message check and `Commit` commits.
+    /// (if any), then the waiver if one was accepted: what `PreFlight` hands to the message check and `Commit` commits.
     pub(super) fn delivery_message(&self, review: Option<&ReviewTrailers>) -> String {
-        build_commit_message(
-            &self.message,
-            &self.config.trailer,
-            &self.work_item,
-            review,
-            self.impl_model.as_deref(),
-            self.impl_thinking.as_deref(),
+        with_waiver(
+            build_commit_message(
+                &self.message,
+                &self.config.trailer,
+                &self.work_item,
+                review,
+                self.impl_model.as_deref(),
+                self.impl_thinking.as_deref(),
+            ),
+            self.waiver.as_deref(),
         )
     }
 
@@ -224,6 +227,20 @@ impl Run {
         let report = self.review_of(candidate)?;
         self.review_status = Some(report.status);
         self.review_trailers = review_trailers(&report);
+        // `PreFlight` accepted the waiver for a required review without a receipt; any other
+        // state now (a receipt appeared) is a changed review, never a waived one.
+        if self.waiver.is_some() && report.status != ReviewStatus::Required {
+            return Err(Failure::new(
+                R::ReviewChanged,
+                format!(
+                    "the review changed since pre_flight: it is now `{}`, no longer a required review without a receipt, so the waiver no longer applies",
+                    report.status.as_str()
+                ),
+            )
+            .with_hint(
+                "a review receipt was recorded while the gate ran, so the waiver no longer applies: finish again without `--waive-review` (the receipt now decides); nothing was committed",
+            ));
+        }
         // The message the check accepted must still be the one that is committed.
         if let Some(checked) = &self.checked_message
             && *checked != self.delivery_message(self.review_trailers.as_ref())
@@ -234,6 +251,10 @@ impl Run {
             ));
         }
         let status = report.status.as_str();
+        if let Some(reason) = self.waiver.clone() {
+            self.review_waived = Some(reason.clone());
+            return Ok(format!("review {status}, waived: {reason}"));
+        }
         if !report.status.is_satisfied() {
             let item = &self.work_item;
             let why = match report.required_by {
@@ -297,7 +318,7 @@ impl Run {
         }
 
         let format = format!(
-            "--format=%H%n%P%n%T%n%(trailers:key={},valueonly,unfold)",
+            "--format=%H%n%P%n%T%n%(trailers:key={},valueonly,unfold)%x00%(trailers:key={REVIEW_WAIVED_TRAILER},valueonly,unfold)",
             self.config.trailer
         );
         let log = self.git_ok(&["log", "-1", &format])?;
@@ -309,6 +330,7 @@ impl Run {
             &self.work_item,
             &self.head_oid,
             &self.expected_tree,
+            self.review_waived.as_deref(),
         );
         if let Err(problem) = checked {
             let place = if self.head_ref == self.base_ref {

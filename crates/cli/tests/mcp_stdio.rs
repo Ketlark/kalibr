@@ -500,6 +500,24 @@ fn bad_input_and_a_failing_gate_are_answered_and_never_end_the_session() {
     assert_eq!(payload(&refused)["gate"], Value::Null);
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 
+    // `waive_review` reaches the core: a malformed reason is refused in pre_flight, a valid one
+    // passes the required review (it has no receipt) and only the failing gate stops it.
+    let malformed = session.call(
+        "finish_item",
+        json!({ "id": ID, "message": MESSAGE, "waive_review": "two\nlines" }),
+    );
+    assert_eq!(malformed["isError"], true, "{malformed}");
+    assert_eq!(payload(&malformed)["reason"], "invalid_waiver");
+    assert_eq!(payload(&malformed)["failed_step"], "pre_flight");
+    assert_eq!(payload(&malformed)["gate"], Value::Null);
+    let waived = session.call(
+        "finish_item",
+        json!({ "id": ID, "message": MESSAGE, "waive_review": "data only" }),
+    );
+    assert_eq!(payload(&waived)["reason"], "gate_failed");
+    assert_eq!(payload(&waived)["failed_step"], "gate");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+
     // finish_item reports the failed gate as a computed failure, the repository untouched.
     let finish = session.call("finish_item", json!({ "id": ID, "message": MESSAGE }));
     assert_eq!(finish["isError"], true);

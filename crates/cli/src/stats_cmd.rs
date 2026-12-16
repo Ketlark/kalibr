@@ -96,8 +96,8 @@ fn has_level<'a>(mut levels: impl Iterator<Item = &'a Option<String>>) -> bool {
 
 fn model_header() -> String {
     format!(
-        "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
-        "model", "del", "rev", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p", "issues"
+        "  {:<24} {:>4} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+        "model", "del", "rev", "waiv", "1st", "med-r", "prod(+/-)", "test(+/-)", "t/p", "issues"
     )
 }
 
@@ -120,8 +120,17 @@ fn model_line(name: &str, row: &ModelStats) -> String {
             .join(",")
     };
     format!(
-        "  {:<24} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
-        name, row.deliveries, row.reviewed, row.first_round_accepts, med, prod, test, ratio, issues
+        "  {:<24} {:>4} {:>4} {:>4} {:>4} {:>6} {:>13} {:>13} {:>6}  {}",
+        name,
+        row.deliveries,
+        row.reviewed,
+        row.waived,
+        row.first_round_accepts,
+        med,
+        prod,
+        test,
+        ratio,
+        issues
     )
 }
 

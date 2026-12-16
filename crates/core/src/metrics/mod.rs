@@ -63,6 +63,9 @@ pub struct DeliveryRecord {
     pub review_rounds: Option<u32>,
     #[serde(default)]
     pub review_issues: Vec<String>,
+    /// The `Review-Waived` reason; the delivery counts as waived.
+    #[serde(default)]
+    pub review_waived: Option<String>,
     pub prod_lines_added: u32,
     pub prod_lines_deleted: u32,
     pub test_lines_added: u32,
@@ -83,6 +86,9 @@ pub struct ModelStats {
     pub model: Option<String>,
     pub deliveries: u32,
     pub reviewed: u32,
+    /// Deliveries whose required review was waived (`Review-Waived`): neither reviewed nor
+    /// unreviewed.
+    pub waived: u32,
     pub first_round_accepts: u32,
     /// Median `review_rounds` among reviewed deliveries, or `None` when none carry rounds.
     pub median_review_rounds: Option<f64>,
@@ -222,6 +228,7 @@ fn collect_deliveries_at_root(
             reviewer_thinking: entry.reviewer_thinking,
             review_rounds: entry.review_rounds,
             review_issues: entry.review_issues,
+            review_waived: entry.review_waived,
             prod_lines_added: counts.prod_added,
             prod_lines_deleted: counts.prod_deleted,
             test_lines_added: counts.test_added,
