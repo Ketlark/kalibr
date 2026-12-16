@@ -27,3 +27,6 @@ install-path = "CARGO_HOME"
 hosting = "github"
 # Whether to install an updater program
 install-updater = true
+# release.yml is generated, then edited by hand: the host job stages its release files from its
+# first artifact fetch (see the "Stage release files" step)
+allow-dirty = ["ci"]
