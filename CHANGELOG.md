@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-16
+
+### Added
+- **Message check before the gate (`[commit].message_check`)**: an optional shell command in `.delivery.toml` that `kalibr finish` runs in `pre_flight`, with the exact delivery message (attribution and review trailers included) on stdin. A non-zero exit refuses the delivery with `message_rejected` before the gate and before any write; `--dry-run` runs it too, and the report gains a `message_check` key. If a review recorded during the gate changes the message, `finish` refuses with `review_changed`. An unknown key or a blank command in `[commit]` is `config_invalid`.
+- **Work item passed to the gate**: when `kalibr finish` runs the gate it sets `KALIBR_WORK_ITEM` (the item id) and `KALIBR_WORK_ITEM_PATH` (its file, relative to the repository root); a gate run by `kalibr gate` gets neither, even when the calling shell has them.
+
+### Changed
+- **Dirty base refused in `pre_flight`**: a dirty worktree holding the base branch is refused with `integrate_target_dirty` before the gate and in `--dry-run`, instead of after the gate and the delivery commit. `integrate` keeps the same check, through the same status query.
+- **Verbatim delivery commits**: the delivery commit is made with `--cleanup=verbatim`, so it carries the checked message byte for byte whatever `commit.cleanup` says.
+- **Review trailers only from a satisfying review**: a current accepted receipt that does not satisfy the review policy (same model family) no longer adds review trailers; the `--impl-model` attribution applies instead.
+
 ## [0.2.1] - 2026-12-15
 
 ### Added

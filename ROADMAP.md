@@ -6,6 +6,12 @@ The roadmap *is* the backlog: run `kalibr board` in this repository for the live
 
 See [`CHANGELOG.md`](CHANGELOG.md) for full release notes.
 
+### 0.2.2 (2026-12-16)
+
+- **Message check**: `[commit].message_check` checks the exact delivery message in `pre_flight`, before the gate (`message_rejected`, `review_changed`); delivery commits are verbatim.
+- **Earlier refusals**: a dirty base worktree is refused in `pre_flight` and `--dry-run`, before the gate.
+- **Item-aware gate**: `KALIBR_WORK_ITEM` and `KALIBR_WORK_ITEM_PATH` reach the gate run by `finish`.
+
 ### 0.2.1 (2026-12-15)
 
 - **Attribution without a review**: `kalibr finish --impl-model / --impl-thinking` and MCP `finish_item` attach `Impl-Model` / `Impl-Thinking` to unreviewed deliveries (while an accepted review receipt takes precedence), so `stats` and `retro` cover deliveries outside `[review].required_on`.
