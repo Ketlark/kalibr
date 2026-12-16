@@ -2095,3 +2095,159 @@ fn a_review_recorded_during_the_gate_is_refused_as_review_changed() {
     assert_eq!(repo.git(&["rev-parse", "main"]), main);
     assert!(root.join(ITEM).exists());
 }
+
+// ----- work item `paths` ---------------------------------------------------------------------
+
+/// Commit the item file alone (`git add` of it, then a plain commit), leaving every other
+/// change of the working tree uncommitted.
+fn commit_item_only(repo: &TempRepo, message: &str) {
+    repo.git(&["add", ITEM]);
+    repo.git(&[
+        "-c",
+        "user.name=Kalibr Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    ]);
+}
+
+/// A changed path outside the item's `paths` refuses in `PreFlight`, before the gate and also in
+/// a dry run, naming every offender (more than the three a summary would show): new files, a
+/// deleted file, and two renames (both names count: the new one is the offender of the first,
+/// the old one of the second). Paths the globs allow, `**` included, are not named. Extending
+/// `paths` in the committed item delivers the same tree, the stray changes included.
+#[test]
+#[ignore = "slow"]
+fn a_change_outside_the_item_paths_is_refused_until_the_paths_are_extended() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let root = repo.root();
+    repo.write_item(
+        ID,
+        "paths = [\"docs/f.md\", \"crates/core/**\"]\n",
+        "Body\n",
+    );
+    repo.commit_all("chore: declare the paths of the item");
+    repo.write("docs/f.md", "edited inside\n");
+    repo.write("crates/core/deep/b.rs", "inside by **\n");
+    repo.write("docs/stray.md", "stray\n");
+    repo.write("docs/stray2.md", "stray\n");
+    assert!(fs::remove_file(root.join(".gitignore")).is_ok());
+    // inside -> outside: the new name is the offender.
+    assert!(fs::rename(root.join("crates/core/a.rs"), root.join("docs/moved.rs")).is_ok());
+    // outside -> inside: the old name is the offender.
+    assert!(fs::rename(root.join("docs/x.md"), root.join("crates/core/x.rs")).is_ok());
+    let before = state(&repo, root);
+
+    for dry in [false, true] {
+        let report = run_with(root, &load_config(root), ID, MESSAGE, dry);
+
+        assert_refused(&repo, &report, FailureReason::PathOutsideItem);
+        for offender in [
+            "docs/stray.md",
+            "docs/stray2.md",
+            ".gitignore",
+            "docs/moved.rs",
+            "docs/x.md",
+        ] {
+            assert!(report.message.contains(offender), "{}", report.message);
+        }
+        for allowed in [
+            "docs/f.md",
+            "crates/core/deep/b.rs",
+            "crates/core/a.rs",
+            "crates/core/x.rs",
+        ] {
+            assert!(!report.message.contains(allowed), "{}", report.message);
+        }
+        let hint = report.recovery_hint.clone().unwrap_or_default();
+        assert!(hint.contains("`paths`"), "{hint}");
+        assert_eq!(state(&repo, root), before);
+    }
+
+    repo.write_item(
+        ID,
+        "paths = [\"docs/f.md\", \"crates/core/**\", \"docs/**\", \".gitignore\"]\n",
+        "Body\n",
+    );
+    commit_item_only(&repo, "chore: extend the paths of the item");
+    let done = run_in(root, false);
+
+    assert!(done.success, "{done:?}");
+    assert_delivered(root);
+    let commit = done.commit.clone().unwrap_or_default();
+    let changes = repo.git(&["diff-tree", "-r", "--no-renames", "--name-only", &commit]);
+    assert!(changes.contains("docs/stray.md"), "{changes}");
+}
+
+/// The whole lot is checked, not only what the delivery commit adds: a path outside `paths`
+/// that is already committed on the branch (a WIP commit, or the `partially_staged` hint
+/// followed) is refused too, and only it is named.
+#[test]
+#[ignore = "slow"]
+fn a_path_committed_on_the_branch_outside_the_item_paths_is_refused() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    // `docs/f.md` was committed on `feature` by the fixture.
+    repo.write_item(ID, "paths = [\"docs/new.md\"]\n", "Body\n");
+    repo.commit_all("chore: declare the paths of the item");
+    repo.write("docs/new.md", "new\n");
+
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::PathOutsideItem);
+
+    assert!(report.message.contains("docs/f.md"), "{}", report.message);
+    assert!(
+        !report.message.contains("docs/new.md"),
+        "{}",
+        report.message
+    );
+}
+
+/// With `paths` declared, a lot whose every path (committed on the branch or not) is declared
+/// delivers: the item's own removal and edit are never counted against its `paths`.
+#[test]
+#[ignore = "slow"]
+fn a_lot_entirely_inside_the_item_paths_delivers() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.write_item(ID, "paths = [\"docs/f.md\", \"docs/new.md\"]\n", "Body\n");
+    repo.commit_all("chore: declare the paths of the item");
+    repo.write("docs/new.md", "new\n");
+
+    let done = run_in(repo.root(), false);
+
+    assert!(done.success, "{done:?}");
+    assert_delivered(repo.root());
+}
+
+/// `paths` are read from the item as committed: a symlinked item has no committed content to
+/// read (its blob is the link target), so finish refuses it instead of trusting an uncommitted
+/// edit of the target, which here would widen `paths` to cover a stray file.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn paths_are_read_from_the_committed_item_never_the_working_tree() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let root = repo.root();
+    let committed = fs::read_to_string(root.join(ITEM)).unwrap_or_default();
+    let narrow = committed.replacen("+++\n\n", "paths = [\"docs/f.md\"]\n+++\n\n", 1);
+    assert!(narrow.contains("paths = "), "{narrow}");
+    repo.write("docs/real/FEAT-1.md", &narrow);
+    assert!(fs::remove_file(root.join(ITEM)).is_ok());
+    assert!(std::os::unix::fs::symlink("../real/FEAT-1.md", root.join(ITEM)).is_ok());
+    repo.commit_all("chore: symlink the item");
+    repo.write(
+        "docs/real/FEAT-1.md",
+        &narrow.replace("[\"docs/f.md\"]", "[\"docs/**\"]"),
+    );
+    repo.write("docs/stray.md", "stray\n");
+
+    let report = assert_refused_unchanged(&repo, ID, FailureReason::WorkItemUnavailable);
+    assert!(
+        report.message.contains("not a regular file") && report.message.contains("symlink"),
+        "{}",
+        report.message
+    );
+    let hint = report.recovery_hint.clone().unwrap_or_default();
+    assert!(hint.contains("regular committed file"), "{hint}");
+}

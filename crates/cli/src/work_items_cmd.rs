@@ -134,6 +134,13 @@ pub fn show(repo: &Path, json: bool, id: &str) -> Result<()> {
     if !item.meta.source.is_empty() {
         write_line(&format!("source: {}", item.meta.source.join(", ")));
     }
+    if let Some(paths) = &item.meta.paths {
+        if paths.is_empty() {
+            write_line("paths: (item file only)");
+        } else {
+            write_line(&format!("paths: {}", paths.join(", ")));
+        }
+    }
     write_line("");
     write_line(item.body.trim_end());
     Ok(())

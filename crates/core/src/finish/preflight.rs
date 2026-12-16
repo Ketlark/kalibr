@@ -1,7 +1,10 @@
+use std::path::Path;
+
 use crate::config::FinishMode;
 use crate::gate::run_shell_with_stdin;
+use crate::git::read_git_blobs;
 use crate::review::{WorkTreeSnapshot, check_impl_attribution};
-use crate::work_item::{Board, portable_path};
+use crate::work_item::{Board, parse_work_item, paths_outside, portable_path};
 
 use super::steps::review_trailers;
 use super::validate::{
@@ -107,6 +110,7 @@ impl Run {
             self.check_base_worktree()?;
         }
         self.capture_candidate()?;
+        self.check_item_paths()?;
         self.check_message()?;
         Ok(format!(
             "branch `{}` at {} contains `{}`; the delivery commit changes {} path(s)",
@@ -134,6 +138,56 @@ impl Run {
                 Err(Failure::new(R::IntegrateTargetDirty, why).with_hint(hint))
             }
         }
+    }
+
+    /// The item's `paths`, read from the item as committed (`HEAD:<item>`, never the working
+    /// tree), when it declares them: every path of the lot must match one of them. The lot is
+    /// what the review sees, `base..candidate`, so a path committed earlier on the branch counts
+    /// as much as an uncommitted one; a deletion and both names of a rename are changed paths,
+    /// and the item file itself is always allowed.
+    fn check_item_paths(&self) -> Result<(), Failure> {
+        let spec = format!("HEAD:{}", self.item_path);
+        let blob = read_git_blobs(&self.top, std::slice::from_ref(&spec))
+            .map_err(|e| Failure::git(&e))?
+            .into_iter()
+            .next()
+            .flatten();
+        let unavailable = |why: String| {
+            Failure::new(
+                R::WorkItemUnavailable,
+                format!(
+                    "`{}` as committed in HEAD cannot be read: {why}",
+                    self.item_path
+                ),
+            )
+        };
+        let raw = blob
+            .ok_or_else(|| unavailable("it is not a file".into()))
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|_| unavailable("not UTF-8".into()))
+            })?;
+        let (meta, _) = parse_work_item(Path::new(&self.item_path), &raw)
+            .map_err(|e| unavailable(e.to_string()))?;
+        let Some(globs) = meta.paths else {
+            return Ok(());
+        };
+        let Some(candidate) = self.candidate.as_ref() else {
+            return Err(Failure::new(
+                R::ReviewUnavailable,
+                "the working tree was not loaded",
+            ));
+        };
+        let lot = candidate
+            .changed_paths(&self.base_oid)
+            .map_err(|e| Failure::git(&e))?;
+        let outside = paths_outside(&globs, &self.item_path, &lot);
+        ensure(outside.is_empty(), R::PathOutsideItem, || {
+            format!(
+                "changed paths outside the `paths` of `{}`: {}",
+                self.work_item,
+                outside.join(", ")
+            )
+        })
     }
 
     /// `[commit].message_check`, when configured, on the exact message the delivery commit will
@@ -240,14 +294,25 @@ impl Run {
         Ok(submodule_changes(&raw))
     }
 
-    /// The item is deleted *as committed*: it must be in `HEAD` (an ignored untracked file
-    /// would pass the snapshot) and no clean filter may make an edit look unmodified.
+    /// The item is deleted *as committed*: it must be a regular file in `HEAD` (an ignored
+    /// untracked file would pass the snapshot, and a symlink has no committed content to read)
+    /// and no clean filter may make an edit look unmodified.
     fn check_item_file(&self) -> Result<(), Failure> {
         let item = &self.item_path;
-        let tracked = self.git(&["rev-parse", "--verify", "--quiet", &format!("HEAD:{item}")])?;
-        ensure(tracked.success(), R::WorkItemModified, || {
-            format!("`{item}` is not tracked in HEAD: commit it first")
-        })?;
+        let entry = self.git_ok(&["ls-tree", "-z", "HEAD", "--", item])?;
+        let Some(mode) = entry.split(' ').next().filter(|mode| !mode.is_empty()) else {
+            return Err(Failure::new(
+                R::WorkItemModified,
+                format!("`{item}` is not tracked in HEAD: commit it first"),
+            ));
+        };
+        if !matches!(mode, "100644" | "100755") {
+            let why = format!(
+                "`{item}` is not a regular file in HEAD (mode {mode}, a symlink for 120000): finish reads and deletes the item as committed"
+            );
+            return Err(Failure::new(R::WorkItemUnavailable, why)
+                .with_hint("make the item a regular committed file (replace the symlink by the file itself and commit it), then finish again; nothing was changed"));
+        }
         let attr = self.git_ok(&["check-attr", "filter", "--", item])?;
         let filter = attr.trim().rsplit(": ").next().unwrap_or_default();
         ensure(

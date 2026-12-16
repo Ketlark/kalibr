@@ -1688,6 +1688,7 @@ fn guard_4_negative_fixtures_catch_cycles_and_parse_errors() {
                 lane: "core".to_string(),
                 depends_on: vec!["LOOP-1".to_string()],
                 source: Vec::new(),
+                paths: None,
             },
             body: String::new(),
             path: PathBuf::from("docs/work-items/LOOP-1.md"),

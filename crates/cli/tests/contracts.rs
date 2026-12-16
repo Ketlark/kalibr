@@ -279,6 +279,7 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
             "depends_on",
             "id",
             "lane",
+            "paths",
             "priority",
             "rank",
             "source",
@@ -292,6 +293,9 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
     require_str(&meta_ctx, meta, "lane")?;
     require_str_array(&meta_ctx, meta, "depends_on")?;
     require_str_array(&meta_ctx, meta, "source")?;
+    if meta.get("paths").is_some_and(|paths| !paths.is_null()) {
+        require_str_array(&meta_ctx, meta, "paths")?;
+    }
 
     Ok(())
 }
@@ -1148,7 +1152,11 @@ required_on = ["crates/core/**"]
 "#,
     );
     repo.write_item("A", "rank = 1\n", "Body A\n");
-    repo.write_item("B", "rank = 2\ndepends_on = [\"A\"]\n", "Body B\n");
+    repo.write_item(
+        "B",
+        "rank = 2\ndepends_on = [\"A\"]\npaths = [\"docs/**\"]\n",
+        "Body B\n",
+    );
     // Deferred by intent: on the board with `state = "ready"`, never offered by `ready`.
     repo.write_item("L", "priority = \"later\"\nrank = 3\n", "Body L\n");
 
@@ -1244,6 +1252,11 @@ required_on = ["crates/core/**"]
     // Forward slashes on every OS (`portable_path`, docs/architecture.md): never platform-native.
     assert_eq!(show_json["data"]["path"], "docs/work-items/B.md");
     assert_eq!(show_json["data"]["state"], "blocked");
+    assert_eq!(
+        show_json["data"]["meta"]["paths"],
+        serde_json::json!(["docs/**"])
+    );
+    assert_eq!(board_json["data"]["items"][2]["meta"]["paths"], Value::Null);
 
     assert!(!err_out.status.success(), "show NOPE should fail");
     let err_json = parse_json(&err_out, &["--json", "show", "NOPE"]);
@@ -1514,7 +1527,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "rank": 1,
             "lane": "core",
             "depends_on": [],
-            "source": []
+            "source": [],
+            "paths": null
         },
         "body": "Body",
         "path": "docs/work-items/A.md",
@@ -1522,6 +1536,30 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         "unmet_dependencies": [],
         "delivered_commit": null
     });
+
+    assert_eq!(check_work_item_contract("show.data", &valid_item), Ok(()));
+
+    // `meta.paths` is null or an array of strings, and always present.
+    for (paths, fragment) in [
+        (Some(json!("docs/**")), "array"),
+        (Some(json!(["docs/**", 3])), "strings"),
+        (None, "removed"),
+    ] {
+        let mut item = valid_item.clone();
+        match &paths {
+            Some(value) => item["meta"]["paths"] = value.clone(),
+            None => {
+                item["meta"]
+                    .as_object_mut()
+                    .map(|meta| meta.remove("paths"));
+            }
+        }
+        let res = check_work_item_contract("show.data", &item);
+        assert!(
+            matches!(&res, Err(msg) if msg.contains("paths") && msg.contains(fragment)),
+            "{paths:?}: {res:?}"
+        );
+    }
 
     // `delivered_commit` must be a full oid exactly when the item is delivered.
     for (state, commit) in [
@@ -1613,7 +1651,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "rank": 1,
                 "lane": "core",
                 "depends_on": [],
-                "source": []
+                "source": [],
+                "paths": null
             },
             "body": "Body",
             "path": "docs\\work-items\\A.md",

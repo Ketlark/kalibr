@@ -531,3 +531,29 @@ fn show_of_a_delivered_item_prints_its_historical_fiche() {
     let open_text = kalibr(&repo, &["show", "B"]);
     assert!(!String::from_utf8_lossy(&open_text.stdout).contains("delivered_commit"));
 }
+
+/// Human `show` prints the declared `paths` (an empty list as plain words, not an empty value),
+/// and nothing for an item that declares none.
+#[test]
+fn show_prints_the_declared_item_paths() {
+    let repo = seeded();
+    repo.write_item("P1", "paths = [\"docs/**\", \"a.rs\"]\n", "Body\n");
+    repo.write_item("P0", "paths = []\n", "Body\n");
+    let text = |id: &str| {
+        let out = kalibr(&repo, &["show", id]);
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    assert!(
+        text("P1").contains("paths: docs/**, a.rs\n"),
+        "{}",
+        text("P1")
+    );
+    assert!(
+        text("P0").contains("paths: (item file only)\n"),
+        "{}",
+        text("P0")
+    );
+    assert!(!text("A").contains("paths"), "{}", text("A"));
+}

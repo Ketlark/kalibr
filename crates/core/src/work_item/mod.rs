@@ -1,5 +1,6 @@
 mod board;
 mod parse;
+mod paths;
 mod store;
 
 use std::fmt;
@@ -10,6 +11,7 @@ use thiserror::Error;
 
 pub use board::Board;
 pub use parse::{parse_work_item, portable_path, work_items_dir_problem};
+pub use paths::{path_glob_problem, paths_outside};
 pub use store::{NewWorkItemInput, create_work_item, delivered_ids};
 
 #[derive(Debug, Error)]
@@ -109,6 +111,10 @@ pub struct WorkItemMeta {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub source: Vec<String>,
+    /// Globs (same syntax as `[review].required_on`) of the paths this item may change. `None`
+    /// (key absent): no restriction; `Some(globs)`: `finish` refuses a change outside them.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
 }
 
 fn default_lane() -> String {

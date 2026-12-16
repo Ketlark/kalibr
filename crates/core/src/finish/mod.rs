@@ -131,6 +131,8 @@ pub enum FailureReason {
     PartiallyStaged,
     /// Uncommitted changes on the base branch.
     DirtyWorkingTree,
+    /// The work item declares `paths` and a changed path matches none of them.
+    PathOutsideItem,
     BehindBase,
     RemoteUnavailable,
     /// `[commit].message_check` exited non-zero (or could not run) on the delivery message.

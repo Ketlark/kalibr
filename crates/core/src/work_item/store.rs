@@ -58,6 +58,7 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
         lane: input.lane,
         depends_on: input.depends_on,
         source: Vec::new(),
+        paths: None,
     };
     let toml_src = toml::to_string(&meta)
         .map_err(|source| invalid(format!("failed to serialize frontmatter: {source}")))?;

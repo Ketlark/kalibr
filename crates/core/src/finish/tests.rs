@@ -55,6 +55,7 @@ fn reasons_and_methods_serialize_in_snake_case() {
         (R::WorkItemModified, "work_item_modified"),
         (R::PartiallyStaged, "partially_staged"),
         (R::DirtyWorkingTree, "dirty_working_tree"),
+        (R::PathOutsideItem, "path_outside_item"),
         (R::BehindBase, "behind_base"),
         (R::RemoteUnavailable, "remote_unavailable"),
         (R::MessageRejected, "message_rejected"),

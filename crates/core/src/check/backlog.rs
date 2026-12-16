@@ -5,7 +5,7 @@ use crate::check::{CheckFinding, Severity};
 use crate::config::ProjectConfig;
 use crate::git::git_output;
 use crate::markdown::{is_closing_fence, parse_opening_fence};
-use crate::work_item::Board;
+use crate::work_item::{Board, path_glob_problem};
 
 pub(super) fn check_backlog(
     repo_root: &Path,
@@ -79,6 +79,21 @@ pub(super) fn check_backlog(
                     item.path.display()
                 ),
             ));
+        }
+
+        for glob in item.meta.paths.iter().flatten() {
+            if let Some(problem) = path_glob_problem(glob) {
+                findings.push(CheckFinding::new(
+                    "item_paths_invalid",
+                    Severity::Error,
+                    id,
+                    format!("work item `{id}` has an invalid `paths` glob `{glob}`: {problem}"),
+                    format!(
+                        "fix the glob in `paths` of `{}`: it can never match a path of the tree (globs are `/`-separated, relative, with no empty, `.` or `..` segment; `\\` is not a separator)",
+                        item.path.display()
+                    ),
+                ));
+            }
         }
 
         if item.body.trim().is_empty() {

@@ -334,6 +334,39 @@ fn missing_acceptance_heading_reports_warning_and_case_insensitive_heading_passe
 }
 
 #[test]
+fn item_paths_with_a_malformed_glob_are_an_error_and_well_formed_ones_are_not() {
+    let repo = new_clean();
+    let body = "Body.\n\n## Acceptance criteria\n- Ok.\n";
+    repo.write_item(
+        "GOOD",
+        "paths = [\"crates/core/**\", \"docs/*.md\"]\n",
+        body,
+    );
+    repo.write_item("NONE", "paths = []\n", body);
+    repo.write_item(
+        "BAD",
+        "paths = [\"src/**\", \"/abs/a.rs\", \"a//b\"]\n",
+        body,
+    );
+
+    let report = check(&repo);
+
+    assert!(!report.ok);
+    assert_eq!(report.errors, 2);
+    assert_eq!(
+        codes(&report),
+        vec!["item_paths_invalid", "item_paths_invalid"]
+    );
+    assert!(report.findings.iter().all(|f| f.subject == "BAD"));
+    let messages: String = report.findings.iter().map(|f| f.message.as_str()).collect();
+    assert!(
+        messages.contains("/abs/a.rs") && messages.contains("a//b"),
+        "{messages}"
+    );
+    assert!(!messages.contains("src/**"), "{messages}");
+}
+
+#[test]
 #[ignore = "slow"]
 fn branch_delivered_flags_only_merged_non_current_non_base_branches_with_trailer() {
     let repo = new_clean();

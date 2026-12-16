@@ -121,6 +121,7 @@ fn parse_work_item_round_trips_and_tolerates_adversarial_inputs() {
                         vec!["DEP-1".to_string(), special.to_string()]
                     },
                     source: vec![special.to_string()],
+                    paths: (idx % 2 == 1).then(|| vec![special.to_string()]),
                 };
                 let Ok(toml_src) = toml::to_string(&meta) else {
                     panic!("expected WorkItemMeta to serialize");

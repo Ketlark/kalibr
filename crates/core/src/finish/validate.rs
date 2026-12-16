@@ -315,6 +315,9 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         R::DirtyWorkingTree => {
             "finish never commits uncommitted changes onto the base branch: `git switch -c <branch>` carries them to a new branch, then finish there"
         }
+        R::PathOutsideItem => {
+            "extend `paths` in the work item (commit that edit) to cover the listed paths, or remove or revert those changes (they may be committed on the branch); nothing was changed"
+        }
         R::BehindBase => {
             "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history. Before rebasing, move aside an ignored local file (such as `.env`) that the base now tracks: the rebase overwrites it"
         }

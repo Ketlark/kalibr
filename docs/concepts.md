@@ -13,6 +13,7 @@ One Markdown file per item, at `<work_items_dir>/<ID>.md`, with a `+++` TOML fro
 | `lane` | string | no (`"feature"`) | Free-form stream (`core`, `cli`, `adapter`, …). |
 | `depends_on` | list of IDs | no | Dependency graph. |
 | `source` | list of strings | no | Pointers to specs, ADRs, issues. |
+| `paths` | list of globs | no | What the item may change (same glob syntax as `[review].required_on`). When present, `kalibr finish` refuses with `path_outside_item`, before the gate and under `--dry-run`, any path of the whole lot (`merge_base..candidate`, the range the review judges: committed on the branch or not) outside the globs; the item file itself is always allowed. They are read from the item as committed in `HEAD`. Extend `paths` with a committed edit of the item. Absent: no check. |
 
 The body is free-form Markdown: context, acceptance criteria, objective metrics.
 
