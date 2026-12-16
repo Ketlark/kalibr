@@ -9,20 +9,19 @@ does starts with **BREAKING**.
 
 ## [Unreleased]
 
-### Added
-- **Hold an item without touching its priority (`on_hold`)**: a work item may carry `on_hold = "<reason>"`, one non-empty line without control characters (the `--waive-review` rule). A held item is never offered by `kalibr ready` or MCP `list_ready_items`, whatever its priority; `kalibr board` lists it under `ON HOLD` with the reason, and every `WorkItem` exposes `meta.on_hold` (string or `null`). `kalibr new --on-hold "<reason>"` writes the key.
-
-### Changed
-- **BREAKING**: `priority = "waiting"` is replaced by `on_hold`: the `priority` enum of the work-item JSON loses `waiting` (`p0`, `p1`, `p2`, `later`), every `WorkItem` gains `meta.on_hold`, and `kalibr new --priority waiting` is gone. An item still written with `priority = "waiting"` is refused when parsed, so `board`, `ready`, `show` and `finish` fail on it until it carries its real priority and `on_hold = "<reason>"`; `kalibr check` reports each one (`item_priority_waiting`). `DEFERRED` on the board now lists `later` only.
-
 ## [0.2.3] - 2026-12-16
 
 ### Added
+- **Hold an item without touching its priority (`on_hold`)**: a work item may carry `on_hold = "<reason>"`, one non-empty line without control characters (the `--waive-review` rule). A held item is never offered by `kalibr ready` or MCP `list_ready_items`, whatever its priority; `kalibr board` lists it under `ON HOLD` with the reason, and every `WorkItem` exposes `meta.on_hold` (string or `null`). `kalibr new --on-hold "<reason>"` writes the key.
 - **Allowed paths per item (`paths`)**: a work item may declare `paths`, a list of globs; `kalibr finish` refuses in `pre_flight` (also with `--dry-run`, before the gate) any path changed since the merge base outside them, with `path_outside_item`. The globs are read from the item as committed in `HEAD`, which must be a regular file (`work_item_unavailable` otherwise); `kalibr check` reports a glob that can never match with `item_paths_invalid`, and `show --json` exposes `meta.paths`.
 - **Explicit, recorded waiver of a required review (`kalibr finish --waive-review "<reason>"`)**: when the review is `required` (a `[review].required_on` match and no receipt), the review check passes and the delivery commit carries `Review-Waived: <reason>`; MCP `finish_item` gains `waive_review`. Refused in `pre_flight` (also with `--dry-run`, before the gate) with `waiver_not_applicable` when a receipt exists for the base or no review is required, and with `invalid_waiver` unless the reason is one non-empty line without control characters; a receipt recorded during the gate ends in `review_changed`. `FinishReport` gains `review_waived`; `kalibr stats` / `kalibr retro` count waived deliveries in a new `waived` field, apart from reviewed and unreviewed ones.
 
 ### Changed
+- **BREAKING**: `priority = "waiting"` is replaced by `on_hold`: the `priority` enum of the work-item JSON loses `waiting` (`p0`, `p1`, `p2`, `later`), every `WorkItem` gains `meta.on_hold`, and `kalibr new --priority waiting` is gone. An item still written with `priority = "waiting"` is refused when parsed, so `board`, `ready`, `show` and `finish` fail on it until it carries its real priority and `on_hold = "<reason>"`; `kalibr check` reports each one (`item_priority_waiting`). `DEFERRED` on the board now lists `later` only.
 - **A recorded review engages the lot**: a current receipt on the same base makes the review policy apply even when no `[review].required_on` glob matches, so a `fix_before_merge` or `block` verdict, a stale receipt or a same-family reviewer now refuses `finish` instead of being ignored. `review status` reports why the review applies in a new `required_by` key (`required_on`, `receipt` or `null`).
+
+### Fixed
+- **Release pipeline**: the `host` job stages the release files from its first artifact fetch instead of downloading them again right after uploading `dist-manifest.json`, which GitHub's artifact service does not reliably serve in the next step ([actions/download-artifact#505](https://github.com/actions/download-artifact/issues/505)).
 
 ## [0.2.2] - 2026-12-16
 

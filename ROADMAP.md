@@ -11,6 +11,7 @@ See [`CHANGELOG.md`](CHANGELOG.md) for full release notes.
 - **Allowed paths**: an item may declare `paths`; `finish` refuses any change outside them in `pre_flight` (`path_outside_item`).
 - **Review integrity**: a recorded review engages the lot even outside `required_on`, so a negative or stale verdict blocks `finish`.
 - **Explicit waiver**: `finish --waive-review "<reason>"` delivers a required review without a receipt and records `Review-Waived` on the commit.
+- **Hold apart from priority (breaking)**: `on_hold = "<reason>"` replaces `priority = "waiting"`; a held item keeps its real priority and is never offered as ready work.
 
 ### 0.2.2 (2026-12-16)
 
