@@ -303,6 +303,7 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
         data,
         &[
             "base_branch",
+            "commit",
             "finish_mode",
             "gate",
             "metrics_file",
@@ -322,6 +323,12 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
     };
     let gate = check_exact_keys("config.data.gate", gate_val, &["command"])?;
     require_str("config.data.gate", gate, "command")?;
+
+    let Some(commit_val) = obj.get("commit") else {
+        return Err(breaking_change("missing `config.data.commit`"));
+    };
+    let commit = check_exact_keys("config.data.commit", commit_val, &["message_check"])?;
+    require_nullable_str("config.data.commit", commit, "message_check")?;
 
     let Some(review_val) = obj.get("review") else {
         return Err(breaking_change("missing `config.data.review`"));
@@ -857,7 +864,7 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const FINISH_DATA_KEYS: [&str; 14] = [
+const FINISH_DATA_KEYS: [&str; 15] = [
     "commit",
     "commit_paths",
     "dry_run",
@@ -865,6 +872,7 @@ const FINISH_DATA_KEYS: [&str; 14] = [
     "gate",
     "integration",
     "message",
+    "message_check",
     "mode",
     "reason",
     "recovery_hint",
@@ -943,6 +951,10 @@ pub(crate) fn check_finish_contract(
     if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
         check_gate_report("finish.data.gate", gate)?;
     }
+    // Additive key: the `[commit].message_check` run, `null` when none is configured.
+    if let Some(check) = obj.get("message_check").filter(|c| !c.is_null()) {
+        check_command_report("finish.data.message_check", check)?;
+    }
     match obj.get("integration") {
         Some(Value::Null) if !success => {}
         Some(integration) if success => {
@@ -981,6 +993,28 @@ pub(crate) fn check_finish_refusal(
     Ok(())
 }
 
+/// The outcome of a repository command that is not the gate: the gate's keys without `base`.
+fn check_command_report(context: &str, report: &Value) -> Result<(), String> {
+    let obj = check_exact_keys(
+        context,
+        report,
+        &[
+            "command",
+            "duration_ms",
+            "exit_code",
+            "passed",
+            "stderr_tail",
+            "stderr_truncated",
+            "stdout_tail",
+            "stdout_truncated",
+        ],
+    )?;
+    require_str(context, obj, "command")?;
+    require_bool(context, obj, "passed")?;
+    require_u64(context, obj, "duration_ms")?;
+    Ok(())
+}
+
 fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
     let obj = check_exact_keys(
         context,
@@ -1011,7 +1045,7 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
     // Negative fixtures: an added key, a removed key and a wrongly typed failure object.
     let data = json!({
         "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
-        "integration": null, "message": "m", "mode": "merge", "reason": null,
+        "integration": null, "message": "m", "message_check": null, "mode": "merge", "reason": null,
         "recovery_hint": null, "review_status": null, "success": true, "work_item": "A",
         "steps": []
     });
@@ -1035,6 +1069,16 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
     let res = check_finish_contract(&envelope(data.clone()), false, false);
     assert!(
         matches!(&res, Err(msg) if msg.contains("success == false")),
+        "{res:?}"
+    );
+    // The message check report is the gate's without `base`: a `base` key is an added key.
+    let with_base = json!({
+        "base": "main", "command": "c", "duration_ms": 1, "exit_code": 0, "passed": true,
+        "stderr_tail": "", "stderr_truncated": false, "stdout_tail": "", "stdout_truncated": false
+    });
+    let res = check_command_report("finish.data.message_check", &with_base);
+    assert!(
+        matches!(&res, Err(msg) if msg.contains("added") && msg.contains("base") && msg.contains("finish.data.message_check")),
         "{res:?}"
     );
     // A refusal names its step and reason as plain strings.
@@ -1598,6 +1642,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "finish_mode": "merge",
             "metrics_file": ".kalibr/deliveries.jsonl",
             "gate": { "command": "exit 0" },
+            "commit": { "message_check": null },
             "review": { "cross_family": true }
         }
     });

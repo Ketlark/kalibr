@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use serde::Serialize;
 use thiserror::Error;
 
-pub use shell::{DRAIN_GRACE, run_gate, run_gate_for_item, run_gate_with_grace};
+pub use shell::{
+    CommandReport, DRAIN_GRACE, run_gate, run_gate_for_item, run_gate_with_grace,
+    run_shell_with_stdin,
+};
 pub use tail::DEFAULT_TAIL_BYTES;
 
 #[derive(Debug, Error)]

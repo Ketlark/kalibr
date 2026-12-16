@@ -31,7 +31,7 @@ use serde::Serialize;
 
 use crate::config::{CONFIG_FILE_NAME, FinishMode, ProjectConfig};
 use crate::error::{Error, Result};
-use crate::gate::{GateOutput, GateReport};
+use crate::gate::{CommandReport, GateOutput, GateReport};
 use crate::git::{GitPaths, check_trailer_config, open_worktree};
 use crate::review::{ReviewStatus, WorkTreeSnapshot};
 use crate::work_item::{Board, work_items_dir_problem};
@@ -133,6 +133,8 @@ pub enum FailureReason {
     DirtyWorkingTree,
     BehindBase,
     RemoteUnavailable,
+    /// `[commit].message_check` exited non-zero (or could not run) on the delivery message.
+    MessageRejected,
     // Gate
     GateFailed,
     GateError,
@@ -140,6 +142,9 @@ pub enum FailureReason {
     // ReviewCheck
     ReviewNotSatisfied,
     ReviewUnavailable,
+    /// The review state changed after `PreFlight` checked the message: the delivery message
+    /// is no longer the one `[commit].message_check` accepted.
+    ReviewChanged,
     // Commit
     CommitFailed,
     // Integrate
@@ -206,6 +211,8 @@ pub struct FinishReport {
     pub recovery_hint: Option<String>,
     /// Present whenever the gate ran, passed or not.
     pub gate: Option<GateReport>,
+    /// Present whenever `[commit].message_check` ran, accepted or not.
+    pub message_check: Option<CommandReport>,
     /// Oid of the delivery commit once it exists, also when `Integrate` failed (it then stays
     /// on the feature branch); `null` before the commit and in a dry run.
     pub commit: Option<String>,
@@ -283,6 +290,10 @@ struct Run {
     // Progress.
     review_status: Option<ReviewStatus>,
     review_trailers: Option<ReviewTrailers>,
+    /// The delivery message `[commit].message_check` accepted in `PreFlight`; `review_check`
+    /// refuses a message that has since changed.
+    checked_message: Option<String>,
+    message_check: Option<CommandReport>,
     gate: Option<GateReport>,
     commit: Option<String>,
     integration: Option<Integration>,
@@ -322,6 +333,8 @@ impl Run {
             commit_paths: Vec::new(),
             review_status: None,
             review_trailers: None,
+            checked_message: None,
+            message_check: None,
             gate: None,
             commit: None,
             integration: None,
@@ -438,6 +451,7 @@ impl Run {
             recovery_hint: failure
                 .map(|(_, f)| f.hint.unwrap_or_else(|| default_hint(f.reason).to_string())),
             gate: self.gate,
+            message_check: self.message_check,
             commit: if self.dry_run { None } else { self.commit },
             integration: self.integration,
             commit_paths: self.commit_paths,

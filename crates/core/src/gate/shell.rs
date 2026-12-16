@@ -1,8 +1,10 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+use serde::Serialize;
 
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::Result;
@@ -119,6 +121,82 @@ fn run(
         passed: status.success(),
         exit_code: status.code(),
         duration_ms,
+        stdout_tail,
+        stderr_tail,
+        stdout_truncated,
+        stderr_truncated,
+    })
+}
+
+/// Outcome of a repository command that is not the gate (`[commit].message_check`): the keys
+/// of [`GateReport`] without `base`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandReport {
+    pub command: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+/// Run `command` from `repo_root` the way the gate runs its own (same shell, same Git
+/// environment scrub), with `stdin` as its standard input. A command that exits non-zero is
+/// `Ok(report)` with `passed = false`, NOT an `Err`; a command that ignores its input is fine.
+pub fn run_shell_with_stdin(
+    repo_root: &Path,
+    command: &str,
+    stdin: &str,
+    output: GateOutput,
+) -> Result<CommandReport> {
+    let mut cmd = shell_command(command);
+    crate::git::scrub_git_env(&mut cmd);
+    cmd.current_dir(repo_root);
+    cmd.stdin(Stdio::piped());
+    match output {
+        GateOutput::Inherit => {
+            cmd.stdout(Stdio::inherit());
+            cmd.stderr(Stdio::inherit());
+        }
+        GateOutput::Capture { .. } => {
+            cmd.stdout(Stdio::piped());
+            cmd.stderr(Stdio::piped());
+        }
+    }
+
+    let started = Instant::now();
+    let mut child = cmd.spawn().map_err(|source| GateError::Spawn {
+        command: command.to_string(),
+        source,
+    })?;
+    // A thread, so that a command that never reads its input cannot block on a full pipe; a
+    // write error only means the command stopped reading.
+    if let Some(mut pipe) = child.stdin.take() {
+        let bytes = stdin.as_bytes().to_vec();
+        std::thread::Builder::new()
+            .name("kalibr-command-stdin".to_string())
+            .spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            })
+            .map_err(|err| GateError::Io {
+                message: format!("failed spawning the stdin writer thread: {err}"),
+            })?;
+    }
+
+    let (status, stdout_tail, stdout_truncated, stderr_tail, stderr_truncated) = match output {
+        GateOutput::Inherit => {
+            let status = wait_gate(&mut child)?;
+            (status, String::new(), false, String::new(), false)
+        }
+        GateOutput::Capture { tail_bytes } => capture_tails(&mut child, tail_bytes, DRAIN_GRACE)?,
+    };
+    Ok(CommandReport {
+        command: command.to_string(),
+        passed: status.success(),
+        exit_code: status.code(),
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         stdout_tail,
         stderr_tail,
         stdout_truncated,

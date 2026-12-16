@@ -644,6 +644,63 @@ required_on = ["crates/core/**"]
     }
 }
 
+fn load_toml(label: &str, toml: &str) -> Result<ProjectConfig> {
+    let root = TempDir::new(label);
+    assert!(fs::write(root.path().join(CONFIG_FILE_NAME), toml).is_ok());
+    ProjectConfig::load(root.path())
+}
+
+/// The `message_check` of a loaded config, `None` when the table or the key is absent.
+fn message_check_of(toml: &str) -> Option<String> {
+    match load_toml("commit-valid", toml) {
+        Ok(config) => config.commit.message_check,
+        Err(err) => panic!("{toml:?}: {err}"),
+    }
+}
+
+#[test]
+fn commit_message_check_is_optional_and_parsed() {
+    assert_eq!(message_check_of("base_branch = \"main\"\n"), None);
+    assert_eq!(message_check_of("[commit]\n"), None);
+    assert_eq!(
+        message_check_of("[commit]\nmessage_check = \"npx commitlint\"\n"),
+        Some("npx commitlint".to_string())
+    );
+}
+
+/// A typo is a parse error naming the key; a blank command is a validation error.
+#[test]
+fn commit_table_rejects_unknown_keys() {
+    let res = load_toml("commit-unknown", "[commit]\nmessage_chek = \"x\"\n");
+    let text = res
+        .as_ref()
+        .err()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(
+        matches!(res, Err(Error::InvalidToml { .. })) && text.contains("message_chek"),
+        "{text}"
+    );
+}
+
+#[test]
+fn commit_message_check_must_not_be_blank() {
+    for blank in ["", "  \\t"] {
+        let toml = format!("[commit]\nmessage_check = \"{blank}\"\n");
+        let res = load_toml("commit-blank", &toml);
+        let text = res
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            matches!(res, Err(Error::InvalidConfig { .. }))
+                && text.contains("commit.message_check"),
+            "{blank:?}: {text}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn init_and_upsert_agents_refuse_symlinks() {

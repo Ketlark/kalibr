@@ -25,6 +25,16 @@ pub struct GateConfig {
     pub command: String,
 }
 
+/// `[commit]`: what finish checks about the delivery commit it creates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitConfig {
+    /// Shell command run like the gate; it receives the exact delivery message (trailers
+    /// included) on stdin and refuses it by exiting non-zero. Absent: no check.
+    #[serde(default)]
+    pub message_check: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewConfig {
     /// Encourage or require a reviewer from a different model family than the implementer.
@@ -122,6 +132,8 @@ pub struct ProjectConfig {
     pub metrics_file: String,
     pub gate: Option<GateConfig>,
     #[serde(default)]
+    pub commit: CommitConfig,
+    #[serde(default)]
     pub review: ReviewConfig,
 }
 
@@ -134,6 +146,7 @@ impl Default for ProjectConfig {
             finish_mode: default_finish_mode(),
             metrics_file: default_metrics_file(),
             gate: None,
+            commit: CommitConfig::default(),
             review: ReviewConfig::default(),
         }
     }
@@ -246,6 +259,13 @@ impl ProjectConfig {
         {
             return Err(invalid(
                 "`gate.command` must not be empty when `[gate]` is set".to_string(),
+            ));
+        }
+        if let Some(check) = &self.commit.message_check
+            && check.trim().is_empty()
+        {
+            return Err(invalid(
+                "`commit.message_check` must not be empty when set".to_string(),
             ));
         }
         Ok(())

@@ -1760,43 +1760,6 @@ fn a_tree_staged_differently_from_the_reviewed_one_is_refused_before_any_commit_
     assert!(repo.root().join(ITEM).exists());
 }
 
-/// The commit is verified after it is made too: a comment character that strips the trailer
-/// line is a setting finish cannot see beforehand. The commit is kept and the hint undoes it.
-#[cfg(unix)]
-#[test]
-#[ignore = "slow"]
-fn a_delivery_commit_that_lost_its_trailer_is_kept_and_the_hint_undoes_it() {
-    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
-    repo.git(&["config", "commit.cleanup", "strip"]);
-    repo.git(&["config", "core.commentChar", "W"]);
-    repo.write("docs/new.md", "new\n");
-    let (tip, main_before) = (
-        repo.git(&["rev-parse", "HEAD"]),
-        repo.git(&["rev-parse", "main"]),
-    );
-
-    let report = run_in(repo.root(), false);
-
-    assert_failed(&report, FinishStep::Commit, FailureReason::CommitFailed);
-    assert!(report.message.contains("trailers"), "{}", report.message);
-    // The commit is kept on the branch and nothing was integrated.
-    let commit = report.commit.clone().unwrap_or_default();
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), commit);
-    assert_eq!(repo.git(&["rev-parse", "main"]), main_before);
-    assert!(report.integration.is_none());
-    assert_undo_hint(&report, &tip);
-
-    // The hint's commands move the branch back and keep the implementation.
-    repo.git(&["reset", "-q", "--mixed", &tip]);
-    repo.git(&["--literal-pathspecs", "checkout", "--", ITEM]);
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
-    assert!(repo.root().join(ITEM).exists());
-    assert_eq!(
-        fs::read_to_string(repo.root().join("docs/new.md")).unwrap_or_default(),
-        "new\n"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 #[ignore = "slow"]
@@ -1862,4 +1825,291 @@ fn errors_are_reserved_for_what_prevents_the_state_machine_from_starting() {
     // Not the top level of the worktree.
     let err = finish(&root.join("docs"), &load_config(root), &request, output());
     assert!(matches!(err, Err(Error::Git { .. })), "{err:?}");
+}
+
+// ----- [commit].message_check --------------------------------------------------------------
+
+/// `config` with `[commit].message_check` replaced in memory.
+#[cfg(unix)]
+fn with_message_check(config: &ProjectConfig, command: &str) -> ProjectConfig {
+    ProjectConfig {
+        commit: kalibr_core::config::CommitConfig {
+            message_check: Some(command.to_string()),
+        },
+        ..config.clone()
+    }
+}
+
+#[cfg(unix)]
+/// The message of `commit` exactly as stored in the commit object (what follows the header's
+/// blank line), with no trimming: `git log --format=%B` and `repo.git` both normalize it.
+fn raw_commit_message(repo: &TempRepo, commit: &str) -> String {
+    let out = git_command()
+        .arg("-C")
+        .arg(repo.root())
+        .args(["cat-file", "commit", commit])
+        .output();
+    let Ok(out) = out else {
+        panic!("git cat-file failed to run");
+    };
+    assert!(out.status.success(), "git cat-file commit {commit} failed");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.split_once("\n\n")
+        .map(|(_, message)| message.to_string())
+        .unwrap_or_default()
+}
+
+/// A check that refuses the marker word `WIP` and says so on stderr.
+#[cfg(unix)]
+const REJECT_WIP: &str = "if grep -q WIP; then echo 'marker word WIP found' >&2; exit 3; fi";
+
+/// A rejecting check refuses in `PreFlight`, before the gate: the gate's marker file is absent,
+/// nothing changed, and the report keeps the check's exit code and output. A dry run refuses
+/// the same way, and the same check accepts a message without the marker word.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_rejected_message_refuses_before_the_gate_and_changes_nothing() {
+    let repo = feature_repo(&config_toml("merge", "touch gate-ran; exit 0", ""));
+    let root = repo.root();
+    let config = with_message_check(&load_config(root), REJECT_WIP);
+    let before = state(&repo, root);
+
+    for dry in [false, true] {
+        let report = run_with(root, &config, ID, "feat(core): WIP deliver", dry);
+
+        assert_refused(&repo, &report, FailureReason::MessageRejected);
+        let check = report.message_check.clone();
+        assert_eq!(check.as_ref().map(|c| c.passed), Some(false), "{report:?}");
+        assert_eq!(check.as_ref().and_then(|c| c.exit_code), Some(3));
+        assert_eq!(check.as_ref().map(|c| c.command.as_str()), Some(REJECT_WIP));
+        assert!(
+            check.is_some_and(|c| c.stderr_tail.contains("marker word WIP found")),
+            "{report:?}"
+        );
+        assert!(!root.join("gate-ran").exists(), "the gate ran");
+        assert_eq!(state(&repo, root), before);
+    }
+
+    let accepted = run_with(root, &config, ID, MESSAGE, true);
+    assert!(accepted.success, "{accepted:?}");
+    assert_eq!(accepted.message_check.map(|c| c.passed), Some(true));
+}
+
+/// A dry run runs the check (it is read-only): its marker file proves it ran, and its stdin was
+/// the delivery message.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_dry_run_runs_the_message_check() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+    let command = format!("cat > '{}'", seen.display());
+    let config = with_message_check(&load_config(repo.root()), &command);
+    let before = state(&repo, repo.root());
+
+    let report = run_with(repo.root(), &config, ID, MESSAGE, true);
+
+    assert!(report.success, "{report:?}");
+    assert_eq!(report.message_check.map(|c| c.passed), Some(true));
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap_or_default(),
+        format!("{MESSAGE}\n\nWork-Item: {ID}\n")
+    );
+    assert_eq!(state(&repo, repo.root()), before);
+}
+
+/// The check receives, on stdin, the subject, the body and every trailer the delivery commit
+/// then carries: the finish trailer and the review trailers of the receipt, in the committed
+/// order.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn the_message_check_receives_the_exact_message_the_commit_carries() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", "\"docs/**\""));
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+    assert_eq!(
+        approve(&repo, "claude-opus", "gpt-5"),
+        ReviewStatus::Approved
+    );
+    let command = format!("cat > '{}'", seen.display());
+    let config = with_message_check(&load_config(repo.root()), &command);
+    let message = "feat(core): deliver the feature\n\nFirst body line.\nSecond body line.";
+
+    let done = run_with(repo.root(), &config, ID, message, false);
+
+    assert!(done.success, "{done:?}");
+    let commit = done.commit.clone().unwrap_or_default();
+    let received = fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(received, raw_commit_message(&repo, &commit));
+    for part in [
+        "feat(core): deliver the feature\n\nFirst body line.\nSecond body line.\n\n",
+        "Work-Item: FEAT-1\n",
+        "Impl-Model: claude-opus\n",
+        "Reviewer-Model: gpt-5\n",
+        "Review-Rounds: 1",
+    ] {
+        assert!(
+            received.contains(part),
+            "{part:?} missing from {received:?}"
+        );
+    }
+    assert_delivered(repo.root());
+}
+
+/// An unsatisfied review at `PreFlight` does not block the check: it sees the message without
+/// review trailers (here, with the requested implementer attribution), and `review_check`
+/// refuses afterwards as it always did.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn an_unsatisfied_review_leaves_the_message_check_with_the_attribution_only() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", "\"docs/**\""));
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+    let command = format!("cat > '{}'", seen.display());
+    let config = with_message_check(&load_config(repo.root()), &command);
+
+    let report = run_attributed(
+        repo.root(),
+        &config,
+        ID,
+        MESSAGE,
+        true,
+        Some("claude-opus"),
+        None,
+    );
+
+    assert_failed(
+        &report,
+        FinishStep::ReviewCheck,
+        FailureReason::ReviewNotSatisfied,
+    );
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap_or_default(),
+        format!("{MESSAGE}\n\nWork-Item: {ID}\nImpl-Model: claude-opus\n")
+    );
+}
+
+/// The delivery commit carries the checked message byte for byte: `commit.cleanup=strip` would
+/// drop the `#` line and the trailing spaces, and the default cleanup collapses the blank
+/// lines, so `commit` uses `--cleanup=verbatim`. The raw commit object is compared with what
+/// the check received on stdin, final newline included. (This replaces the former test that
+/// a stripped trailer is caught after the commit: no setting can strip it any more; the
+/// post-commit verification itself stays pinned by `finish/tests.rs`.)
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn the_commit_carries_the_checked_message_byte_for_byte_whatever_commit_cleanup_says() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    repo.git(&["config", "commit.cleanup", "strip"]);
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+    let config = with_message_check(
+        &load_config(repo.root()),
+        &format!("cat > '{}'", seen.display()),
+    );
+    let message =
+        "feat(core): deliver the feature\n\nTrailing spaces   \n\n\n# not a comment\nlast line";
+
+    let done = run_with(repo.root(), &config, ID, message, false);
+
+    assert!(done.success, "{done:?}");
+    let received = fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        received,
+        format!("{message}\n\nWork-Item: {ID}\n"),
+        "the check saw the built message"
+    );
+    let commit = done.commit.clone().unwrap_or_default();
+    assert_eq!(raw_commit_message(&repo, &commit), received);
+}
+
+/// A same-family `accept` is a current receipt but does not satisfy the policy: the message
+/// the check sees carries the requested attribution only, no review trailers.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn an_unsatisfying_receipt_adds_no_review_trailers_to_the_checked_message() {
+    let repo = review_repo();
+    assert_eq!(
+        approve(&repo, "claude-opus", "claude-sonnet"),
+        ReviewStatus::SameFamilyViolation
+    );
+    let out = TempDir::new("core-finish-check-out");
+    let seen = out.path().join("stdin.txt");
+    let config = with_message_check(
+        &load_config(repo.root()),
+        &format!("cat > '{}'", seen.display()),
+    );
+
+    let report = run_attributed(
+        repo.root(),
+        &config,
+        ID,
+        MESSAGE,
+        true,
+        Some("gemini-4-neon"),
+        None,
+    );
+
+    assert_failed(
+        &report,
+        FinishStep::ReviewCheck,
+        FailureReason::ReviewNotSatisfied,
+    );
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap_or_default(),
+        format!("{MESSAGE}\n\nWork-Item: {ID}\nImpl-Model: gemini-4-neon\n")
+    );
+}
+
+/// A receipt that appears while the gate runs changes the trailers: the message the check
+/// accepted is no longer the one that would be committed, so `review_check` refuses with
+/// `review_changed` and no commit exists.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_review_recorded_during_the_gate_is_refused_as_review_changed() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", "\"docs/**\""));
+    let root = repo.root();
+    // Record a receipt, keep a copy and remove it: the gate puts it back.
+    assert_eq!(
+        approve(&repo, "claude-opus", "gpt-5"),
+        ReviewStatus::Approved
+    );
+    let out = TempDir::new("core-finish-check-out");
+    let receipt = root.join(".git/kalibr/reviews/FEAT-1.json");
+    let saved = out.path().join("receipt.json");
+    assert!(fs::copy(&receipt, &saved).is_ok());
+    assert!(fs::remove_file(&receipt).is_ok());
+    let seen = out.path().join("stdin.txt");
+    let base = with_gate(
+        &load_config(root),
+        &format!("cp '{}' '{}'", saved.display(), receipt.display()),
+    );
+    let config = with_message_check(&base, &format!("cat > '{}'", seen.display()));
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let main = repo.git(&["rev-parse", "main"]);
+
+    let report = run_with(root, &config, ID, MESSAGE, false);
+
+    assert_failed(
+        &report,
+        FinishStep::ReviewCheck,
+        FailureReason::ReviewChanged,
+    );
+    assert_eq!(report.commit, None);
+    assert_eq!(report.message_check.map(|c| c.passed), Some(true));
+    assert_eq!(report.gate.map(|g| g.passed), Some(true));
+    // The check saw the message without review trailers; the receipt is what changed it.
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap_or_default(),
+        format!("{MESSAGE}\n\nWork-Item: {ID}\n")
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert!(root.join(ITEM).exists());
 }

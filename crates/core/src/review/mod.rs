@@ -123,12 +123,13 @@ pub struct Pinned<'a> {
 }
 
 /// [`check_review_policy`] over `captured`, a working-tree snapshot the caller already holds
-/// (and has checked): it is judged as it is, and its tree is `ReviewReport::tree`.
+/// (and has checked): it is judged as it is, and its tree is `ReviewReport::tree`. The caller
+/// keeps the snapshot, so it can be judged again.
 pub fn check_review_policy_in(
     pinned: &Pinned<'_>,
     config: &ProjectConfig,
     work_item_id: &str,
-    captured: WorkTreeSnapshot,
+    captured: &WorkTreeSnapshot,
 ) -> Result<ReviewReport> {
     let ctx = Context::prepare(pinned.top, config, work_item_id, None, Some(pinned))?;
     let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
@@ -282,7 +283,7 @@ impl Context {
     fn snapshot(
         &self,
         config: &ProjectConfig,
-        captured: Option<WorkTreeSnapshot>,
+        captured: Option<&WorkTreeSnapshot>,
     ) -> Result<Snapshot> {
         let merge_base = match &self.merge_base {
             Some(pinned) => pinned.clone(),
@@ -290,9 +291,13 @@ impl Context {
                 .trim()
                 .to_string(),
         };
+        let owned;
         let snapshot = match captured {
             Some(snapshot) => snapshot,
-            None => WorkTreeSnapshot::capture(&self.top, &self.paths)?,
+            None => {
+                owned = WorkTreeSnapshot::capture(&self.top, &self.paths)?;
+                &owned
+            }
         };
         let raw = snapshot.diff_tree_raw(&merge_base)?;
         let changed_paths = raw_diff_paths(&raw)?;

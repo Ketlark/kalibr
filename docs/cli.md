@@ -74,7 +74,7 @@ Example, `kalibr --json gate`:
 | `gate` | `GateReport` (above) |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
-| `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, commit, integration, commit_paths }` |
+| `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, message_check, commit, integration, commit_paths }` |
 | `stats` | `{ window: { days, since_unix, until_unix }, deliveries, by_model, by_model_thinking, by_lane, by_reviewer, by_reviewer_thinking }` |
 | `retro` | `{ window: { days, since_unix, until_unix }, deliveries, insufficient_data, tooling_deliveries, tooling_share, matrix, reviewers, alerts }` |
 | `update --check` | `{ current, latest, update_available, install_method }` |

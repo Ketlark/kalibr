@@ -136,7 +136,7 @@ pub(super) fn build_commit_message(
 /// Check `git log -1 --format=%H%n%P%n%T%n%(trailers:key=<trailer>,valueonly,unfold)` of the
 /// new `HEAD`: it must be a single child of `old_head`, its tree must be exactly the reviewed
 /// candidate tree minus the work item (`expected_tree`), and it must carry exactly one
-/// `<trailer>: <work_item>`. A hook, `commit.cleanup` or a template could otherwise rewrite
+/// `<trailer>: <work_item>`. A clean filter, a commit setting or a concurrent writer could otherwise change
 /// what the gate and the review saw, and "delivered" is proved by the trailer alone.
 pub(super) fn verify_delivery_commit(
     log: &str,
@@ -321,6 +321,9 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         R::RemoteUnavailable => {
             "add the remote (git remote add <name> <url>) or set `branch.<name>.remote`, then finish again"
         }
+        R::MessageRejected => {
+            "fix the commit message as the check reports and finish again; nothing was changed"
+        }
         R::GateFailed => "fix what the gate reported, then finish again; nothing was committed",
         R::GateError => {
             "the gate could not be run: check `[gate].command` in .delivery.toml and retry"
@@ -333,6 +336,9 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         }
         R::ReviewUnavailable => {
             "resolve the repository problem named in the message and retry; nothing was changed"
+        }
+        R::ReviewChanged => {
+            "a review receipt was recorded, replaced or removed while the gate ran, so the message the check accepted is no longer the one that would be committed: finish again; nothing was committed"
         }
         R::CommitFailed => {
             "fix what is reported (git identity or signing, a file edited after the review, ...) and finish again; the index was reset to HEAD and the item file restored, every other change is still in the working tree"

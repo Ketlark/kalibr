@@ -221,6 +221,34 @@ fn a_failing_step_is_a_computed_result_in_json_and_goes_to_stderr_in_human_mode(
     );
 }
 
+/// `[commit].message_check` reaches the core: a rejection is a computed `pre_flight` refusal
+/// that carries the check's report, and the gate never ran.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_rejected_message_is_a_computed_pre_flight_refusal_with_the_check_report() {
+    let repo = feature_repo("merge", "touch gate-ran");
+    let config = std::fs::read_to_string(repo.root().join(".delivery.toml")).unwrap_or_default();
+    repo.write_config(&format!(
+        "{config}\n[commit]\nmessage_check = \"echo no >&2; exit 4\"\n"
+    ));
+    repo.commit_all("chore: add the message check");
+
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    if let Err(msg) = check_finish_refusal(&value, "pre_flight", "message_rejected") {
+        panic!("{msg}: {value}");
+    }
+    let check = &value["data"]["message_check"];
+    assert_eq!(check["passed"], false);
+    assert_eq!(check["exit_code"], 4);
+    assert_eq!(check["stderr_tail"], "no\n");
+    assert_eq!(value["data"]["gate"], Value::Null);
+    assert!(!repo.root().join("gate-ran").exists());
+}
+
 #[test]
 #[ignore = "slow"]
 fn dry_run_flag_reaches_the_core_and_exits_zero_with_a_plan() {

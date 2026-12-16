@@ -1,7 +1,9 @@
 use crate::config::FinishMode;
+use crate::gate::run_shell_with_stdin;
 use crate::review::{WorkTreeSnapshot, check_impl_attribution};
 use crate::work_item::{Board, portable_path};
 
+use super::steps::review_trailers;
 use super::validate::{
     Failure, ensure, find_reserved_trailer_injection, index_problems, list_names,
     submodule_changes, submodule_message, validate_commit_message,
@@ -105,6 +107,7 @@ impl Run {
             self.check_base_worktree()?;
         }
         self.capture_candidate()?;
+        self.check_message()?;
         Ok(format!(
             "branch `{}` at {} contains `{}`; the delivery commit changes {} path(s)",
             short(&self.head_ref),
@@ -131,6 +134,41 @@ impl Run {
                 Err(Failure::new(R::IntegrateTargetDirty, why).with_hint(hint))
             }
         }
+    }
+
+    /// `[commit].message_check`, when configured, on the exact message the delivery commit will
+    /// carry. The trailers it ends with come from the review of the candidate tree, which the
+    /// gate may not change; `review_check` refuses a message that differs after the gate. An
+    /// unsatisfied review only means no review trailers here: `review_check` refuses it later.
+    fn check_message(&mut self) -> Result<(), Failure> {
+        let Some(command) = self.config.commit.message_check.clone() else {
+            return Ok(());
+        };
+        let Some(candidate) = self.candidate.as_ref() else {
+            return Err(Failure::new(
+                R::ReviewUnavailable,
+                "the working tree was not loaded",
+            ));
+        };
+        let report = self.review_of(candidate)?;
+        let message = self.delivery_message(review_trailers(&report).as_ref());
+        let report = run_shell_with_stdin(&self.top, &command, &message, self.gate_output)
+            .map_err(|e| {
+                Failure::new(
+                    R::MessageRejected,
+                    format!("the message check could not run: {e}"),
+                )
+            })?;
+        let (passed, ms) = (report.passed, report.duration_ms);
+        let exit = report
+            .exit_code
+            .map_or("signal".into(), |c| format!("exit {c}"));
+        self.message_check = Some(report);
+        ensure(passed, R::MessageRejected, || {
+            format!("the message check rejected the delivery message ({exit}) after {ms} ms")
+        })?;
+        self.checked_message = Some(message);
+        Ok(())
     }
 
     /// `--impl-model` / `--impl-thinking` follow the `review record` rules, and a level needs a

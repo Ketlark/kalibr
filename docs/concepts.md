@@ -47,10 +47,15 @@ finish_mode    = "merge"                # "merge" (solo, local) | "pr" (team, re
 [gate]
 command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -- --include-ignored"
 
+[commit]                                # optional
+message_check = "npx commitlint"        # reads the exact delivery message on stdin; non-zero refuses
+
 [review]
 cross_family = true                     # reviewer should come from another model family
 required_on  = ["crates/core/**"]       # paths where cross-family review is mandatory
 ```
+
+`kalibr finish` commits with every Git hook disabled, so a repository's `commit-msg` hook never runs. `[commit].message_check` brings that lint back inside the delivery: a shell command run like the gate (same shell, working directory and `GIT_*` scrub), before the gate and also under `--dry-run`. It receives on stdin the exact message the delivery commit will carry, trailers included, and a non-zero exit refuses the finish with `reason = message_rejected` (the report keeps the command's output tails in `message_check`; nothing was changed). kalibr never rewrites the message.
 
 `kalibr init [--agents]` scaffolds `.delivery.toml` by auto-detecting `base_branch` and `[gate]` for Cargo, npm/pnpm/yarn/bun, Go, and pytest repositories. If no known manifest is found, `[gate]` is left commented out: set `command` yourself before running `kalibr gate`.
 

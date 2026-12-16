@@ -126,6 +126,27 @@ fn invalid_config_reports_config_invalid() {
     assert_eq!(codes(&report), vec!["config_invalid"]);
 }
 
+/// `kalibr check` validates `[commit]` through the config loader: a blank `message_check` is
+/// `config_invalid`, and a valid table adds no finding.
+#[test]
+fn invalid_commit_table_reports_config_invalid() {
+    let repo = new_clean();
+    let config = fs::read_to_string(repo.root().join(".delivery.toml")).unwrap_or_default();
+    repo.write_config(&format!(
+        "{config}\n[commit]\nmessage_check = \"npx commitlint\"\n"
+    ));
+    let report = check(&repo);
+    assert!(
+        !codes(&report).contains(&"config_invalid"),
+        "a valid table is accepted: {report:?}"
+    );
+
+    repo.write_config(&format!("{config}\n[commit]\nmessage_check = \" \"\n"));
+    let report = check(&repo);
+    assert_eq!(codes(&report), vec!["config_invalid"]);
+    assert!(report.findings[0].message.contains("commit.message_check"));
+}
+
 #[test]
 fn missing_gate_reports_gate_missing_error() {
     let repo = new_clean();

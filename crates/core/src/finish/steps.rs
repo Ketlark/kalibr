@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::gate::{GateItem, run_gate_for_item};
 use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
-use crate::review::{Pinned, ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
+use crate::review::{Pinned, ReviewReport, ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
 
 use super::validate::{
     Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
@@ -164,11 +164,13 @@ impl Run {
 
     // ----- ReviewCheck -------------------------------------------------------------------
 
-    pub(super) fn review_check(&mut self) -> StepResult {
-        let (Some(board), Some(candidate)) = (self.board.as_ref(), self.candidate.take()) else {
+    /// The review of `snapshot`, the working tree finish pinned (`PreFlight`'s candidate or the
+    /// one re-read after the gate), against the pinned base.
+    pub(super) fn review_of(&self, snapshot: &WorkTreeSnapshot) -> Result<ReviewReport, Failure> {
+        let Some(board) = self.board.as_ref() else {
             return Err(Failure::new(
                 R::ReviewUnavailable,
-                "the backlog or the working tree was not loaded",
+                "the backlog was not loaded",
             ));
         };
         // PreFlight proved the pinned base an ancestor of the pinned HEAD (and in a real run the
@@ -180,10 +182,9 @@ impl Run {
             base: &self.base_ref,
             merge_base: &self.base_oid,
         };
-        let report = check_review_policy_in(&pinned, &self.config, &self.work_item, candidate)
+        let report = check_review_policy_in(&pinned, &self.config, &self.work_item, snapshot)
             .map_err(|e| Failure::new(R::ReviewUnavailable, e.to_string()))?;
-        // The verdict only counts for the tree that will be committed: the snapshot judged is
-        // the one finish pinned (it was compared after the gate), checked again here.
+        // The verdict only counts for the tree that will be committed.
         ensure(
             report.tree == self.candidate_tree,
             R::ReviewUnavailable,
@@ -194,15 +195,42 @@ impl Run {
                 )
             },
         )?;
+        Ok(report)
+    }
+
+    /// The delivery commit message for `review`, the trailers of the current accepted receipt
+    /// (if any): what `PreFlight` hands to the message check and `Commit` commits.
+    pub(super) fn delivery_message(&self, review: Option<&ReviewTrailers>) -> String {
+        build_commit_message(
+            &self.message,
+            &self.config.trailer,
+            &self.work_item,
+            review,
+            self.impl_model.as_deref(),
+            self.impl_thinking.as_deref(),
+        )
+    }
+
+    pub(super) fn review_check(&mut self) -> StepResult {
+        // Judged as it is after the gate: `gate_changes` replaced the snapshot.
+        let Some(candidate) = self.candidate.as_ref() else {
+            return Err(Failure::new(
+                R::ReviewUnavailable,
+                "the working tree was not loaded",
+            ));
+        };
+        let report = self.review_of(candidate)?;
         self.review_status = Some(report.status);
-        self.review_trailers = report.current_accepted_receipt().map(|r| ReviewTrailers {
-            impl_model: r.impl_model.clone(),
-            reviewer_model: r.reviewer_model.clone(),
-            review_rounds: r.rounds,
-            review_issues: r.history_issues(),
-            impl_thinking: r.impl_thinking.clone(),
-            reviewer_thinking: r.reviewer_thinking.clone(),
-        });
+        self.review_trailers = review_trailers(&report);
+        // The message the check accepted must still be the one that is committed.
+        if let Some(checked) = &self.checked_message
+            && *checked != self.delivery_message(self.review_trailers.as_ref())
+        {
+            return Err(Failure::new(
+                R::ReviewChanged,
+                "the review changed since pre_flight: the delivery message is no longer the one `[commit].message_check` accepted",
+            ));
+        }
         let status = report.status.as_str();
         if !report.status.is_satisfied() {
             let matched = report.matched_paths.len();
@@ -233,14 +261,7 @@ impl Run {
         let hooks_dir =
             ScratchDir::create().map_err(|e| Failure::new(R::CommitFailed, e.to_string()))?;
         let hooks = format!("core.hooksPath={}", hooks_dir.path().display());
-        let message = build_commit_message(
-            &self.message,
-            &self.config.trailer,
-            &self.work_item,
-            self.review_trailers.as_ref(),
-            self.impl_model.as_deref(),
-            self.impl_thinking.as_deref(),
-        );
+        let message = self.delivery_message(self.review_trailers.as_ref());
         let item = self.item_path.clone();
         // `git commit` takes the index as it is, so checking the staged tree first means an
         // edit made after the post-gate snapshot is refused before any commit exists.
@@ -248,7 +269,12 @@ impl Run {
             .iter()
             .try_for_each(|args| self.commit_git(&hooks, args))
             .and_then(|()| self.check_staged_tree(&hooks))
-            .and_then(|()| self.commit_git(&hooks, &["commit", "-q", "-m", &message]));
+            .and_then(|()| {
+                self.commit_git(
+                    &hooks,
+                    &["commit", "-q", "--cleanup=verbatim", "-m", &message],
+                )
+            });
         if let Err(mut why) = attempt {
             // Index back to HEAD (the content stays in the working tree), item file restored.
             let restore = [vec!["reset", "-q"], vec!["checkout", "--", &item]]
@@ -289,7 +315,7 @@ impl Run {
                 )
             };
             let hint = format!(
-                "commit {oid} {place}: undo it with `{}` (your changes stay in the working tree), fix the setting that changed the message or the content (a commit template, `commit.cleanup`, ...), then finish again",
+                "commit {oid} {place}: undo it with `{}` (your changes stay in the working tree), fix the setting that changed the commit (a clean filter, a signing wrapper, ...), then finish again",
                 self.undo_command()
             );
             return Err(Failure::new(R::CommitFailed, problem).with_hint(hint));
@@ -325,6 +351,24 @@ impl Run {
             .then_some(())
             .ok_or_else(|| format!("git {} failed: {}", args[0], run.diagnostic()))
     }
+}
+
+/// The trailers a current accepted receipt of `report` writes on the delivery commit, when the
+/// review is satisfied (`approved`, or `not_required` with such a receipt). A receipt that
+/// does not satisfy the policy (a same-family accept) writes none: the delivery is refused
+/// anyway, and the message `PreFlight` checks must be the one that would be committed.
+pub(super) fn review_trailers(report: &ReviewReport) -> Option<ReviewTrailers> {
+    if !report.status.is_satisfied() {
+        return None;
+    }
+    report.current_accepted_receipt().map(|r| ReviewTrailers {
+        impl_model: r.impl_model.clone(),
+        reviewer_model: r.reviewer_model.clone(),
+        review_rounds: r.rounds,
+        review_issues: r.history_issues(),
+        impl_thinking: r.impl_thinking.clone(),
+        reviewer_thinking: r.reviewer_thinking.clone(),
+    })
 }
 
 /// The refusal hint for a receipt that no longer matches the tree being delivered.
