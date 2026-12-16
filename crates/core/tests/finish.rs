@@ -458,15 +458,60 @@ fn merge_fast_forwards_the_base_checked_out_in_another_worktree() {
     assert_delivered(repo.root());
 }
 
+/// A base worktree that is not clean is refused in `PreFlight`: the gate never ran, nothing
+/// was committed, nothing was touched, and a dry run reports the same refusal.
+#[test]
+fn a_dirty_base_worktree_is_refused_in_pre_flight_before_the_gate() {
+    let (repo, wt) = linked_repo("touch gate-ran; exit 0");
+    let tip = repo.git_in(&wt, &["rev-parse", "HEAD"]);
+    repo.write("local-notes.txt", "untracked\n");
+    let (main_state, wt_state) = (base_state(&repo), state(&repo, &wt));
+
+    for dry in [false, true] {
+        let report = run_in(&wt, dry);
+
+        assert_failed(
+            &report,
+            FinishStep::PreFlight,
+            FailureReason::IntegrateTargetDirty,
+        );
+        assert!(
+            report.message.contains("local-notes.txt"),
+            "{}",
+            report.message
+        );
+        let hint = report.recovery_hint.clone().unwrap_or_default();
+        assert!(
+            hint.contains("local-notes.txt") && hint.contains("nothing was changed"),
+            "{hint}"
+        );
+        assert!(
+            report.gate.is_none() && report.commit.is_none(),
+            "{report:?}"
+        );
+        assert!(!wt.join("gate-ran").exists(), "the gate ran");
+        assert_eq!(repo.git_in(&wt, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(base_state(&repo), main_state);
+        assert_eq!(state(&repo, &wt), wt_state);
+    }
+}
+
+/// The base worktree is clean when `PreFlight` looks and dirty once the gate has run: only
+/// `Integrate` can catch that.
+#[cfg(unix)]
 #[test]
 #[ignore = "slow"]
 fn a_dirty_base_worktree_is_not_touched_and_the_commit_stays_on_the_branch() {
     let (repo, wt) = linked_repo("exit 0");
+    let root = repo.root().to_string_lossy().into_owned();
+    let config = with_gate(
+        &load_config(&wt),
+        &format!("printf 'edited, not committed\\n' > '{root}/docs/x.md'"),
+    );
     let tip = repo.git_in(&wt, &["rev-parse", "HEAD"]);
-    repo.write("docs/x.md", "edited, not committed\n");
-    let main_state = base_state(&repo);
+    let main_before = repo.git(&["rev-parse", "HEAD"]);
 
-    let report = run_in(&wt, false);
+    let report = run_with(&wt, &config, ID, MESSAGE, false);
 
     assert_failed(
         &report,
@@ -474,10 +519,12 @@ fn a_dirty_base_worktree_is_not_touched_and_the_commit_stays_on_the_branch() {
         FailureReason::IntegrateTargetDirty,
     );
     assert_eq!(
-        base_state(&repo),
-        main_state,
+        fs::read_to_string(repo.root().join("docs/x.md")).unwrap_or_default(),
+        "edited, not committed\n",
         "the base worktree is untouched"
     );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), main_before);
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M docs/x.md");
     assert_eq!(report.integration, None);
     // Nothing is rolled back: the delivery commit is on the feature branch, and the hint
     // names the exact commands to finish by hand or to undo it.

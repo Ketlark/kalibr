@@ -101,6 +101,8 @@ impl Run {
         }
         if self.config.finish_mode == FinishMode::Pr {
             self.resolve_remote()?;
+        } else if self.head_ref != self.base_ref {
+            self.check_base_worktree()?;
         }
         self.capture_candidate()?;
         Ok(format!(
@@ -110,6 +112,25 @@ impl Run {
             short(&self.base_ref),
             self.commit_paths.len()
         ))
+    }
+
+    /// `merge`, base checked out in another worktree: that worktree must already be clean, so
+    /// `Integrate` cannot refuse it after the gate has run. `Integrate` checks again, as it can
+    /// become dirty meanwhile.
+    fn check_base_worktree(&self) -> Result<(), Failure> {
+        let Some(holder) = self.base_worktree()? else {
+            return Ok(());
+        };
+        match self.base_worktree_dirt(&holder)? {
+            None => Ok(()),
+            Some((why, paths)) => {
+                let hint = format!(
+                    "commit or clean the changes ({paths}) in {}, the worktree that holds the base branch, then finish again; nothing was changed",
+                    holder.display()
+                );
+                Err(Failure::new(R::IntegrateTargetDirty, why).with_hint(hint))
+            }
+        }
     }
 
     /// `--impl-model` / `--impl-thinking` follow the `review record` rules, and a level needs a

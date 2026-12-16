@@ -59,7 +59,7 @@ impl Run {
     }
 
     /// The other worktree that has the base branch checked out, if any.
-    fn base_worktree(&self) -> Result<Option<PathBuf>, Failure> {
+    pub(super) fn base_worktree(&self) -> Result<Option<PathBuf>, Failure> {
         let listing = self.git_ok(&["worktree", "list", "--porcelain", "-z"])?;
         let worktrees = parse_worktrees(listing.as_bytes());
         let holder = worktrees
@@ -68,18 +68,30 @@ impl Run {
         Ok(holder.map(|w| w.path))
     }
 
+    /// `None` when the worktree that holds the base is clean, else `(message, dirty paths)`.
+    /// Shared by `PreFlight` and `Integrate`: the same status query, so both agree.
+    pub(super) fn base_worktree_dirt(
+        &self,
+        holder: &Path,
+    ) -> Result<Option<(String, String)>, Failure> {
+        let status = self.git_in(holder, &STATUS)?;
+        if status.success() && status.stdout.trim().is_empty() {
+            return Ok(None);
+        }
+        let paths = list_status_paths(&status.stdout);
+        let why = format!(
+            "`{}` is checked out in {} and that worktree is not clean ({paths}); it was not touched",
+            short(&self.base_ref),
+            holder.display(),
+        );
+        Ok(Some((why, paths)))
+    }
+
     /// `git merge --ff-only` in the worktree that holds the base, once it is known to be clean.
     fn fast_forward_worktree(&self, holder: &Path, commit: &str) -> Result<(), Failure> {
         let dir = shell_quote(&holder.to_string_lossy());
         let manual = format!("git -C {dir} merge -q --ff-only --no-overwrite-ignore {commit}");
-        let status = self.git_in(holder, &STATUS)?;
-        if !status.success() || !status.stdout.trim().is_empty() {
-            let why = format!(
-                "`{}` is checked out in {} and that worktree is not clean ({}); it was not touched",
-                short(&self.base_ref),
-                holder.display(),
-                list_status_paths(&status.stdout)
-            );
+        if let Some((why, _)) = self.base_worktree_dirt(holder)? {
             let next = format!("clean that worktree, then run `{manual}`");
             let hint = self.kept_commit_hint(commit, Some(&next));
             return Err(Failure::new(R::IntegrateTargetDirty, why).with_hint(hint));
