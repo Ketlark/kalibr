@@ -2,6 +2,7 @@
 //! value out. No I/O, and tool execution is injected so the matrix is testable without a
 //! repository.
 
+use kalibr_core::config::WORKFLOW_TEXT;
 use serde_json::{Map, Value, json};
 
 use super::exec::ToolOutput;
@@ -150,6 +151,7 @@ fn initialize(params: &Value) -> Result<Value, RpcError> {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "kalibr", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": WORKFLOW_TEXT,
     }))
 }
 
@@ -269,6 +271,7 @@ mod tests {
         assert_eq!(result["capabilities"], json!({ "tools": {} }));
         assert_eq!(result["serverInfo"]["name"], "kalibr");
         assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(result["instructions"], WORKFLOW_TEXT);
     }
 
     #[test]

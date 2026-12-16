@@ -67,7 +67,7 @@ Example, `kalibr --json gate`:
 | Command | `data` payload |
 | --- | --- |
 | `init` | `{ config_path, work_items_path, base_branch, gate }` |
-| `config` | the parsed `.delivery.toml` |
+| `config` | the parsed `.delivery.toml` plus `workflow`, the agent workflow text (the same text as MCP `instructions` and the `init --agents` section) |
 | `new` | `WorkItem` (same shape as `show`) |
 | `ready` | `{ "items": [WorkItem] }` (unheld items with `state = "ready"`, by priority `p0`-`p3`) |
 | `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` (every open item, held items included; `meta.on_hold` is the reason or `null`) |

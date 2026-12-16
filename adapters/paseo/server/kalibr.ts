@@ -258,17 +258,22 @@ export const PROBE_TIMEOUT_MS = 5_000;
 export const FINISH_TIMEOUT_MS = 30 * 60 * 1_000;
 export const FINISH_KILL_GRACE_MS = 5_000;
 
-/** `kalibr config --json` succeeding is how the plugin asks "is this a kalibr repository?". */
+/**
+ * `kalibr config --json` succeeding is how the plugin asks "is this a kalibr repository?". Its
+ * `data.workflow` is the one workflow text the binary serves (`null` when a binary does not serve one).
+ */
 export async function isKalibrRepo(
   exec: Exec,
   cwd: string,
   signal?: AbortSignal,
   bin: string = kalibrBin(),
-): Promise<{ ok: true } | { ok: false; problem: string }> {
+): Promise<{ ok: true; workflow: string | null } | { ok: false; problem: string }> {
   // SIGKILL: the default SIGTERM can be ignored, and a probe must not outlive its deadline.
   const result = await runKalibr(exec, ["config"], { cwd, timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL", signal }, bin);
   if ("unavailable" in result) return { ok: false, problem: result.unavailable };
-  return result.ok ? { ok: true } : { ok: false, problem: result.error };
+  if (!result.ok) return { ok: false, problem: result.error };
+  const workflow = asRecord(result.data)?.workflow;
+  return { ok: true, workflow: typeof workflow === "string" && workflow.trim() !== "" ? workflow : null };
 }
 
 // ---- RPC logic: what `kalibr.context` and a finish run answer. Never throws. ----

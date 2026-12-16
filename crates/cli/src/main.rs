@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use kalibr_core::config::{ProjectConfig, upsert_agents_md};
+use kalibr_core::config::{ProjectConfig, WORKFLOW_TEXT, upsert_agents_md};
 use kalibr_core::error::Error;
 use kalibr_core::finish::FinishRequest;
 use kalibr_core::metrics::{DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS};
@@ -148,6 +148,14 @@ configuration, not a repository)."
     },
     /// Start the synchronous JSON-RPC stdio MCP server for AI coding agents (serves `--repo`).
     Mcp,
+}
+
+/// `config --json` payload: the parsed `.delivery.toml` plus the workflow text the binary serves.
+#[derive(serde::Serialize)]
+struct ConfigData<'a> {
+    #[serde(flatten)]
+    config: &'a ProjectConfig,
+    workflow: &'static str,
 }
 
 #[derive(Debug)]
@@ -315,7 +323,10 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
         Command::Config => {
             let cfg = ProjectConfig::load(&cli.repo)?;
             if cli.json {
-                write_json(&Envelope::ok(&cfg));
+                write_json(&Envelope::ok(&ConfigData {
+                    config: &cfg,
+                    workflow: WORKFLOW_TEXT,
+                }));
             } else {
                 write_line(&format!(
                     "work_items_dir={} trailer={} base_branch={} finish_mode={:?}",

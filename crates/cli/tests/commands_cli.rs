@@ -364,3 +364,42 @@ fn help_documents_json_refusal_semantics_and_where_model_families_are_declared()
     // No repository here: the help still says where the families come from.
     assert!(record.contains("[review.families]"), "{record}");
 }
+
+/// The instruction-bearing surfaces point at the workflow text the binary serves; none restates
+/// a review rule (it lives once, in `kalibr_core::config::WORKFLOW_TEXT`). Each listed file must
+/// exist and be readable: a moved file fails here instead of silently leaving the guard empty.
+#[test]
+fn instruction_surfaces_restate_no_review_rule() {
+    const SURFACES: [&str; 5] = [
+        "adapters/skill/SKILL.md",
+        "docs/agents.md",
+        "adapters/paseo/README.md",
+        "adapters/paseo/OVERVIEW.md",
+        "adapters/paseo/server/agent-open.ts",
+    ];
+    const RESTATEMENTS: [&str; 9] = [
+        "let `finish` proceed",
+        "only `not_required`",
+        "another model family",
+        "different model family",
+        "same_family_violation",
+        "unknown_family",
+        "ambiguous_family",
+        "required_on",
+        "do not commit",
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut hits = Vec::new();
+    for surface in SURFACES {
+        let text = match fs::read_to_string(root.join(surface)) {
+            Ok(text) => text.to_lowercase(),
+            Err(err) => panic!("cannot read the guarded surface {surface}: {err}"),
+        };
+        for needle in RESTATEMENTS {
+            if text.contains(needle) {
+                hits.push(format!("{surface}: `{needle}`"));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "restated review rule: {hits:#?}");
+}

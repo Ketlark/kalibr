@@ -3,7 +3,7 @@ Thin adapter for kalibr, a Git-native delivery engine. The plugin never reads th
 ## What it does
 
 - Adds a Finish panel to workspaces (Command Center item "kalibr: Finish work item" and the `/kalibr-finish` slash command). It runs `kalibr finish --dry-run`, shows the steps, the review status and the paths of the delivery commit, asks for a Conventional Commit message, then runs `kalibr finish` on confirmation and shows the step report or the refusal reason and recovery hint.
-- For agents opened in a repository that kalibr accepts (`kalibr config --json` succeeds), adds the `kalibr mcp` server (named `kalibr-paseo-plugin`; set `KALIBR_PASEO_NO_MCP=1` on the daemon to skip it) and a short delivery-workflow section to the agent's launch instructions.
+- For agents opened in a repository that kalibr accepts (`kalibr config --json` succeeds), adds the `kalibr mcp` server (named `kalibr-paseo-plugin`; set `KALIBR_PASEO_NO_MCP=1` on the daemon to skip it) and the delivery-workflow text the binary serves (`kalibr config --json`, `data.workflow`) to the agent's launch instructions.
 - Does nothing, and never throws, when the `kalibr` binary or `.delivery.toml` is missing.
 
 ## Setup

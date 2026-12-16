@@ -332,8 +332,10 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
             "review",
             "trailer",
             "work_items_dir",
+            "workflow",
         ],
     )?;
+    require_str("config.data", obj, "workflow")?;
     require_str("config.data", obj, "work_items_dir")?;
     require_str("config.data", obj, "trailer")?;
     require_str("config.data", obj, "base_branch")?;
@@ -1762,6 +1764,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "base_branch": "main",
             "finish_mode": "merge",
             "metrics_file": ".kalibr/deliveries.jsonl",
+            "workflow": "text",
             "gate": { "command": "exit 0" },
             "commit": { "message_check": null },
             "review": { "cross_family": true }

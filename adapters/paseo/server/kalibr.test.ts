@@ -204,10 +204,17 @@ test("ok:true without a data object is not kalibr's answer and fails the reposit
 test("the probe asks exec for a SIGKILL timeout and forwards the abort signal", async () => {
   const { exec, calls } = fakeExec(() => envelope({}));
   const abort = new AbortController();
-  assert.deepEqual(await isKalibrRepo(exec, "/w/repo", abort.signal), { ok: true });
+  assert.deepEqual(await isKalibrRepo(exec, "/w/repo", abort.signal), { ok: true, workflow: null });
   assert.equal(calls[0]?.options.killSignal, "SIGKILL");
   assert.equal(calls[0]?.options.signal, abort.signal);
   assert.equal(calls[0]?.options.timeout, 5_000);
+});
+
+test("the probe returns the workflow text `kalibr config --json` serves", async () => {
+  const served = fakeExec(() => envelope({ workflow: "the text" }));
+  assert.deepEqual(await isKalibrRepo(served.exec, "/w/repo"), { ok: true, workflow: "the text" });
+  const blank = fakeExec(() => envelope({ workflow: "  " }));
+  assert.deepEqual(await isKalibrRepo(blank.exec, "/w/repo"), { ok: true, workflow: null });
 });
 
 test("runFinish rejects a report for another work item or another kind of run", async () => {

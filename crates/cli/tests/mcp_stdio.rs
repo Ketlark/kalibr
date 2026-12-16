@@ -9,7 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use serde_json::{Value, json};
 
 use crate::common::{
-    TempRepo, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout, kalibr_command, toml_quote,
+    TempRepo, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout, kalibr, kalibr_command, parse_json,
+    toml_quote,
 };
 
 const ID: &str = "FEAT-1";
@@ -166,6 +167,63 @@ fn assert_text_matches_structured(result: &Value) {
     assert_eq!(
         serde_json::from_str::<Value>(text).ok().as_ref(),
         Some(payload(result))
+    );
+}
+
+/// The workflow text is served by the binary alone: `config --json` (`data.workflow`), the MCP
+/// `initialize` `instructions` and the `init --agents` section are the same string, and its review
+/// step is the one rule the owner fixed: ask `review status`, only two statuses let `finish` go.
+#[test]
+fn workflow_text_is_identical_in_config_json_mcp_instructions_and_init_agents() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+
+    let config = parse_json(&kalibr(&repo, &["--json", "config"]));
+    let workflow = config["data"]["workflow"].as_str().unwrap_or_default();
+    assert!(
+        workflow.contains(
+            "ask `kalibr review status`; only `not_required` and `approved` let `finish` proceed"
+        ),
+        "config.data.workflow: {:?}",
+        config["data"]["workflow"]
+    );
+    assert!(
+        !workflow.contains("required_on"),
+        "the review step must not be conditioned on paths: {workflow}"
+    );
+    // What to do per status: every non-passing status the policy can return is covered, and the
+    // waiver is the host's decision (`ReviewStatus` in `crates/core/src/review/policy.rs`).
+    for needle in [
+        "`required`",
+        "`stale`",
+        "`blocked`",
+        "`same_family_violation`",
+        "`unknown_family`",
+        "`ambiguous_family`",
+        "`fix_before_merge`",
+        "`block`",
+        "`finish --waive-review`",
+        "host's decision, never the agent's",
+        "hand back to the host",
+    ] {
+        assert!(workflow.contains(needle), "missing {needle}: {workflow}");
+    }
+    assert!(
+        !workflow.contains("get the review it asks for"),
+        "that advice is wrong for blocked and family statuses: {workflow}"
+    );
+
+    let mut session = Session::start(&repo);
+    let init = session.initialize();
+    assert_eq!(init["result"]["instructions"], workflow, "{init}");
+    session.finish();
+
+    let out = kalibr(&repo, &["--json", "init", "--agents", "--force"]);
+    assert_eq!(out.status.code(), Some(0));
+    let agents = std::fs::read_to_string(repo.root().join("AGENTS.md")).unwrap_or_default();
+    assert_eq!(
+        agents,
+        format!("<!-- kalibr:start -->\n{workflow}\n<!-- kalibr:end -->\n")
     );
 }
 

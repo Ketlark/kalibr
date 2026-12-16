@@ -10,19 +10,23 @@ pub const AGENTS_FILE_NAME: &str = "AGENTS.md";
 pub const AGENTS_START_MARKER: &str = "<!-- kalibr:start -->";
 pub const AGENTS_END_MARKER: &str = "<!-- kalibr:end -->";
 
+/// The one normative agent workflow text. The binary serves it everywhere: `config --json`
+/// (`data.workflow`), MCP `initialize` `instructions` and the `init --agents` section; adapters
+/// read it from there and keep no copy.
+pub const WORKFLOW_TEXT: &str = concat!(
+    "## Delivery workflow (kalibr)\n",
+    "\n",
+    "- Pick work with `kalibr ready`; read its spec with `kalibr show <ID>`.\n",
+    "- Implement on a branch and do NOT commit.\n",
+    "- Run `kalibr gate` until it passes.\n",
+    "- Review: ask `kalibr review status`; only `not_required` and `approved` let `finish` proceed. Waiving a required review (`finish --waive-review`) is the host's decision, never the agent's.\n",
+    "- Any other status: `required` / `stale`: get the review the policy asks for and record it with `kalibr review record`. `blocked`: a `fix_before_merge` verdict means fix, then the changed diff needs a new review; a `block` verdict means stop and hand back to the host. `same_family_violation` / `unknown_family` / `ambiguous_family`: the implementer, the reviewer or the `[review.families]` table may be at fault; follow the status message or hand back to the host.\n",
+    "- Delivery is done by the host with `kalibr finish <ID> -m \"<conventional commit>\"` (one commit; never commit or merge by hand).",
+);
+
 /// Marker-delimited agent workflow block written by `kalibr init --agents`.
-pub fn kalibr_agents_section() -> &'static str {
-    concat!(
-        "<!-- kalibr:start -->\n",
-        "## Delivery workflow (kalibr)\n",
-        "\n",
-        "- Pick work with `kalibr ready` and read its spec with `kalibr show <ID>`.\n",
-        "- Implement on a branch and do NOT commit.\n",
-        "- Run `kalibr gate` until it passes.\n",
-        "- Get a review from another model family and record it with `kalibr review record`.\n",
-        "- Delivery is done by the host with `kalibr finish <ID> -m \"<conventional commit>\"` (one commit; never commit or merge by hand).\n",
-        "<!-- kalibr:end -->",
-    )
+pub fn kalibr_agents_section() -> String {
+    format!("{AGENTS_START_MARKER}\n{WORKFLOW_TEXT}\n{AGENTS_END_MARKER}")
 }
 
 struct MarkerSpan {
@@ -84,6 +88,7 @@ fn find_standalone_markers(path: &Path, text: &str) -> Result<(Vec<MarkerSpan>, 
 /// preserving CRLF line endings when present.
 pub fn render_agents_md(path: &Path, existing: Option<&str>) -> Result<String> {
     let base_section = kalibr_agents_section();
+    let base_section = base_section.as_str();
     let Some(text) = existing else {
         return Ok(format!("{base_section}\n"));
     };
@@ -92,7 +97,7 @@ pub fn render_agents_md(path: &Path, existing: Option<&str>) -> Result<String> {
     let section = if eol == "\r\n" {
         base_section.replace('\n', "\r\n")
     } else {
-        base_section.to_string()
+        base_section.to_owned()
     };
 
     let (starts, ends) = find_standalone_markers(path, text)?;

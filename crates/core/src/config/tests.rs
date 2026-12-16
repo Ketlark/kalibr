@@ -940,3 +940,34 @@ fn glob_matches_recursive_reference_oracle_across_segment_grid() {
     assert!(review_cfg.matches_path("Cargo.toml"));
     assert!(!review_cfg.matches_path("crates/cli/src/main.rs"));
 }
+
+/// `init --agents` on a repository initialised before 0.3.0 replaces the old marked section with
+/// the current text and leaves every byte around it alone; a CRLF file gets the CRLF-normalised
+/// text.
+#[test]
+fn render_agents_md_replaces_the_pre_0_3_0_section_and_keeps_the_surroundings() {
+    const OLD_SECTION: &str = concat!(
+        "<!-- kalibr:start -->\n",
+        "## Delivery workflow (kalibr)\n",
+        "\n",
+        "- Pick work with `kalibr ready` and read its spec with `kalibr show <ID>`.\n",
+        "- Implement on a branch and do NOT commit.\n",
+        "- Run `kalibr gate` until it passes.\n",
+        "- Get a review from another model family and record it with `kalibr review record`.\n",
+        "- Delivery is done by the host with `kalibr finish <ID> -m \"<conventional commit>\"` (one commit; never commit or merge by hand).\n",
+        "<!-- kalibr:end -->",
+    );
+    let path = Path::new("AGENTS.md");
+    let current = kalibr_agents_section();
+    for eol in ["\n", "\r\n"] {
+        let wrap = |section: &str| {
+            format!("# Rules{eol}Keep it small.{eol}{eol}{section}{eol}# Footer{eol}")
+                .replace("\r\n", "\n")
+                .replace('\n', eol)
+        };
+        let existing = wrap(OLD_SECTION);
+        let rendered = render_agents_md(path, Some(&existing)).unwrap_or_default();
+        assert_eq!(rendered, wrap(&current), "eol {eol:?}");
+        assert!(!rendered.contains("Get a review from another model family"));
+    }
+}

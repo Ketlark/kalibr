@@ -504,7 +504,7 @@ required_on = []\n\
 
 mod agents;
 pub use agents::{
-    AGENTS_END_MARKER, AGENTS_FILE_NAME, AGENTS_START_MARKER, kalibr_agents_section,
+    AGENTS_END_MARKER, AGENTS_FILE_NAME, AGENTS_START_MARKER, WORKFLOW_TEXT, kalibr_agents_section,
     render_agents_md, upsert_agents_md,
 };
 

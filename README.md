@@ -25,7 +25,7 @@ kalibr is **experimental** until 1.0. Any release may change the work-item forma
 
 ## Why kalibr
 
-Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt scaffolding, bash allowlists, babysitting hooks) age badly and turn into cages. What keeps its value is the thin layer around **outcomes**: *what should be built next and is it unblocked? Did it pass the repo's own quality gate? Was it reviewed by a different model family? Was it actually delivered, and how did each model perform?* kalibr owns exactly that layer (and is built by dogfooding its own backlog in [`docs/work-items/`](docs/work-items/)):
+Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt scaffolding, bash allowlists, babysitting hooks) age badly and turn into cages. What keeps its value is the thin layer around **outcomes**: *which items are eligible now, and what evidence comes with their delivery? Did it pass the repo's own quality gate? Was it reviewed by a different model family? Was it actually delivered, and how did each model perform?* kalibr owns exactly that layer (and is built by dogfooding its own backlog in [`docs/work-items/`](docs/work-items/)):
 
 | Principle | What it means in practice |
 | --- | --- |
@@ -43,6 +43,10 @@ Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt sca
 - **Deliver**: `kalibr finish <ID> -m <msg> [--dry-run]`, `check [--since <ref>]` — single-commit atomic close (uncommitted work + item removal + Git trailers), fast-forward (`merge`) or push (`pr`), plus read-only contract/backlog/history linting.
 - **Measure**: `kalibr stats [--days N]`, `retro [--days N]` — per-model, per-lane, and per-reviewer delivery metrics plus facts (revert/rework counts, review rounds per reviewer) from Git trailers and `--numstat`.
 - **Integrations & updates**: synchronous stdio MCP server (`kalibr mcp`, 10 tools), Paseo plugin ([`adapters/paseo/`](adapters/paseo/) — Finish panel + agent tools/instructions, smoke-tested on Paseo 0.21.2), prebuilt installers with SHA-256 checksums, standalone `kalibr-update`, and `kalibr update [--check]` (with optional 24 h consent notice).
+
+## Out of scope
+
+kalibr sits next to your tracker; it is not one. It has no status workflow, assignment, estimates, due dates, sprints, comments or planning views. A priority (`p0`-`p3`) only orders ready work, and `kalibr board` stays the dependency and cycle projection of the backlog. It does not route or recommend models, run reviewers or agents, call forge APIs or meter tokens. It records and exports facts; repositories and hosts decide.
 
 ## Install
 
@@ -112,7 +116,7 @@ git switch -c api-pagination     # never implement on base_branch
 # ... implement, do NOT commit: finish commits for you ...
 kalibr gate
 
-# 4. Record cross-family review (when [review].required_on matches changed paths)
+# 4. Review: `kalibr review status API-PAGINATION`, then the rule in `kalibr config --json` (`data.workflow`)
 kalibr review record API-PAGINATION --impl claude-opus --reviewer gpt-5 --verdict accept
 
 # 5. Preview, then deliver in one commit (implementation + item removal + trailer, fast-forwarded or pushed)

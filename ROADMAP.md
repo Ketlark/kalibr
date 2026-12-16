@@ -47,7 +47,7 @@ Open work items in [`docs/work-items/`](docs/work-items/):
 
 - **`TEST-MUTANT-INVENTORY`** (`p1`, `core` — [`TEST-MUTANT-INVENTORY.md`](docs/work-items/TEST-MUTANT-INVENTORY.md)): close the gaps found by the first full mutation run (124 missed of 1,373): unit and boundary tests, CLI renderer tests, dead-guard deletion and documented exclusions for equivalent mutants.
 - **`ADAPTER-PASEO-FOLLOWUPS`** (`p2`, `adapter` — [`ADAPTER-PASEO-FOLLOWUPS.md`](docs/work-items/ADAPTER-PASEO-FOLLOWUPS.md)): Paseo plugin follow-ups from the `ADAPTER-PASEO-POLISH` review — arm stdio drain after normal child exit when descendants hold pipes, unify refused-item selection across refresh and reopen, clear selection after delivery even if refresh throws, bound test fixtures, and complete the live-daemon manual checklist.
-- **`ADAPTER-PASEO-EFFORT`** (`waiting`, `adapter` — [`ADAPTER-PASEO-EFFORT.md`](docs/work-items/ADAPTER-PASEO-EFFORT.md)): join `kalibr stats --json` deliveries to host-side Paseo agent effort, active time, cost, and transcripts locally in the plugin (nothing written to Git); waiting on `@getpaseo/plugin` to expose per-agent usage.
+- **`ADAPTER-PASEO-EFFORT`** (`p2`, on hold, `adapter` — [`ADAPTER-PASEO-EFFORT.md`](docs/work-items/ADAPTER-PASEO-EFFORT.md)): join `kalibr stats --json` deliveries to host-side Paseo agent effort, active time, cost, and transcripts locally in the plugin (nothing written to Git); waiting on `@getpaseo/plugin` to expose per-agent usage.
 - **`CORE-RETRO-HEALTH-SIGNALS`** (`p3`, `core` — [`CORE-RETRO-HEALTH-SIGNALS.md`](docs/work-items/CORE-RETRO-HEALTH-SIGNALS.md)): add diff/test-health flags (high prod churn with no tests, high test-to-prod ratio) and gate latency (`Gate-Seconds` trailer, median/p90, 15 s alert) to `kalibr retro`.
 
 ## Exploring
@@ -74,11 +74,10 @@ Candidates, not commitments: an idea becomes planned work only once it has a wor
 ### Authoring and integrations
 
 - **Backlog writes over MCP** (S/M): `new --body-file` and an MCP `create_item` tool, so reviewers file follow-ups without leaving the host.
-- **Workflow text from the binary** (S): serve the agent workflow section through MCP `instructions` and `config --json`, removing the copy the Paseo plugin keeps.
 - **Release-note delivery log** (S): `kalibr log --since <tag>` lists deliveries as release-note material.
 - **CI check** (S): a GitHub Action that runs `check --since` on pull requests and annotates findings.
 - **Verifiable reviews in `pr` mode** (M): a `Review-Fingerprint` trailer that `check --since` recomputes from the delivered tree.
 
 ### Out of scope
 
-kalibr does not route or recommend models, run reviewers or agents, call forge APIs, meter tokens or cost, sign identities, grow a policy DSL, rewrite history, or render dashboards. It records and exports facts; hosts decide and act.
+kalibr is not a tracker: no status workflow, assignment, estimates, due dates, sprints, comments or planning views. Priority only orders ready work, and `board` stays the dependency and cycle projection. It does not route or recommend models, run reviewers or agents, call forge APIs, meter tokens or cost, sign identities, grow a policy DSL, rewrite history, or render dashboards. It records and exports facts; repositories and hosts decide and act.

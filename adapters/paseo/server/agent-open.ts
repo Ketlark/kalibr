@@ -21,21 +21,6 @@ export function mcpInjectionEnabled(env: NodeJS.ProcessEnv = process.env): boole
  */
 export const OPEN_DEADLINE_MS = 5_500;
 
-/**
- * The workflow section `kalibr init --agents` writes into AGENTS.md, without its HTML markers.
- * No kalibr command prints it, so this is the plugin's one copy: `agent-open.test.ts` fails when
- * it drifts from `kalibr_agents_section()` in crates/core/src/config.rs.
- */
-export const WORKFLOW_SECTION = [
-  "## Delivery workflow (kalibr)",
-  "",
-  "- Pick work with `kalibr ready` and read its spec with `kalibr show <ID>`.",
-  "- Implement on a branch and do NOT commit.",
-  "- Run `kalibr gate` until it passes.",
-  "- Get a review from another model family and record it with `kalibr review record`.",
-  '- Delivery is done by the host with `kalibr finish <ID> -m "<conventional commit>"` (one commit; never commit or merge by hand).',
-].join("\n");
-
 export type OpenResult = Omit<PluginSessionOpenRequest, "metadata" | "background" | "capabilities"> &
   Partial<Pick<PluginSessionOpenRequest, "metadata" | "background" | "capabilities">>;
 
@@ -46,8 +31,13 @@ export interface OpenOptions {
   deadlineMs?: number;
 }
 
+/** What the probe learned in a kalibr repository: the workflow text `kalibr config --json` served. */
+export interface KalibrProbe {
+  workflow: string | null;
+}
+
 /**
- * Adds the kalibr MCP server and the workflow instructions to an agent that is about to open.
+ * Adds the kalibr MCP server and the workflow text the binary serves to an agent that is about to open.
  * Returns `undefined` (change nothing) for helpers, history reads, providers that accept neither,
  * repositories the probe rejects, and when the probe misses its deadline. Never throws and never
  * waits longer than the deadline: a failing or hanging probe means "not kalibr".
@@ -55,7 +45,7 @@ export interface OpenOptions {
 export async function withKalibr(
   request: PluginSessionOpenRequest,
   options: OpenOptions,
-  isKalibrRepo: (cwd: string, signal: AbortSignal) => Promise<boolean>,
+  probe: (cwd: string, signal: AbortSignal) => Promise<KalibrProbe | null>,
 ): Promise<OpenResult | undefined> {
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,13 +55,14 @@ export async function withKalibr(
     const canPrompt = request.capabilities.appendSystemPrompt;
     if (!canMcp && !canPrompt) return undefined;
 
-    const deadline = new Promise<false>((resolve) => {
+    const deadline = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
         abort.abort();
-        resolve(false);
+        resolve(null);
       }, options.deadlineMs ?? OPEN_DEADLINE_MS);
     });
-    if (!(await Promise.race([isKalibrRepo(request.cwd, abort.signal), deadline]))) return undefined;
+    const found = await Promise.race([probe(request.cwd, abort.signal), deadline]);
+    if (!found) return undefined;
 
     const result: OpenResult = { ...request };
     if (canMcp && !(MCP_SERVER_NAME in request.mcpServers)) {
@@ -81,8 +72,8 @@ export async function withKalibr(
       };
     }
     const prompts = request.appendSystemPrompt ?? [];
-    if (canPrompt && !prompts.includes(WORKFLOW_SECTION)) {
-      result.appendSystemPrompt = [...prompts, WORKFLOW_SECTION];
+    if (canPrompt && found.workflow !== null && !prompts.includes(found.workflow)) {
+      result.appendSystemPrompt = [...prompts, found.workflow];
     }
     return result;
   } catch {

@@ -19,7 +19,10 @@ export default function contribute(server: PluginServerContext) {
         return await withKalibr(
           request,
           { bin: kalibrBin(), injectMcp: mcpInjectionEnabled() },
-          async (cwd, signal) => (await isKalibrRepo(defaultExec, cwd, signal)).ok,
+          async (cwd, signal) => {
+            const probe = await isKalibrRepo(defaultExec, cwd, signal);
+            return probe.ok ? { workflow: probe.workflow } : null;
+          },
         );
       } catch {
         return undefined;
