@@ -22,5 +22,5 @@ The agent workflow exists in five copies that disagree: `README.md`, `docs/agent
 ## Acceptance criteria
 - A test proves the MCP `instructions`, `config --json` and `init --agents` output carry the same text.
 - `rg` finds no restated review rule in `adapters/` or `docs/agents.md`.
-- The Paseo plugin tests pass with the injected text read from the binary.
+- The Paseo plugin tests pass with the injected text read from the binary (`npm test` in `adapters/paseo`). Today `agent-open.test.ts:111` fails on `main`: it reads `crates/core/src/config.rs`, deleted by `bf6f647`; the copy it guards goes away with this item.
 - The full verification gate passes.
