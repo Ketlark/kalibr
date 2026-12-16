@@ -238,6 +238,36 @@ fn gate_accepts_tilde_base_and_scrubs_inherited_git_env() {
     );
 }
 
+/// `kalibr gate` alone delivers no item: it must not pass on the item variables of an enclosing
+/// `finish` (here a parent that has both set), which only `finish` exports to its own gate.
+#[test]
+fn gate_alone_does_not_see_the_work_item_variables_of_a_parent() {
+    let cmd = gate_cmd_seq(&[
+        &gate_cmd_env_or("KALIBR_WORK_ITEM", "unset"),
+        &gate_cmd_env_or("KALIBR_WORK_ITEM_PATH", "unset"),
+    ]);
+    let dir = gate_dir_with_command("cli-gate-item-env", None, &cmd);
+
+    let Ok(output) = kalibr_command(&dir)
+        .env("KALIBR_WORK_ITEM", "FEAT-1")
+        .env("KALIBR_WORK_ITEM_PATH", "docs/work-items/FEAT-1.md")
+        .args(["--json", "gate"])
+        .output()
+    else {
+        panic!("failed to run kalibr");
+    };
+
+    assert!(output.status.success());
+    let parsed = parse_json(&output);
+    assert_eq!(
+        parsed["data"]["stdout_tail"]
+            .as_str()
+            .map(normalize_newlines)
+            .as_deref(),
+        Some("unset\nunset\n")
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_json_gate_preserves_embedded_quotes_and_exit_code() {

@@ -30,6 +30,7 @@ The body is free-form Markdown: context, acceptance criteria, objective metrics.
 
 - `{{base}}` expands to `--base` or `base_branch`. Because it is interpolated into a shell command, it must be non-empty, must not start with `-` or `~`, and may only contain `[A-Za-z0-9._/@~-]` (so `origin/main` and `HEAD~1` work).
 - Inherited `GIT_*` repository-selection and config-override variables are removed, so hooks and worktrees cannot redirect Git calls made by the gate.
+- When `kalibr finish` runs the gate, the gate process gets `KALIBR_WORK_ITEM` (the item ID) and `KALIBR_WORK_ITEM_PATH` (the item file relative to the repository root, `/`-separated), so a gate can read the item file to know what the lot touches. `kalibr gate` run alone sets neither.
 - **Human mode** inherits stdio and prints a one-line summary on stderr.
 - **`--json` mode** captures bounded 16 KiB stdout/stderr tails, never leaks child output to stdout, and reports `exit_code` and `duration_ms`. `*_truncated: true` means the tail may be incomplete.
 - A failing gate is a *result*, not a kalibr error: `ok: true`, `passed: false`. kalibr exits with the gate's own exit code; if the gate was killed by a signal (`exit_code: null`) or returned a code outside `1..=255`, it exits with `1`.

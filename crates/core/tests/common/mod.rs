@@ -489,3 +489,33 @@ pub fn gate_cmd_large_concurrent(lines: usize) -> String {
         "for /L %i in (0,1,{last}) do (echo OUT-%i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx& >&2 echo ERR-%i-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy)"
     )
 }
+
+/// Shell command that writes the value of each environment variable of `names` to `out`, one
+/// per line, in order (`unset` when a variable is not set).
+#[cfg(not(windows))]
+pub fn gate_cmd_dump_env(out: &Path, names: &[&str]) -> String {
+    let args: Vec<String> = names
+        .iter()
+        .map(|n| format!("\"${{{n}-unset}}\""))
+        .collect();
+    let format = "%s\\n".repeat(names.len());
+    format!(
+        "printf '{format}' {} > '{}'",
+        args.join(" "),
+        escape_sh_single(&out.to_string_lossy())
+    )
+}
+
+/// Shell command that writes the value of each environment variable of `names` to `out`, one
+/// per line, in order (`unset` when a variable is not set).
+#[cfg(windows)]
+pub fn gate_cmd_dump_env(out: &Path, names: &[&str]) -> String {
+    let out = out.to_string_lossy();
+    let mut commands = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        // Redirection first: an expanded value ending in a digit (`FEAT-1`) must never touch `>`.
+        let redirect = if i == 0 { ">" } else { ">>" };
+        commands.push(format!("{redirect}\"{out}\" echo %{name}%"));
+    }
+    commands.join("& ")
+}

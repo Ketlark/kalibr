@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::Result;
 use crate::gate::tail::{TailBuffer, read_tail_into, snapshot_tail};
-use crate::gate::{GateError, GateOutput, GateReport, expand_command};
+use crate::gate::{GateError, GateItem, GateOutput, GateReport, expand_command};
 
 pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+const ENV_WORK_ITEM: &str = "KALIBR_WORK_ITEM";
+const ENV_WORK_ITEM_PATH: &str = "KALIBR_WORK_ITEM_PATH";
 
 /// Run `[gate].command` from `repo_root` with `{{base}}` = `base_override` or `config.base_branch`.
 /// A failing gate is `Ok(report)` with `passed = false`, NOT an `Err`.
@@ -19,7 +22,18 @@ pub fn run_gate(
     base_override: Option<&str>,
     output: GateOutput,
 ) -> Result<GateReport> {
-    run_gate_with_grace(repo_root, config, base_override, output, DRAIN_GRACE)
+    run(repo_root, config, base_override, output, None, DRAIN_GRACE)
+}
+
+/// [`run_gate`] for `finish`: the gate process also gets `KALIBR_WORK_ITEM` and
+/// `KALIBR_WORK_ITEM_PATH` (see [`GateItem`]).
+pub fn run_gate_for_item(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    output: GateOutput,
+    item: &GateItem,
+) -> Result<GateReport> {
+    run(repo_root, config, None, output, Some(item), DRAIN_GRACE)
 }
 
 /// Internal test seam for injecting a shorter pipe-drain grace period in integration tests.
@@ -30,6 +44,17 @@ pub fn run_gate_with_grace(
     config: &ProjectConfig,
     base_override: Option<&str>,
     output: GateOutput,
+    drain_grace: Duration,
+) -> Result<GateReport> {
+    run(repo_root, config, base_override, output, None, drain_grace)
+}
+
+fn run(
+    repo_root: &Path,
+    config: &ProjectConfig,
+    base_override: Option<&str>,
+    output: GateOutput,
+    item: Option<&GateItem>,
     drain_grace: Duration,
 ) -> Result<GateReport> {
     let Some(gate) = &config.gate else {
@@ -46,6 +71,18 @@ pub fn run_gate_with_grace(
     let mut cmd = shell_command(&command);
     crate::git::scrub_git_env(&mut cmd);
     cmd.current_dir(repo_root);
+    // Always set or removed: a gate that is not delivering an item must not see the variables of
+    // an enclosing `finish` (this repository's own gate runs tests that call `run_gate`).
+    match item {
+        Some(item) => {
+            cmd.env(ENV_WORK_ITEM, &item.id);
+            cmd.env(ENV_WORK_ITEM_PATH, &item.path);
+        }
+        None => {
+            cmd.env_remove(ENV_WORK_ITEM);
+            cmd.env_remove(ENV_WORK_ITEM_PATH);
+        }
+    }
 
     match output {
         GateOutput::Inherit => {

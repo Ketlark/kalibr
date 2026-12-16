@@ -17,7 +17,7 @@ use kalibr_core::metrics::{compute_retro, compute_stats};
 use kalibr_core::review::{ReviewInput, ReviewIssue, ReviewStatus, ReviewVerdict, record_review};
 use kalibr_core::work_item::{Board, delivered_ids};
 
-use crate::common::{TempDir, TempRepo, git_command};
+use crate::common::{TempDir, TempRepo, gate_cmd_dump_env, git_command, normalize_newlines};
 
 const ID: &str = "FEAT-1";
 const MESSAGE: &str = "feat(core): deliver the feature";
@@ -1189,6 +1189,24 @@ fn a_failing_gate_stops_before_the_review_and_the_commit() {
     );
     assert_eq!(report.review_status, None, "the review runs after the gate");
     assert_eq!(state(&repo, repo.root()), before);
+}
+
+/// The gate learns which item finish delivers, from the environment: the ID and the item file
+/// path relative to the top level (`/`-separated), read from a dump written outside the repo.
+#[test]
+#[ignore = "slow"]
+fn the_gate_is_told_which_item_finish_delivers() {
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
+    let dump = TempDir::new("finish-gate-env");
+    let out = dump.path().join("env.txt");
+    let command = gate_cmd_dump_env(&out, &["KALIBR_WORK_ITEM", "KALIBR_WORK_ITEM_PATH"]);
+    let config = with_gate(&load_config(repo.root()), &command);
+
+    let report = run_with(repo.root(), &config, ID, MESSAGE, false);
+
+    assert_eq!(report.reason, None, "{}", report.message);
+    let seen = normalize_newlines(&fs::read_to_string(&out).unwrap_or_default());
+    assert_eq!(seen, format!("{ID}\n{ITEM}\n"));
 }
 
 /// Run `gate` on a tree with an uncommitted implementation and expect `reason` at the gate

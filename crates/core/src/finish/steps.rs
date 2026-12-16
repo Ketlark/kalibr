@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::gate::run_gate;
+use crate::gate::{GateItem, run_gate_for_item};
 use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
 use crate::review::{Pinned, ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
 
@@ -54,7 +54,11 @@ impl Run {
     // ----- Gate --------------------------------------------------------------------------
 
     pub(super) fn gate_step(&mut self) -> StepResult {
-        let report = run_gate(&self.top, &self.config, None, self.gate_output)
+        let item = GateItem {
+            id: self.work_item.clone(),
+            path: self.item_path.clone(),
+        };
+        let report = run_gate_for_item(&self.top, &self.config, self.gate_output, &item)
             .map_err(|e| Failure::new(R::GateError, e.to_string()))?;
         let (passed, ms) = (report.passed, report.duration_ms);
         let exit = report

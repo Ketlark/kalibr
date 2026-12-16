@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use thiserror::Error;
 
-pub use shell::{DRAIN_GRACE, run_gate, run_gate_with_grace};
+pub use shell::{DRAIN_GRACE, run_gate, run_gate_for_item, run_gate_with_grace};
 pub use tail::DEFAULT_TAIL_BYTES;
 
 #[derive(Debug, Error)]
@@ -36,6 +36,14 @@ pub enum GateOutput {
     Inherit,
     /// JSON mode: null stdin; capture stdout/stderr, keeping only the last `tail_bytes` bytes of each.
     Capture { tail_bytes: usize },
+}
+
+/// The work item `finish` delivers, exported to the gate process as `KALIBR_WORK_ITEM` (the ID)
+/// and `KALIBR_WORK_ITEM_PATH` (the item file, relative to the top level, `/`-separated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateItem {
+    pub id: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
