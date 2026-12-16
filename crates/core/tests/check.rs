@@ -241,6 +241,64 @@ base_branch = "main"
 }
 
 #[test]
+fn priority_waiting_reports_one_error_per_item_with_the_on_hold_hint() {
+    let repo = new_clean();
+    let body = "Body.\n\n## Acceptance criteria\n- OK.\n";
+    write_check_item(&repo, "WAIT-B", "waiting", 2, &[], body);
+    write_check_item(&repo, "WAIT-A", "waiting", 1, &[], body);
+
+    let report = check(&repo);
+    assert!(!report.ok);
+    assert_eq!(report.errors, 2, "{:?}", report.findings);
+    assert_eq!(
+        codes(&report),
+        vec!["item_priority_waiting", "item_priority_waiting"]
+    );
+    assert_eq!(report.findings[0].subject, "WAIT-A");
+    assert_eq!(report.findings[1].subject, "WAIT-B");
+    for finding in &report.findings {
+        assert_eq!(finding.severity, Severity::Error);
+        let hint = finding.fix_hint.as_deref().unwrap_or_default();
+        assert!(
+            hint.contains("on_hold = \"<reason>\"") && hint.contains("real priority"),
+            "{hint}"
+        );
+    }
+}
+
+#[test]
+fn priority_waiting_does_not_hide_another_backlog_error() {
+    let repo = new_clean();
+    let body = "Body.\n\n## Acceptance criteria\n- OK.\n";
+    // `BROKEN.md` sorts before the waiting item, so the board load fails on it first.
+    repo.write("docs/work-items/BROKEN.md", "# no frontmatter here\n");
+    write_check_item(&repo, "WAIT-A", "waiting", 1, &[], body);
+
+    let report = check(&repo);
+    assert!(!report.ok);
+    assert_eq!(report.errors, 2, "{:?}", report.findings);
+    let mut found: Vec<(&str, &str)> = report
+        .findings
+        .iter()
+        .map(|f| (f.code.as_str(), f.subject.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        vec![
+            ("backlog_invalid", "docs/work-items"),
+            ("item_priority_waiting", "WAIT-A")
+        ]
+    );
+    let invalid = report.findings.iter().find(|f| f.code == "backlog_invalid");
+    assert!(
+        invalid.is_some_and(|f| f.message.contains("missing frontmatter")),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
 fn dangling_dependency_reports_error() {
     let repo = new_clean();
     write_check_item(

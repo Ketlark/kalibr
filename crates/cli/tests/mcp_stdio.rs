@@ -368,12 +368,12 @@ fn full_delivery_loop_over_stdio() {
 /// `list_ready_items` shares `ready --json`'s filter: deferred and blocked items are not offered.
 #[test]
 #[ignore = "slow"]
-fn list_ready_items_excludes_later_and_waiting_items() {
+fn list_ready_items_excludes_later_and_held_items() {
     let repo = TempRepo::new();
     repo.write_config("");
     repo.write_item("A", "rank = 1\n", "Body\n");
     repo.write_item("L", "priority = \"later\"\n", "Body\n");
-    repo.write_item("W", "priority = \"waiting\"\n", "Body\n");
+    repo.write_item("W", "on_hold = \"owner decision pending\"\n", "Body\n");
     repo.write_item("D", "depends_on = [\"L\"]\n", "Body\n");
     repo.commit_all("chore: seed");
     let mut session = Session::start(&repo);

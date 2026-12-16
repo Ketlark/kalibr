@@ -83,13 +83,7 @@ fn rejects_bad_toml_and_missing_fields() {
 
 #[test]
 fn parse_work_item_round_trips_and_tolerates_adversarial_inputs() {
-    let priorities = [
-        Priority::P0,
-        Priority::P1,
-        Priority::P2,
-        Priority::Later,
-        Priority::Waiting,
-    ];
+    let priorities = [Priority::P0, Priority::P1, Priority::P2, Priority::Later];
     let special_strings = [
         "plain",
         "🦀 unicode café",
@@ -113,6 +107,7 @@ fn parse_work_item_round_trips_and_tolerates_adversarial_inputs() {
                     id: format!("ITEM-{idx}"),
                     title: special.to_string(),
                     priority,
+                    on_hold: (idx % 2 == 0).then(|| "owner decision: café 🦀".to_string()),
                     rank: if idx % 2 == 0 { 0 } else { u32::MAX },
                     lane: special.to_string(),
                     depends_on: if idx == 0 {
@@ -177,6 +172,83 @@ fn parse_work_item_round_trips_and_tolerates_adversarial_inputs() {
             "unexpected result for {malformed:?}: {err:?}"
         );
     }
+}
+
+fn on_hold_doc(on_hold_line: &str) -> String {
+    format!("+++\nid = \"A\"\ntitle = \"T\"\npriority = \"p0\"\n{on_hold_line}+++\nBody\n")
+}
+
+#[test]
+fn on_hold_is_the_reason_when_present_and_none_when_absent() {
+    let Ok((held, _)) = parse_work_item(
+        &path(),
+        &on_hold_doc("on_hold = \"waiting for the owner: GO / NO-GO\"\n"),
+    ) else {
+        panic!("expected a held item to parse");
+    };
+    assert_eq!(held.priority, Priority::P0);
+    assert_eq!(
+        held.on_hold.as_deref(),
+        Some("waiting for the owner: GO / NO-GO")
+    );
+    let Ok((free, _)) = parse_work_item(&path(), &on_hold_doc("")) else {
+        panic!("expected an item without on_hold to parse");
+    };
+    assert_eq!(free.on_hold, None);
+}
+
+#[test]
+fn a_blank_multiline_or_control_character_on_hold_reason_is_refused() {
+    for (reason, expected) in [
+        ("\"\"", "empty"),
+        ("\"  \"", "empty"),
+        ("\"one\\ntwo\"", "control"),
+        ("\"one\\r\\ntwo\"", "control"),
+        ("\"tab\\there\"", "control"),
+        ("\"bell\\u0007\"", "control"),
+        ("\"nul\\u0000\"", "control"),
+    ] {
+        let err = parse_work_item(&path(), &on_hold_doc(&format!("on_hold = {reason}\n")));
+        assert!(
+            matches!(
+                err,
+                Err(Error::WorkItem(WorkItemError::Invalid { ref message, .. }))
+                    if message.contains("`on_hold`") && message.contains(expected)
+            ),
+            "{reason}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn priority_waiting_is_refused_with_its_own_error() {
+    let doc = "+++\nid = \"A\"\ntitle = \"T\"\npriority = \"waiting\"\n+++\nBody\n";
+    let err = parse_work_item(&path(), doc);
+    assert!(
+        matches!(
+            err,
+            Err(Error::WorkItem(WorkItemError::RemovedWaitingPriority { ref path }))
+                if *path == self::path()
+        ),
+        "{err:?}"
+    );
+    let text = match err {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("expected `waiting` to be refused"),
+    };
+    assert!(
+        text.contains("`priority = \"waiting\"`")
+            && text.contains("real priority")
+            && text.contains("`on_hold = \"<reason>\"`"),
+        "{text}"
+    );
+    // Any other unknown priority keeps the generic frontmatter error.
+    let other = parse_work_item(&path(), &doc.replace("waiting", "urgent"));
+    assert!(matches!(
+        other,
+        Err(Error::WorkItem(WorkItemError::Invalid { ref message, .. }))
+            if message.contains("invalid frontmatter")
+    ));
 }
 
 #[test]

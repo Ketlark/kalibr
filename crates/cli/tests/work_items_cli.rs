@@ -188,7 +188,11 @@ fn deferred_repo() -> TempRepo {
     repo.write_config("");
     repo.write_item("A", "rank = 1\n", "Body A\n");
     repo.write_item("L", "priority = \"later\"\nrank = 1\n", "Body L\n");
-    repo.write_item("W", "priority = \"waiting\"\nrank = 2\n", "Body W\n");
+    repo.write_item(
+        "W",
+        "on_hold = \"owner decision pending\"\nrank = 2\n",
+        "Body W\n",
+    );
     repo.write_item(
         "D",
         "priority = \"p1\"\nrank = 3\ndepends_on = [\"L\"]\n",
@@ -199,7 +203,7 @@ fn deferred_repo() -> TempRepo {
 }
 
 #[test]
-fn ready_excludes_later_and_waiting_items_in_json_and_human_output() {
+fn ready_excludes_later_and_held_items_in_json_and_human_output() {
     let repo = deferred_repo();
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "ready"]));
@@ -232,7 +236,7 @@ fn ready_is_empty_when_only_deferred_or_blocked_items_remain() {
     let repo = TempRepo::new();
     repo.write_config("");
     repo.write_item("L", "priority = \"later\"\n", "Body L\n");
-    repo.write_item("W", "priority = \"waiting\"\n", "Body W\n");
+    repo.write_item("W", "on_hold = \"owner decision pending\"\n", "Body W\n");
     repo.write_item("B", "depends_on = [\"L\"]\n", "Body B\n");
     repo.commit_empty("chore: seed");
     let (json_out, human_out) = std::thread::scope(|s| {
@@ -258,7 +262,7 @@ fn ready_is_empty_when_only_deferred_or_blocked_items_remain() {
 }
 
 #[test]
-fn board_separates_deferred_items_from_ready_and_keeps_json_states() {
+fn board_separates_held_and_deferred_items_from_ready_and_keeps_json_states() {
     let repo = deferred_repo();
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "board"]));
@@ -283,9 +287,24 @@ fn board_separates_deferred_items_from_ready_and_keeps_json_states() {
         states,
         [
             ("A", "ready"),
+            ("W", "ready"),
             ("D", "blocked"),
             ("L", "ready"),
-            ("W", "ready")
+        ]
+    );
+    let on_hold: Vec<(&str, &Value)> = value["data"]["items"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|i| Some((i["meta"]["id"].as_str()?, &i["meta"]["on_hold"])))
+        .collect();
+    assert_eq!(
+        on_hold,
+        [
+            ("A", &Value::Null),
+            ("W", &Value::from("owner decision pending")),
+            ("D", &Value::Null),
+            ("L", &Value::Null),
         ]
     );
 
@@ -296,15 +315,68 @@ fn board_separates_deferred_items_from_ready_and_keeps_json_states() {
         [
             "READY (1)",
             "  A [p0/1] ready Title of A",
-            "DEFERRED (2)",
+            "DEFERRED (1)",
             "  L [later/1] ready Title of L",
-            "  W [waiting/2] ready Title of W",
+            "ON HOLD (1)",
+            "  W [p0/2] ready Title of W (on hold: owner decision pending)",
             "BLOCKED (1)",
             "  D [p1/3] blocked Title of D (waiting on: L)",
             "DELIVERED (0)",
         ],
         "{board}"
     );
+}
+
+#[test]
+#[ignore = "slow"]
+fn new_on_hold_round_trips_through_show_and_waiting_is_no_longer_a_priority() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    repo.commit_empty("chore: init");
+
+    let created = json(
+        &repo,
+        &[
+            "--json",
+            "new",
+            "HELD-1",
+            "--title",
+            "Held item",
+            "--priority",
+            "p0",
+            "--on-hold",
+            "owner decision: GO / NO-GO",
+        ],
+    );
+    assert_eq!(created["data"]["meta"]["priority"], "p0");
+    assert_eq!(
+        created["data"]["meta"]["on_hold"],
+        "owner decision: GO / NO-GO"
+    );
+    let shown = json(&repo, &["--json", "show", "HELD-1"]);
+    assert_eq!(created["data"], shown["data"]);
+    assert_eq!(shown["data"]["state"], "ready");
+    assert_eq!(
+        json(&repo, &["--json", "ready"])["data"],
+        serde_json::json!({ "items": [] })
+    );
+
+    let plain = json(&repo, &["--json", "new", "PLAIN-1", "--title", "Plain"]);
+    assert_eq!(plain["data"]["meta"]["on_hold"], Value::Null);
+
+    let blank = kalibr(
+        &repo,
+        &["--json", "new", "BAD-1", "--title", "Bad", "--on-hold", " "],
+    );
+    assert_eq!(blank.status.code(), Some(1), "{:?}", blank.stderr);
+    assert!(!repo.root().join("docs/work-items/BAD-1.md").exists());
+
+    let waiting = kalibr(
+        &repo,
+        &["new", "BAD-2", "--title", "Bad", "--priority", "waiting"],
+    );
+    assert_eq!(waiting.status.code(), Some(2));
+    assert!(!repo.root().join("docs/work-items/BAD-2.md").exists());
 }
 
 #[test]

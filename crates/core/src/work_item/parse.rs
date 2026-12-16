@@ -1,6 +1,7 @@
 use std::path::{Component, Path};
 
 use crate::error::Result;
+use crate::git::line_reason_problem;
 use crate::work_item::{WorkItemError, WorkItemMeta};
 
 const FRONTMATTER_DELIMITER: &str = "+++";
@@ -55,15 +56,36 @@ pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)>
         return Err(invalid("unterminated frontmatter: missing closing `+++` line").into());
     };
 
-    let meta: WorkItemMeta = toml::from_str(toml_src).map_err(|source| WorkItemError::Invalid {
-        path: path.to_path_buf(),
-        message: format!("invalid frontmatter: {}", source.message()),
+    let meta: WorkItemMeta = toml::from_str(toml_src).map_err(|source| {
+        if names_removed_waiting_priority(toml_src) {
+            return WorkItemError::RemovedWaitingPriority {
+                path: path.to_path_buf(),
+            };
+        }
+        WorkItemError::Invalid {
+            path: path.to_path_buf(),
+            message: format!("invalid frontmatter: {}", source.message()),
+        }
     })?;
     if meta.id.trim().is_empty() {
         return Err(invalid("`id` must not be empty").into());
     }
+    if let Some(problem) = meta
+        .on_hold
+        .as_deref()
+        .and_then(|reason| line_reason_problem("`on_hold` reason", reason))
+    {
+        return Err(invalid(&problem).into());
+    }
 
     Ok((meta, body.trim_start_matches('\n').to_string()))
+}
+
+/// Whether the frontmatter sets the removed `priority = "waiting"`; only read once the typed
+/// parse has failed, to give that case its own error.
+fn names_removed_waiting_priority(toml_src: &str) -> bool {
+    toml::from_str::<toml::Table>(toml_src)
+        .is_ok_and(|table| table.get("priority").and_then(toml::Value::as_str) == Some("waiting"))
 }
 
 fn split_frontmatter(rest: &str) -> Option<(&str, &str)> {

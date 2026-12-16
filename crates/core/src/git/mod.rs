@@ -24,6 +24,6 @@ pub use rules::{
     ScratchDir, ensure_temp_dir_outside_worktree, is_valid_trailer_token,
 };
 pub(crate) use rules::{
-    check_existing_ancestors, check_trailer_config, refuse_symlink_file, shell_quote,
-    validate_base_ref, work_item_id_problem,
+    check_existing_ancestors, check_trailer_config, line_reason_problem, refuse_symlink_file,
+    shell_quote, validate_base_ref, work_item_id_problem,
 };

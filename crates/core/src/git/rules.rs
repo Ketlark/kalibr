@@ -46,6 +46,21 @@ pub(crate) fn check_trailer_config(repo_root: &Path, trailer: &str) -> Result<()
     })
 }
 
+/// Why `reason` is unusable as a free-text reason recorded in a commit trailer or a work item
+/// (`--waive-review`, `on_hold`), or `None` when it is one non-empty line without control
+/// characters. `what` names the reason in the message.
+pub(crate) fn line_reason_problem(what: &str, reason: &str) -> Option<String> {
+    if reason.trim().is_empty() {
+        return Some(format!("{what} is empty"));
+    }
+    if reason.chars().any(char::is_control) {
+        return Some(format!(
+            "{what} must be one line without control characters (no newline, tab, ...)"
+        ));
+    }
+    None
+}
+
 /// Why `id` is unusable as a work-item ID / file stem, or `None` when valid.
 /// Enforced identically on every OS: rejects empty/whitespace-padded IDs, trailing dots,
 /// path separators, `:`, control chars, non-single-normal-component paths, and Windows

@@ -12,7 +12,9 @@ use thiserror::Error;
 pub use board::Board;
 pub use parse::{parse_work_item, portable_path, work_items_dir_problem};
 pub use paths::{path_glob_problem, paths_outside};
-pub use store::{NewWorkItemInput, create_work_item, delivered_ids};
+pub use store::{
+    NewWorkItemInput, create_work_item, delivered_ids, removed_waiting_priority_items,
+};
 
 #[derive(Debug, Error)]
 pub enum WorkItemError {
@@ -37,6 +39,11 @@ pub enum WorkItemError {
         .commit.as_deref().map(|c| format!(" by commit {c}")).unwrap_or_default()
     )]
     Delivered { id: String, commit: Option<String> },
+
+    #[error(
+        "invalid work item {path}: `priority = \"waiting\"` no longer exists: a hold is not a priority; set the real priority and `on_hold = \"<reason>\"`"
+    )]
+    RemovedWaitingPriority { path: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,12 +53,11 @@ pub enum Priority {
     P1,
     P2,
     Later,
-    Waiting,
 }
 
 impl Priority {
     /// Whether an item at this priority may be offered as next work (`p0`, `p1`, `p2`);
-    /// `later` and `waiting` are deferred by intent.
+    /// `later` is deferred by intent.
     pub const fn is_actionable(self) -> bool {
         matches!(self, Self::P0 | Self::P1 | Self::P2)
     }
@@ -62,7 +68,6 @@ impl Priority {
             Self::P1 => "p1",
             Self::P2 => "p2",
             Self::Later => "later",
-            Self::Waiting => "waiting",
         }
     }
 }
@@ -103,6 +108,11 @@ pub struct WorkItemMeta {
     pub id: String,
     pub title: String,
     pub priority: Priority,
+    /// Why the item cannot start until something outside the backlog happens (one non-empty
+    /// line without control characters). `None` (key absent): not held. A held item is never
+    /// offered as ready work, whatever its priority.
+    #[serde(default)]
+    pub on_hold: Option<String>,
     #[serde(default)]
     pub rank: u32,
     #[serde(default = "default_lane")]
@@ -115,6 +125,14 @@ pub struct WorkItemMeta {
     /// (key absent): no restriction; `Some(globs)`: `finish` refuses a change outside them.
     #[serde(default)]
     pub paths: Option<Vec<String>>,
+}
+
+impl WorkItemMeta {
+    /// Whether the item may be offered as next work once its dependencies are met: an
+    /// actionable priority and no hold.
+    pub fn is_offerable(&self) -> bool {
+        self.priority.is_actionable() && self.on_hold.is_none()
+    }
 }
 
 fn default_lane() -> String {
@@ -154,7 +172,6 @@ mod tests {
             (Priority::P1, "p1"),
             (Priority::P2, "p2"),
             (Priority::Later, "later"),
-            (Priority::Waiting, "waiting"),
         ] {
             assert_eq!(priority.as_str(), expected);
             assert_eq!(priority.to_string(), expected);

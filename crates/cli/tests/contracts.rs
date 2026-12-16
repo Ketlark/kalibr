@@ -279,6 +279,7 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
             "depends_on",
             "id",
             "lane",
+            "on_hold",
             "paths",
             "priority",
             "rank",
@@ -288,7 +289,13 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
     )?;
     require_str(&meta_ctx, meta, "id")?;
     require_str(&meta_ctx, meta, "title")?;
-    require_str(&meta_ctx, meta, "priority")?;
+    let priority = require_str(&meta_ctx, meta, "priority")?;
+    if !matches!(priority, "p0" | "p1" | "p2" | "later") {
+        return Err(breaking_change(format!(
+            "`{meta_ctx}.priority` must be one of p0, p1, p2, later, got `{priority}`"
+        )));
+    }
+    require_nullable_str(&meta_ctx, meta, "on_hold")?;
     require_u64(&meta_ctx, meta, "rank")?;
     require_str(&meta_ctx, meta, "lane")?;
     require_str_array(&meta_ctx, meta, "depends_on")?;
@@ -1407,6 +1414,26 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
         panic!("{msg}");
     }
 
+    let held_args = [
+        "--json",
+        "new",
+        "NEW-2",
+        "--title",
+        "Held contract item",
+        "--on-hold",
+        "owner decision pending",
+    ];
+    let held_out = kalibr(&repo, &held_args);
+    assert!(held_out.status.success(), "new --on-hold failed");
+    let held_json = parse_json(&held_out, &held_args);
+    if let Err(msg) = check_new_contract(&held_json) {
+        panic!("{msg}");
+    }
+    assert_eq!(
+        held_json["data"]["meta"]["on_hold"],
+        "owner decision pending"
+    );
+
     // Populated `stats --json` contract check (non-empty by_model, by_lane, by_reviewer).
     repo.commit_all("chore: seed");
     assert!(std::fs::remove_file(repo.root().join("docs/work-items/A.md")).is_ok());
@@ -1542,6 +1569,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "id": "A",
             "title": "Title A",
             "priority": "p0",
+            "on_hold": null,
             "rank": 1,
             "lane": "core",
             "depends_on": [],
@@ -1576,6 +1604,34 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         assert!(
             matches!(&res, Err(msg) if msg.contains("paths") && msg.contains(fragment)),
             "{paths:?}: {res:?}"
+        );
+    }
+
+    // `meta.on_hold` is a string or null, always present; `waiting` left the `priority` enum.
+    assert_eq!(
+        check_work_item_contract("show.data", &{
+            let mut item = valid_item.clone();
+            item["meta"]["on_hold"] = json!("owner decision pending");
+            item
+        }),
+        Ok(())
+    );
+    for (key, value, fragment) in [
+        ("on_hold", Some(json!(3)), "string or null"),
+        ("on_hold", None, "removed"),
+        ("priority", Some(json!("waiting")), "p0, p1, p2, later"),
+    ] {
+        let mut item = valid_item.clone();
+        match &value {
+            Some(value) => item["meta"][key] = value.clone(),
+            None => {
+                item["meta"].as_object_mut().map(|meta| meta.remove(key));
+            }
+        }
+        let res = check_work_item_contract("show.data", &item);
+        assert!(
+            matches!(&res, Err(msg) if msg.contains(key) && msg.contains(fragment)),
+            "{key}={value:?}: {res:?}"
         );
     }
 
@@ -1666,6 +1722,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
                 "id": "A",
                 "title": "Title A",
                 "priority": "p0",
+                "on_hold": null,
                 "rank": 1,
                 "lane": "core",
                 "depends_on": [],

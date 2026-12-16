@@ -7,7 +7,7 @@ use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::{ensure_worktree_root, read_git_blobs};
 use crate::work_item::parse::{parse_work_item, portable_path, work_items_dir_problem};
-use crate::work_item::store::{delivered_commits, load_parsed_items, scan_work_items_dir};
+use crate::work_item::store::{delivered_commits, load_parsed_items, open_item_files};
 use crate::work_item::{WorkItem, WorkItemError, WorkItemMeta, WorkItemState};
 
 /// The set of open work items plus delivery information derived from Git trailers.
@@ -46,17 +46,7 @@ impl Board {
         top_level: &Path,
         config: &ProjectConfig,
     ) -> Result<Self> {
-        if let Some(message) = work_items_dir_problem(&config.work_items_dir) {
-            return Err(Error::InvalidConfig {
-                path: repo_root.join(CONFIG_FILE_NAME),
-                message,
-            });
-        }
-        // Normalized: `Path::components` drops trailing separators and `.` segments, so
-        // `symlink_metadata` below inspects the final component itself, never its target.
-        let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
-        let dir = repo_root.join(&relative_dir);
-        let files = scan_work_items_dir(repo_root, top_level, &relative_dir, &dir)?;
+        let (relative_dir, files) = open_item_files(repo_root, top_level, config)?;
         let parsed = load_parsed_items(&relative_dir, files)?;
         let commits = delivered_commits(repo_root, &config.trailer)?;
         let mut board = resolve_board(parsed, commits.keys().cloned().collect());
@@ -65,7 +55,7 @@ impl Board {
     }
 
     /// Actionable open items (`p0`, `p1`, `p2`) whose dependencies are all satisfied, in board
-    /// order. `later` and `waiting` items are excluded even when their dependencies are met.
+    /// order. `later` and held items are excluded even when their dependencies are met.
     pub fn ready(&self) -> Vec<WorkItem> {
         self.ready_items().cloned().collect()
     }
@@ -74,13 +64,22 @@ impl Board {
     pub fn ready_items(&self) -> impl Iterator<Item = &WorkItem> {
         self.items
             .iter()
-            .filter(|item| item.state == WorkItemState::Ready && item.meta.priority.is_actionable())
+            .filter(|item| item.state == WorkItemState::Ready && item.meta.is_offerable())
     }
 
-    /// `later` / `waiting` open items whose dependencies are all satisfied, in board order.
+    /// Held open items whose dependencies are all satisfied, in board order.
+    pub fn held_items(&self) -> impl Iterator<Item = &WorkItem> {
+        self.items
+            .iter()
+            .filter(|item| item.state == WorkItemState::Ready && item.meta.on_hold.is_some())
+    }
+
+    /// Unheld `later` open items whose dependencies are all satisfied, in board order.
     pub fn deferred_items(&self) -> impl Iterator<Item = &WorkItem> {
         self.items.iter().filter(|item| {
-            item.state == WorkItemState::Ready && !item.meta.priority.is_actionable()
+            item.state == WorkItemState::Ready
+                && item.meta.on_hold.is_none()
+                && !item.meta.priority.is_actionable()
         })
     }
 

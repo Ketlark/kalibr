@@ -1,7 +1,8 @@
 +++
 id = "ADAPTER-PASEO-EFFORT"
 title = "Join deliveries to Paseo agent effort and cost, locally"
-priority = "waiting"
+priority = "p2"
+on_hold = "waiting for the Paseo plugin SDK to expose per-agent usage"
 rank = 92
 lane = "adapter"
 depends_on = ["CORE-METRICS-LEDGER"]

@@ -8,10 +8,10 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   init [--force] [--agents]
                           Scaffold .delivery.toml and the work-items directory (and AGENTS.md with --agents)
   config                  Print the parsed delivery contract
-  new <ID> --title <T> [--priority <P>] [--rank <N>] [--lane <L>] [--depends-on <ID>...]
+  new <ID> --title <T> [--priority <P>] [--on-hold <REASON>] [--rank <N>] [--lane <L>] [--depends-on <ID>...]
                           Scaffold a new work item under <work_items_dir>
-  ready                   Actionable (p0, p1, p2) open items whose dependencies are all delivered; later/waiting items are excluded
-  board                   All open items (READY, DEFERRED for later/waiting, BLOCKED), delivered IDs and dependency cycles
+  ready                   Actionable (p0, p1, p2) open items whose dependencies are all delivered; later and held (`on_hold`) items are excluded
+  board                   All open items (READY, DEFERRED for later, ON HOLD with the reason, BLOCKED), delivered IDs and dependency cycles
   show <ID>               One work item; a delivered item is read from its delivering commit's parent (`state: delivered`, `delivered_commit`)
   gate [--base <REF>]     Run the repository quality gate
   check [--since <REF>]   Lint the repository contract, backlog, Git hygiene, and optional `--since` delivery history (read-only)
@@ -69,8 +69,8 @@ Example, `kalibr --json gate`:
 | `init` | `{ config_path, work_items_path, base_branch, gate }` |
 | `config` | the parsed `.delivery.toml` |
 | `new` | `WorkItem` (same shape as `show`) |
-| `ready` | `{ "items": [WorkItem] }` (`p0`/`p1`/`p2` items with `state = "ready"` only) |
-| `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` (every open item, `later`/`waiting` included) |
+| `ready` | `{ "items": [WorkItem] }` (unheld `p0`/`p1`/`p2` items with `state = "ready"` only) |
+| `board` | `{ "items": [WorkItem], "delivered": [ID], "cycles": [[ID]] }` (every open item, `later` and held items included; `meta.on_hold` is the reason or `null`) |
 | `show` | `WorkItem` = `{ meta, body, path, state, unmet_dependencies, delivered_commit }` (`delivered_commit` is `null` unless `state` is `delivered`) |
 | `gate` | `GateReport` (above) |
 | `check` | `{ ok, errors, warnings, findings: [{ code, severity, subject, message, fix_hint }] }` |

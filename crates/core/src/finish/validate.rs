@@ -2,6 +2,7 @@ use crate::error::Error;
 use crate::git::{
     IMPL_MODEL_TRAILER, IMPL_THINKING_TRAILER, REVIEW_ISSUES_TRAILER, REVIEW_ROUNDS_TRAILER,
     REVIEW_TRAILERS, REVIEW_WAIVED_TRAILER, REVIEWER_MODEL_TRAILER, REVIEWER_THINKING_TRAILER,
+    line_reason_problem,
 };
 use crate::review::ReviewIssue;
 
@@ -135,16 +136,10 @@ pub(super) fn build_commit_message(
 
 /// `Err(why)` unless `reason` is one non-empty line without control characters.
 pub(super) fn check_waiver_reason(reason: &str) -> std::result::Result<(), String> {
-    if reason.trim().is_empty() {
-        return Err("the waiver reason is empty".to_string());
+    match line_reason_problem("the waiver reason", reason) {
+        Some(problem) => Err(problem),
+        None => Ok(()),
     }
-    if reason.chars().any(char::is_control) {
-        return Err(
-            "the waiver reason must be one line without control characters (no newline, tab, ...)"
-                .to_string(),
-        );
-    }
-    Ok(())
 }
 
 /// `message` (as [`build_commit_message`] built it) with `Review-Waived: <waiver>` closing its

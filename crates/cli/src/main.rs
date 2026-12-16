@@ -73,6 +73,9 @@ envelope is `ok: true` even on exit 1: read `data.ok` (false when a check failed
         /// Work-item priority.
         #[arg(long, value_enum, default_value_t = work_items_cmd::CliPriority::P1)]
         priority: work_items_cmd::CliPriority,
+        /// Hold the item with this reason (one non-empty line): it is never offered as ready work until the key is removed.
+        #[arg(long, value_name = "REASON")]
+        on_hold: Option<String>,
         /// Ordering rank within the same priority (lower comes first).
         #[arg(long, default_value_t = 0)]
         rank: u32,
@@ -83,9 +86,9 @@ envelope is `ok: true` even on exit 1: read `data.ok` (false when a check failed
         #[arg(long = "depends-on")]
         depends_on: Vec<String>,
     },
-    /// List ready work items (dependencies satisfied, priority p0/p1/p2; later/waiting are excluded).
+    /// List ready work items (dependencies satisfied, priority p0/p1/p2; later and held items are excluded).
     Ready,
-    /// Show the full work-item board: READY, DEFERRED (later/waiting), BLOCKED, DELIVERED and cycles.
+    /// Show the full work-item board: READY, DEFERRED (later), ON HOLD, BLOCKED, DELIVERED and cycles.
     Board,
     /// Show details of one work item by ID.
     Show { id: String },
@@ -298,6 +301,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             id,
             title,
             priority,
+            on_hold,
             rank,
             lane,
             depends_on,
@@ -309,6 +313,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
                     id: id.clone(),
                     title: title.clone(),
                     priority: (*priority).into(),
+                    on_hold: on_hold.clone(),
                     rank: *rank,
                     lane: lane.clone(),
                     depends_on: depends_on.clone(),

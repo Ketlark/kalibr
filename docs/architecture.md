@@ -276,7 +276,8 @@ Hints name the delivery commit and give copy-pasteable commands (arguments shell
 +++
 id = "CORE-WORK-ITEMS-PARSER"
 title = "Parse work items, dependency graph and delivered Git trailers"
-priority = "p0" # p0 | p1 | p2 | later | waiting
+priority = "p0" # p0 | p1 | p2 | later
+on_hold = "owner decision pending" # optional: why the item cannot start; one non-empty line
 rank = 10
 lane = "core"
 depends_on = []
@@ -293,17 +294,18 @@ Rules:
 - `paths` (optional list of globs, same syntax as `[review].required_on`: `*` and `?` stay inside a segment, a `**` segment spans directories) declares what the item may change. When present, `kalibr finish` refuses with `path_outside_item` (in `pre_flight`, so before the gate and under `--dry-run`) any path of the lot, the whole `merge_base..candidate` range the review judges (committed on the branch or not), that matches none of them; the item file itself is always allowed. `finish` reads `paths` from the item as committed in `HEAD`. Absent key: no check (`paths = []` allows only the item file). Extending `paths` is a committed edit of the item, like any other. There is no repository-wide default and nothing is enforced before delivery. `kalibr check` reports a malformed glob as `item_paths_invalid`.
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
 - An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`. `state` depends on dependencies only, never on `priority`.
-- `kalibr ready` and MCP `list_ready_items` offer only actionable priorities (`Priority::is_actionable`: `p0`, `p1`, `p2`): `later` / `waiting` items are deferred by intent and excluded even when `state = "ready"` (`Board::ready`). They stay open (dependents remain blocked, cycles through them are reported) and remain reachable by ID through `show` / `finish`.
+- `on_hold` (optional string) is the reason an item cannot start until something outside the backlog happens. It must be one non-empty line without control characters, the rule of the `--waive-review` reason (`line_reason_problem`); a blank, multi-line or control-character value, including `on_hold = ""`, is refused when the item is parsed. `priority = "waiting"` no longer exists (`Priority` is `p0`, `p1`, `p2`, `later`): parsing refuses it with `WorkItemError::RemovedWaitingPriority`, and `kalibr check` reports each such item as an `item_priority_waiting` error (the board cannot load while one exists) whose fix hint says to set the real priority and `on_hold = "<reason>"`.
+- `kalibr ready` and MCP `list_ready_items` offer only actionable, unheld items (`WorkItemMeta::is_offerable`: priority `p0`, `p1` or `p2` and no `on_hold`): `later` and held items are excluded even when `state = "ready"` (`Board::ready`). They stay open (dependents remain blocked, cycles through them are reported) and remain reachable by ID through `show` / `finish`. A held item with unmet dependencies is `blocked`.
 
 ### JSON payloads: new / ready / board / show
 
 All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `data` is:
 
-- `kalibr new <ID> --title <t> [--priority p0|p1|p2|later|waiting] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, or a title containing a line break.
+- `kalibr new <ID> --title <t> [--priority p0|p1|p2|later] [--on-hold <reason>] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, a title containing a line break, or a blank, multi-line or control-character `--on-hold` reason.
 
-- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"` and priority `p0`, `p1` or `p2` (never `later` / `waiting`), ordered by `(priority, rank, id)`; `{ "items": [] }` when none (human: `no ready work items`).
+- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"` and priority `p0`, `p1` or `p2` (never `later` or held items), ordered by `(priority, rank, id)`; `{ "items": [] }` when none (human: `no ready work items`).
 - `kalibr board --json` → `{ "items": [WorkItem, ...], "delivered": [ID, ...], "cycles": [[ID, ...], ...] }`:
-  - `items`: every open item (file present, `later` / `waiting` included, each with its dependency-resolved `state`), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY` (actionable), `DEFERRED` (`later` / `waiting` with met dependencies), `BLOCKED`, `DELIVERED` and `CYCLES`;
+  - `items`: every open item (file present, `later` and held items included, each with its dependency-resolved `state`; `meta.on_hold` is the hold reason or `null` on every `WorkItem`, and no state value marks a hold), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY` (actionable), `DEFERRED` (`later` with met dependencies), `ON HOLD` (held items with met dependencies, each with its reason), `BLOCKED`, `DELIVERED` and `CYCLES`;
   - `delivered`: sorted IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD` (empty on an unborn `HEAD`);
   - `cycles`: dependency cycles among open items; each cycle and the list are sorted, a self-dependency is a cycle of one. Items in a cycle are `blocked`; cycles are reported, never a hard error.
 - `kalibr show <ID> --json` (and MCP `show_item`) → one `WorkItem` (`Board::show`):
@@ -371,7 +373,8 @@ Findings are sorted deterministically by `(severity [error before warn], code, s
 - `gate_missing` (`error`): `[gate]` is not configured in `.delivery.toml`.
 - `gate_placeholder_malformed` (`warn`): a `{{...}}` token in `[gate].command` other than `{{base}}`, or an unterminated `{{...` placeholder.
 - `base_branch_missing` (`error`): `base_branch` is syntactically valid but `git rev-parse --verify --quiet <base_branch>^{commit}` fails; branch/worktree hygiene checks are skipped.
-- `backlog_invalid` (`error`): `Board::load_with_top_level` failed (`message` carries the error); backlog lints are skipped.
+- `backlog_invalid` (`error`): `Board::load_with_top_level` failed (`message` carries the error); backlog lints are skipped. Not reported for a load that stopped on an `item_priority_waiting` item alone.
+- `item_priority_waiting` (`error`): an open item still has the removed `priority = "waiting"` (`subject` is the file stem). One finding per such item, reported even though the board cannot load; the fix hint says to set the real priority and `on_hold = "<reason>"`. Another backlog error that the load meets first is reported as `backlog_invalid` in the same run.
 - `dependency_dangling` (`error`, or `warn` in a shallow clone): a `depends_on` ID is neither an open work item nor present in delivered Git trailers. In a shallow repository (`git rev-parse --is-shallow-repository` is `true`), delivery history is incomplete so unresolved dependencies are downgraded to `warn`.
 - `history_shallow` (`warn`): emitted once alongside downgraded `dependency_dangling` warnings when the repository is a shallow clone (`fix_hint`: `git fetch --unshallow`).
 - `dependency_cycle` (`error`): one finding per cycle in `Board.cycles`.

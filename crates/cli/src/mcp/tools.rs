@@ -175,7 +175,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "list_ready_items",
             "List the open work items that are ready to start (every dependency delivered, \
-             priority p0, p1 or p2; `later` and `waiting` items are excluded), best first. \
+             priority p0, p1 or p2; `later` items and items with `meta.on_hold` set are excluded), best first. \
              Call this to pick the next piece of work. Returns `{items: [...]}`.",
             schema(&json!({}), &[]),
             true,

@@ -3,9 +3,10 @@ use std::path::Path;
 
 use crate::check::{CheckFinding, Severity};
 use crate::config::ProjectConfig;
+use crate::error::Error;
 use crate::git::git_output;
 use crate::markdown::{is_closing_fence, parse_opening_fence};
-use crate::work_item::{Board, path_glob_problem};
+use crate::work_item::{Board, WorkItemError, path_glob_problem, removed_waiting_priority_items};
 
 pub(super) fn check_backlog(
     repo_root: &Path,
@@ -16,13 +17,38 @@ pub(super) fn check_backlog(
     let board = match Board::load_with_top_level(repo_root, top_level, config) {
         Ok(board) => board,
         Err(err) => {
-            findings.push(CheckFinding::new(
-                "backlog_invalid",
-                Severity::Error,
-                config.work_items_dir.clone(),
-                err.to_string(),
-                "fix the invalid work item or backlog directory error",
-            ));
+            // `Board::load` stops at the first invalid file: name every item still on the
+            // removed `priority = "waiting"` instead of the first one only.
+            let waiting =
+                removed_waiting_priority_items(repo_root, top_level, config).unwrap_or_default();
+            for (id, path) in waiting {
+                findings.push(CheckFinding::new(
+                    "item_priority_waiting",
+                    Severity::Error,
+                    id.as_str(),
+                    format!(
+                        "work item `{id}` has `priority = \"waiting\"`, which no longer exists: a hold is not a priority"
+                    ),
+                    format!(
+                        "in `{}`, set the real priority and `on_hold = \"<reason>\"`",
+                        path.display()
+                    ),
+                ));
+            }
+            // The load stopped on a `waiting` item: its finding above says it all. Any other
+            // error is a second problem of the backlog and is reported as well.
+            if !matches!(
+                err,
+                Error::WorkItem(WorkItemError::RemovedWaitingPriority { .. })
+            ) {
+                findings.push(CheckFinding::new(
+                    "backlog_invalid",
+                    Severity::Error,
+                    config.work_items_dir.clone(),
+                    err.to_string(),
+                    "fix the invalid work item or backlog directory error",
+                ));
+            }
             return;
         }
     };

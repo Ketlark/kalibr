@@ -9,7 +9,7 @@ use crate::git::{
     check_existing_ancestors, ensure_worktree_root, head_exists, is_valid_trailer_token,
     query_trailer_commits, refuse_symlink_file, work_item_id_problem,
 };
-use crate::work_item::parse::parse_work_item;
+use crate::work_item::parse::{parse_work_item, work_items_dir_problem};
 use crate::work_item::{Board, Priority, WorkItem, WorkItemError, WorkItemMeta};
 
 /// Parameters for scaffolding a new work item with [`create_work_item`].
@@ -18,6 +18,7 @@ pub struct NewWorkItemInput {
     pub id: String,
     pub title: String,
     pub priority: Priority,
+    pub on_hold: Option<String>,
     pub rank: u32,
     pub lane: String,
     pub depends_on: Vec<String>,
@@ -54,6 +55,7 @@ pub fn create_work_item(repo_root: &Path, input: NewWorkItemInput) -> Result<Wor
         id: input.id.clone(),
         title: input.title,
         priority: input.priority,
+        on_hold: input.on_hold,
         rank: input.rank,
         lane: input.lane,
         depends_on: input.depends_on,
@@ -169,6 +171,54 @@ pub(super) fn delivered_commits(
         }
     }
     Ok(commits)
+}
+
+/// Validate `work_items_dir` and list its `*.md` files, with the normalized relative directory.
+pub(super) fn open_item_files(
+    repo_root: &Path,
+    top_level: &Path,
+    config: &ProjectConfig,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    if let Some(message) = work_items_dir_problem(&config.work_items_dir) {
+        return Err(Error::InvalidConfig {
+            path: repo_root.join(CONFIG_FILE_NAME),
+            message,
+        });
+    }
+    // Normalized: `Path::components` drops trailing separators and `.` segments, so
+    // `symlink_metadata` below inspects the final component itself, never its target.
+    let relative_dir: PathBuf = Path::new(&config.work_items_dir).components().collect();
+    let dir = repo_root.join(&relative_dir);
+    let files = scan_work_items_dir(repo_root, top_level, &relative_dir, &dir)?;
+    Ok((relative_dir, files))
+}
+
+/// Open items whose frontmatter still carries the removed `priority = "waiting"`, as
+/// `(id taken from the file stem, repository-relative path)`, sorted. `Board::load` stops at the
+/// first invalid file; `check` uses this to name every such item. Other invalid files are skipped.
+pub fn removed_waiting_priority_items(
+    repo_root: &Path,
+    top_level: &Path,
+    config: &ProjectConfig,
+) -> Result<Vec<(String, PathBuf)>> {
+    let (relative_dir, files) = open_item_files(repo_root, top_level, config)?;
+    let mut found = Vec::new();
+    for file in files {
+        let (Some(name), Some(stem)) = (file.file_name(), file.file_stem()) else {
+            continue;
+        };
+        let raw = fs::read_to_string(&file).map_err(|source| Error::ReadFile {
+            path: file.clone(),
+            source,
+        })?;
+        let rel_path = relative_dir.join(name);
+        if let Err(Error::WorkItem(WorkItemError::RemovedWaitingPriority { .. })) =
+            parse_work_item(&rel_path, &raw)
+        {
+            found.push((stem.to_string_lossy().into_owned(), rel_path));
+        }
+    }
+    Ok(found)
 }
 
 /// List `*.md` files directly under `dir`, sorted. A missing directory is an empty

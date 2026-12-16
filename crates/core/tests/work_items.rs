@@ -503,6 +503,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
             id: "FEAT-1".to_string(),
             title: "Handle \"quotes\" & +++ delimiters".to_string(),
             priority: Priority::P1,
+            on_hold: None,
             rank: 20,
             lane: "core".to_string(),
             depends_on: vec!["BASE-0".to_string()],
@@ -530,6 +531,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
             id: "FEAT-1".to_string(),
             title: "Duplicate".to_string(),
             priority: Priority::P1,
+            on_hold: None,
             rank: 0,
             lane: "feature".to_string(),
             depends_on: Vec::new(),
@@ -551,6 +553,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
                 id: bad_id.to_string(),
                 title: "Valid title".to_string(),
                 priority: Priority::P1,
+                on_hold: None,
                 rank: 0,
                 lane: "feature".to_string(),
                 depends_on: Vec::new(),
@@ -567,6 +570,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
             id: "FEAT-DEP".to_string(),
             title: "Valid title".to_string(),
             priority: Priority::P1,
+            on_hold: None,
             rank: 0,
             lane: "feature".to_string(),
             depends_on: vec!["C:BAD".to_string()],
@@ -585,6 +589,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
                 id: "FEAT-BAD".to_string(),
                 title: bad_title.to_string(),
                 priority: Priority::P1,
+                on_hold: None,
                 rank: 0,
                 lane: "feature".to_string(),
                 depends_on: Vec::new(),
@@ -604,6 +609,7 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
             id: "FEAT-CLEAN".to_string(),
             title: "Should be cleaned up".to_string(),
             priority: Priority::P1,
+            on_hold: None,
             rank: 0,
             lane: "feature".to_string(),
             depends_on: Vec::new(),
@@ -620,6 +626,59 @@ fn create_work_item_scaffolds_round_trips_and_validates_inputs() {
         !repo.root().join("docs/work-items/FEAT-CLEAN.md").exists(),
         "newly created file must be removed when post-create Board::load fails"
     );
+}
+
+#[test]
+fn create_work_item_writes_the_on_hold_reason_and_refuses_a_bad_one() {
+    let repo = TempRepo::new();
+    repo.write_config("");
+    let input = |id: &str, on_hold: Option<&str>| NewWorkItemInput {
+        id: id.to_string(),
+        title: "Held".to_string(),
+        priority: Priority::P0,
+        on_hold: on_hold.map(str::to_string),
+        rank: 0,
+        lane: "feature".to_string(),
+        depends_on: Vec::new(),
+    };
+
+    let held = match create_work_item(repo.root(), input("HELD-1", Some("owner decision: GO?"))) {
+        Ok(item) => item,
+        Err(err) => panic!("expected a held item to be created: {err}"),
+    };
+    assert_eq!(held.meta.priority, Priority::P0);
+    assert_eq!(held.meta.on_hold.as_deref(), Some("owner decision: GO?"));
+    let raw = fs::read_to_string(repo.root().join("docs/work-items/HELD-1.md")).unwrap_or_default();
+    let (parsed, _) = match parse_work_item(&held.path, &raw) {
+        Ok(res) => res,
+        Err(err) => panic!("expected the created file to parse: {err}"),
+    };
+    assert_eq!(parsed.on_hold, held.meta.on_hold);
+    let b = board(&repo);
+    assert!(b.ready().is_empty(), "a held p0 is not ready work");
+    assert_eq!(
+        ids(&b.held_items().cloned().collect::<Vec<_>>()),
+        ["HELD-1"]
+    );
+
+    let plain = match create_work_item(repo.root(), input("PLAIN-1", None)) {
+        Ok(item) => item,
+        Err(err) => panic!("expected a plain item to be created: {err}"),
+    };
+    assert_eq!(plain.meta.on_hold, None);
+
+    for bad in ["", "  ", "one\ntwo", "tab\there"] {
+        let res = create_work_item(repo.root(), input("BAD-1", Some(bad)));
+        assert!(
+            matches!(
+                res,
+                Err(Error::WorkItem(WorkItemError::Invalid { ref message, .. }))
+                    if message.contains("`on_hold`")
+            ),
+            "{bad:?}: {res:?}"
+        );
+        assert!(!repo.root().join("docs/work-items/BAD-1.md").exists());
+    }
 }
 
 #[test]
@@ -791,6 +850,7 @@ mod symlinks {
                 id: "FEAT-ESC".to_string(),
                 title: "Escape".to_string(),
                 priority: Priority::P1,
+                on_hold: None,
                 rank: 0,
                 lane: "feature".to_string(),
                 depends_on: Vec::new(),
@@ -815,6 +875,7 @@ mod symlinks {
                 id: "FEAT-SYM".to_string(),
                 title: "Symlink".to_string(),
                 priority: Priority::P1,
+                on_hold: None,
                 rank: 0,
                 lane: "feature".to_string(),
                 depends_on: Vec::new(),

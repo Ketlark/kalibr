@@ -1684,6 +1684,7 @@ fn guard_4_negative_fixtures_catch_cycles_and_parse_errors() {
                 id: "LOOP-1".to_string(),
                 title: "Loop".to_string(),
                 priority: Priority::P0,
+                on_hold: None,
                 rank: 0,
                 lane: "core".to_string(),
                 depends_on: vec!["LOOP-1".to_string()],

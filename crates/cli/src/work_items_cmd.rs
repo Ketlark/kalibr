@@ -16,7 +16,6 @@ pub enum CliPriority {
     P1,
     P2,
     Later,
-    Waiting,
 }
 
 impl From<CliPriority> for Priority {
@@ -26,7 +25,6 @@ impl From<CliPriority> for Priority {
             CliPriority::P1 => Self::P1,
             CliPriority::P2 => Self::P2,
             CliPriority::Later => Self::Later,
-            CliPriority::Waiting => Self::Waiting,
         }
     }
 }
@@ -63,7 +61,8 @@ pub fn new_item(repo: &Path, json: bool, input: NewWorkItemInput) -> Result<()> 
     Ok(())
 }
 
-/// `kalibr ready`: actionable (`p0`/`p1`/`p2`) open items whose dependencies are all delivered.
+/// `kalibr ready`: actionable (`p0`/`p1`/`p2`), unheld open items whose dependencies are all
+/// delivered.
 pub fn ready(repo: &Path, json: bool) -> Result<()> {
     let board = load_board(repo)?;
     let items = board.ready();
@@ -79,8 +78,8 @@ pub fn ready(repo: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `kalibr board`: every open item grouped as ready, deferred (`later`/`waiting`, dependencies
-/// met) or blocked, plus delivered IDs and dependency cycles.
+/// `kalibr board`: every open item grouped as ready, deferred (`later`), on hold (`on_hold`) or
+/// blocked (dependencies unmet), plus delivered IDs and dependency cycles.
 pub fn board(repo: &Path, json: bool) -> Result<()> {
     let board = load_board(repo)?;
     if json {
@@ -95,6 +94,7 @@ pub fn board(repo: &Path, json: bool) -> Result<()> {
     for (label, group) in [
         ("READY", board.ready_items().collect::<Vec<&WorkItem>>()),
         ("DEFERRED", board.deferred_items().collect()),
+        ("ON HOLD", board.held_items().collect()),
         ("BLOCKED", blocked),
     ] {
         write_line(&format!("{label} ({})", group.len()));
@@ -160,6 +160,9 @@ fn item_line(item: &WorkItem) -> String {
             " (waiting on: {})",
             item.unmet_dependencies.join(", ")
         ));
+    }
+    if let Some(reason) = &item.meta.on_hold {
+        line.push_str(&format!(" (on hold: {reason})"));
     }
     line
 }

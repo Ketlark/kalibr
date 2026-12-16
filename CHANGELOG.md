@@ -9,6 +9,12 @@ does starts with **BREAKING**.
 
 ## [Unreleased]
 
+### Added
+- **Hold an item without touching its priority (`on_hold`)**: a work item may carry `on_hold = "<reason>"`, one non-empty line without control characters (the `--waive-review` rule). A held item is never offered by `kalibr ready` or MCP `list_ready_items`, whatever its priority; `kalibr board` lists it under `ON HOLD` with the reason, and every `WorkItem` exposes `meta.on_hold` (string or `null`). `kalibr new --on-hold "<reason>"` writes the key.
+
+### Changed
+- **BREAKING**: `priority = "waiting"` is replaced by `on_hold`: the `priority` enum of the work-item JSON loses `waiting` (`p0`, `p1`, `p2`, `later`), every `WorkItem` gains `meta.on_hold`, and `kalibr new --priority waiting` is gone. An item still written with `priority = "waiting"` is refused when parsed, so `board`, `ready`, `show` and `finish` fail on it until it carries its real priority and `on_hold = "<reason>"`; `kalibr check` reports each one (`item_priority_waiting`). `DEFERRED` on the board now lists `later` only.
+
 ## [0.2.3] - 2026-12-16
 
 ### Added
