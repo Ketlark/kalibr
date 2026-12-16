@@ -6,6 +6,15 @@ The roadmap *is* the backlog: run `kalibr board` in this repository for the live
 
 See [`CHANGELOG.md`](CHANGELOG.md) for full release notes.
 
+### 0.3.0 (2026-12-16)
+
+kalibr is the delivery layer next to a tracker: it records facts, the repository judges them.
+
+- **Priority only orders (breaking)**: `p0`-`p3`, `later` removed, `on_hold` is the only way to keep an item out of `ready`; JSON `schema_version` 2.
+- **Facts only in `retro` (breaking)**: no tooling-share alert in the core; reviewer rows count review rounds with their real denominator.
+- **Declared model families (breaking)**: `[review.families]` in `.delivery.toml`; the core ships no model names.
+- **One workflow text**: served by the binary through `config --json`, MCP `instructions` and `init --agents`; adapters keep no copy.
+
 ### 0.2.3 (2026-12-16)
 
 - **Allowed paths**: an item may declare `paths`; `finish` refuses any change outside them in `pre_flight` (`path_outside_item`).
@@ -48,7 +57,7 @@ Open work items in [`docs/work-items/`](docs/work-items/):
 - **`TEST-MUTANT-INVENTORY`** (`p1`, `core` — [`TEST-MUTANT-INVENTORY.md`](docs/work-items/TEST-MUTANT-INVENTORY.md)): close the gaps found by the first full mutation run (124 missed of 1,373): unit and boundary tests, CLI renderer tests, dead-guard deletion and documented exclusions for equivalent mutants.
 - **`ADAPTER-PASEO-FOLLOWUPS`** (`p2`, `adapter` — [`ADAPTER-PASEO-FOLLOWUPS.md`](docs/work-items/ADAPTER-PASEO-FOLLOWUPS.md)): Paseo plugin follow-ups from the `ADAPTER-PASEO-POLISH` review — arm stdio drain after normal child exit when descendants hold pipes, unify refused-item selection across refresh and reopen, clear selection after delivery even if refresh throws, bound test fixtures, and complete the live-daemon manual checklist.
 - **`ADAPTER-PASEO-EFFORT`** (`p2`, on hold, `adapter` — [`ADAPTER-PASEO-EFFORT.md`](docs/work-items/ADAPTER-PASEO-EFFORT.md)): join `kalibr stats --json` deliveries to host-side Paseo agent effort, active time, cost, and transcripts locally in the plugin (nothing written to Git); waiting on `@getpaseo/plugin` to expose per-agent usage.
-- **`CORE-RETRO-HEALTH-SIGNALS`** (`p3`, `core` — [`CORE-RETRO-HEALTH-SIGNALS.md`](docs/work-items/CORE-RETRO-HEALTH-SIGNALS.md)): add diff/test-health flags (high prod churn with no tests, high test-to-prod ratio) and gate latency (`Gate-Seconds` trailer, median/p90, 15 s alert) to `kalibr retro`.
+- **`CORE-RETRO-HEALTH-SIGNALS`** (`p3`, `core` — [`CORE-RETRO-HEALTH-SIGNALS.md`](docs/work-items/CORE-RETRO-HEALTH-SIGNALS.md)): gate latency as a recorded fact (`Gate-Seconds` trailer, median and p90 in `kalibr stats`).
 
 ## Exploring
 

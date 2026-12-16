@@ -9,6 +9,8 @@ does starts with **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Changed
 - **One agent workflow text, served by the binary**: `config --json` gains `data.workflow`, MCP `initialize` returns it as `instructions`, and `init --agents` writes it between the markers; its review step is "ask `kalibr review status`; only `not_required` and `approved` let `finish` proceed". The Paseo plugin injects the text it reads from `kalibr config --json` (no copy, no review prompt of its own), the skill points at the binary, and `docs/agents.md` refers to it instead of restating rules. README and ROADMAP state that kalibr sits next to a tracker and is not one. `schema_version` stays 2 (an added key).
 - **BREAKING**: Priority only orders ready work (`p0`-`p3`); `later` is removed; keep an item out of `ready` with `on_hold`. JSON `schema_version` 2. `ready` / `list_ready_items` now offer every unheld open item whose dependencies are delivered (`p3` included, after every `p2`), `board` has no `DEFERRED` section, `kalibr new --priority` accepts `p0`-`p3`, an open item with `priority = "later"` is refused with a hint (`kalibr check`: `item_priority_later`), and the historical fiche of a delivered item with `later` or `waiting` is still shown by `kalibr show` as `p3` held by `historical priority <value>`. Every `--json` envelope and MCP payload carries `schema_version = 2`; the Paseo adapter accepts only 2.
