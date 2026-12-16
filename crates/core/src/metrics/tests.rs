@@ -485,11 +485,8 @@ fn aggregate_retro_empty_input() {
             },
             deliveries: 0,
             insufficient_data: true,
-            tooling_deliveries: 0,
-            tooling_share: None,
             matrix: vec![],
-            reviewers: vec![],
-            alerts: vec![],
+            reviewer_rounds: vec![],
         }
     );
 }
@@ -504,7 +501,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
         record(
             "OLD",
             since - 1,
-            "tooling",
+            "infra",
             Some("claude-opus"),
             Some("gpt-5"),
             Some(3),
@@ -515,7 +512,7 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
         record(
             "FUTURE",
             now + 1,
-            "tooling",
+            "infra",
             Some("claude-opus"),
             Some("gpt-5"),
             Some(3),
@@ -610,9 +607,6 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
     let report = aggregate_retro(&records, &rework, 30, now);
     assert_eq!(report.deliveries, 7);
     assert!(!report.insufficient_data);
-    assert_eq!(report.tooling_deliveries, 0);
-    assert_eq!(report.tooling_share, Some(0.0));
-    assert!(report.alerts.is_empty());
 
     assert_eq!(
         report.matrix,
@@ -666,20 +660,22 @@ fn aggregate_retro_signals_matrix_reviewers_and_order_invariance() {
     );
 
     assert_eq!(
-        report.reviewers,
+        report.reviewer_rounds,
         vec![
-            ReviewerEffectiveness {
+            ReviewerRounds {
                 reviewer_model: "gpt-5".to_string(),
                 reviews: 5,
+                rounds_recorded: 5,
                 first_round_accepts: 3,
                 multi_round_reviews: 2,
                 first_round_accept_rate: Some(0.6),
                 multi_round_rate: Some(0.4),
                 insufficient_data: false,
             },
-            ReviewerEffectiveness {
+            ReviewerRounds {
                 reviewer_model: "claude-sonnet".to_string(),
                 reviews: 1,
+                rounds_recorded: 0,
                 first_round_accepts: 0,
                 multi_round_reviews: 0,
                 first_round_accept_rate: None,
@@ -703,67 +699,6 @@ fn aggregate_retro_insufficient_data_boundary_4_vs_5() {
                 record(
                     &format!("T-{i}"),
                     now - i as u64,
-                    "tooling", // 100% tooling!
-                    Some("claude-opus"),
-                    Some("gpt-5"),
-                    Some(1),
-                    &[],
-                    (10, 0),
-                    (10, 0),
-                )
-            })
-            .collect()
-    };
-
-    // 4 deliveries: window insufficient_data=true, matrix row insufficient_data=true,
-    // reviewer insufficient_data=true, and NO alert even at 100% tooling share.
-    let four = aggregate_retro(&make(4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(four.deliveries, 4);
-    assert!(four.insufficient_data);
-    assert_eq!(four.tooling_deliveries, 4);
-    assert_eq!(four.tooling_share, Some(1.0));
-    assert!(four.matrix[0].insufficient_data);
-    assert!(four.reviewers[0].insufficient_data);
-    assert!(four.alerts.is_empty());
-
-    // 5 deliveries: window, matrix row, and reviewer all cross MIN_SAMPLES (5) -> sufficient,
-    // and tooling share (100% > 20%) now raises the alert.
-    let five = aggregate_retro(&make(5), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(five.deliveries, 5);
-    assert!(!five.insufficient_data);
-    assert!(!five.matrix[0].insufficient_data);
-    assert!(!five.reviewers[0].insufficient_data);
-    assert_eq!(
-        five.alerts,
-        vec![RetroAlert::ToolingShareHigh {
-            share: 1.0,
-            threshold: TOOLING_SHARE_THRESHOLD,
-        }]
-    );
-}
-
-#[test]
-fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
-    let now = 1_750_000_000;
-    let build = |tooling: usize, core: usize| -> Vec<DeliveryRecord> {
-        (0..tooling)
-            .map(|i| {
-                record(
-                    &format!("TL-{i}"),
-                    now - i as u64,
-                    "tooling",
-                    Some("claude-opus"),
-                    Some("gpt-5"),
-                    Some(1),
-                    &[],
-                    (10, 0),
-                    (10, 0),
-                )
-            })
-            .chain((0..core).map(|i| {
-                record(
-                    &format!("CR-{i}"),
-                    now - (tooling + i) as u64,
                     "core",
                     Some("claude-opus"),
                     Some("gpt-5"),
@@ -772,53 +707,23 @@ fn aggregate_retro_tooling_share_threshold_exact_20_percent_vs_above() {
                     (10, 0),
                     (10, 0),
                 )
-            }))
+            })
             .collect()
     };
 
-    // Exactly 20% (1/5 and 2/10): must NOT raise an alert.
-    let exact_5 = aggregate_retro(&build(1, 4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(exact_5.tooling_deliveries, 1);
-    assert_eq!(exact_5.tooling_share, Some(0.20));
-    assert!(exact_5.alerts.is_empty());
+    // 4 deliveries: window, matrix row and reviewer rounds are all insufficient_data.
+    let four = aggregate_retro(&make(4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
+    assert_eq!(four.deliveries, 4);
+    assert!(four.insufficient_data);
+    assert!(four.matrix[0].insufficient_data);
+    assert!(four.reviewer_rounds[0].insufficient_data);
 
-    let exact_10 = aggregate_retro(&build(2, 8), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(exact_10.tooling_deliveries, 2);
-    assert_eq!(exact_10.tooling_share, Some(0.20));
-    assert!(exact_10.alerts.is_empty());
-
-    // Just above 20%: 5/24 (~20.83%) and 6/29 (~20.69%).
-    let above_24 = aggregate_retro(&build(5, 19), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(above_24.tooling_deliveries, 5);
-    assert_eq!(above_24.deliveries, 24);
-    assert_eq!(
-        above_24.alerts,
-        vec![RetroAlert::ToolingShareHigh {
-            share: 5.0 / 24.0,
-            threshold: 0.20,
-        }]
-    );
-
-    let above_29 = aggregate_retro(&build(6, 23), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
-    assert_eq!(
-        above_29.alerts,
-        vec![RetroAlert::ToolingShareHigh {
-            share: 6.0 / 29.0,
-            threshold: 0.20,
-        }]
-    );
-
-    // Typed alert serializes in snake_case.
-    let serialized = serde_json::to_value(&above_24.alerts[0]);
-    assert_eq!(
-        serialized.ok(),
-        Some(serde_json::json!({
-            "tooling_share_high": {
-                "share": 5.0 / 24.0,
-                "threshold": 0.20,
-            }
-        }))
-    );
+    // 5 deliveries: all three cross MIN_SAMPLES (5).
+    let five = aggregate_retro(&make(5), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
+    assert_eq!(five.deliveries, 5);
+    assert!(!five.insufficient_data);
+    assert!(!five.matrix[0].insufficient_data);
+    assert!(!five.reviewer_rounds[0].insufficient_data);
 }
 
 const DAY: u64 = 86_400;
@@ -1086,4 +991,46 @@ fn retro_counts_a_waived_delivery_in_its_own_bucket() {
         (3, 1, 1),
         "{cell:?}"
     );
+}
+
+#[test]
+fn aggregate_retro_reviewer_insufficient_data_is_judged_on_rounds_recorded() {
+    let now = 1_750_000_000;
+    let make = |recorded: usize| -> Vec<DeliveryRecord> {
+        (0..6)
+            .map(|i| {
+                record(
+                    &format!("R-{i}"),
+                    now - i as u64,
+                    "core",
+                    Some("claude-opus"),
+                    Some("gpt-5"),
+                    // Only the first `recorded` reviews carry `Review-Rounds`.
+                    (i < recorded).then_some(if i == 0 { 2 } else { 1 }),
+                    &[],
+                    (10, 0),
+                    (10, 0),
+                )
+            })
+            .collect()
+    };
+
+    // 6 reviews, 1 recorded round: rates would rest on a single sample.
+    let sparse = aggregate_retro(&make(1), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
+    assert_eq!(sparse.reviewer_rounds[0].reviews, 6);
+    assert_eq!(sparse.reviewer_rounds[0].rounds_recorded, 1);
+    assert!(sparse.reviewer_rounds[0].insufficient_data);
+
+    // 4 recorded rounds: still below MIN_SAMPLES.
+    let four = aggregate_retro(&make(4), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
+    assert!(four.reviewer_rounds[0].insufficient_data);
+
+    // 6 reviews, 5 recorded rounds: sufficient, rates over `rounds_recorded` (4 first-round,
+    // 1 multi), not over `reviews`.
+    let full = aggregate_retro(&make(5), &BTreeMap::new(), DEFAULT_RETRO_DAYS, now);
+    assert_eq!(full.reviewer_rounds[0].reviews, 6);
+    assert_eq!(full.reviewer_rounds[0].rounds_recorded, 5);
+    assert!(!full.reviewer_rounds[0].insufficient_data);
+    assert_eq!(full.reviewer_rounds[0].first_round_accept_rate, Some(0.8));
+    assert_eq!(full.reviewer_rounds[0].multi_round_rate, Some(0.2));
 }

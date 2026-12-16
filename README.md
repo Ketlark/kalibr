@@ -41,7 +41,7 @@ Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt sca
 - **Gate**: `kalibr gate [--base <ref>]` — deterministic execution of your repo's shell gate with `{{base}}` substitution, `GIT_*` scrubbing, streaming human output, and bounded 16 KiB JSON tails.
 - **Review**: `kalibr review record|status` — content-addressed working-tree fingerprints, cross-family policy checks, round history, issue categories, and thinking levels.
 - **Deliver**: `kalibr finish <ID> -m <msg> [--dry-run]`, `check [--since <ref>]` — single-commit atomic close (uncommitted work + item removal + Git trailers), fast-forward (`merge`) or push (`pr`), plus read-only contract/backlog/history linting.
-- **Measure**: `kalibr stats [--days N]`, `retro [--days N]` — per-model, per-lane, and per-reviewer delivery metrics plus steering signals (revert/rework counts, reviewer effectiveness, tooling-share alert) from Git trailers and `--numstat`.
+- **Measure**: `kalibr stats [--days N]`, `retro [--days N]` — per-model, per-lane, and per-reviewer delivery metrics plus facts (revert/rework counts, review rounds per reviewer) from Git trailers and `--numstat`.
 - **Integrations & updates**: synchronous stdio MCP server (`kalibr mcp`, 10 tools), Paseo plugin ([`adapters/paseo/`](adapters/paseo/) — Finish panel + agent tools/instructions, smoke-tested on Paseo 0.21.2), prebuilt installers with SHA-256 checksums, standalone `kalibr-update`, and `kalibr update [--check]` (with optional 24 h consent notice).
 
 ## Install

@@ -9,6 +9,9 @@ does starts with **BREAKING**.
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING**: `retro` reports facts only: the tooling-share alert is removed (compute shares from `stats`), and reviewer rows become review-round counts with their real denominator. `tooling_deliveries`, `tooling_share` and `alerts` are gone; `reviewers` is renamed `reviewer_rounds` and each row gains `rounds_recorded`, the denominator of both rates, on which `insufficient_data` is now computed (it was `reviews`). The human output titles the section `review rounds by reviewer`.
+
 ## [0.2.3] - 2026-12-16
 
 ### Added

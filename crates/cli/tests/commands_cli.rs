@@ -327,20 +327,18 @@ fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(val["data"]["window"]["days"], 7);
     assert_eq!(val["data"]["deliveries"], 5);
     assert_eq!(val["data"]["insufficient_data"], false);
-    assert_eq!(val["data"]["tooling_deliveries"], 2);
-    assert_eq!(
-        val["data"]["alerts"][0]["tooling_share_high"]["threshold"],
-        0.2
-    );
+    assert_eq!(val["data"]["reviewer_rounds"][0]["rounds_recorded"], 5);
+    assert!(val["data"].get("alerts").is_none());
 
     assert_eq!(human_out.status.code(), Some(0));
     assert!(human_out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&human_out.stdout);
     assert!(
-        stdout.contains("retro (last 30 days): 5 deliveries (tooling: 2/5, 40.0%)"),
+        stdout.contains("retro (last 30 days): 5 deliveries\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("tooling_share_high:"), "{stdout}");
+    assert!(stdout.contains("review rounds by reviewer:"), "{stdout}");
+    assert!(!stdout.contains("alerts:"), "{stdout}");
     assert!(stdout.contains("claude-opus"), "{stdout}");
     assert!(stdout.contains("gpt-5"), "{stdout}");
 

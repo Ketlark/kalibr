@@ -355,10 +355,9 @@ fn full_delivery_loop_over_stdio() {
     assert_eq!(payload(&retro)["deliveries"], 1);
     assert_eq!(payload(&retro)["window"]["days"], 30);
     assert_eq!(payload(&retro)["insufficient_data"], true);
-    assert_eq!(payload(&retro)["alerts"], json!([]));
     assert_eq!(payload(&retro)["matrix"][0]["impl_model"], "claude-opus");
     assert_eq!(
-        payload(&retro)["reviewers"][0]["reviewer_model"],
+        payload(&retro)["reviewer_rounds"][0]["reviewer_model"],
         "codex/gpt-6.2-sol"
     );
 

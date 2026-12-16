@@ -322,8 +322,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "delivery_retro",
-            "Compute evidence-based delivery steering signals (model x lane matrix, reviewer \
-             effectiveness, and tooling-share alert) from Git trailers and numstat over the last \
+            "Compute evidence-based delivery steering signals (model x lane matrix, review \
+             rounds per reviewer model) from Git trailers and numstat over the last \
              `days` days (default 30). Read-only.",
             schema(
                 &json!({

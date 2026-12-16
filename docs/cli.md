@@ -22,7 +22,7 @@ kalibr [--repo <PATH>] [--json] <COMMAND>
   finish <ID> -m <MSG> [-m <BODY>]... [--impl-model <MODEL> [--impl-thinking <LEVEL>]] [--waive-review <REASON>] [--dry-run]
                           Atomic close: gate, review check, one commit (uncommitted work + item removal + trailer), merge or push
   stats [--days <N>]      Delivery metrics (by model, lane, reviewer) from Git trailers and numstat (default 14 days)
-  retro [--days <N>]      Delivery steering signals (model x lane matrix, reviewer effectiveness, tooling alert) (default 30 days)
+  retro [--days <N>]      Delivery steering signals (model x lane matrix, review rounds per reviewer) (default 30 days)
   update [--check]        Check Git release tags or run the installed `kalibr-update` updater
   mcp                     Serve the delivery loop, stats, and retro as MCP tools over stdio (see `docs/agents.md`)
 ```
@@ -77,7 +77,7 @@ Example, `kalibr --json gate`:
 | `review record`, `review status` | `{ work_item, base, merge_base, fingerprint, changed_paths, matched_paths, status, receipt }` |
 | `finish` | `{ work_item, mode, dry_run, success, steps: [{ step, status, detail }], failed_step, reason, review_status, message, recovery_hint, gate, message_check, commit, integration, commit_paths }` |
 | `stats` | `{ window: { days, since_unix, until_unix }, deliveries, by_model, by_model_thinking, by_lane, by_reviewer, by_reviewer_thinking }` |
-| `retro` | `{ window: { days, since_unix, until_unix }, deliveries, insufficient_data, tooling_deliveries, tooling_share, matrix, reviewers, alerts }` |
+| `retro` | `{ window: { days, since_unix, until_unix }, deliveries, insufficient_data, matrix, reviewer_rounds }` |
 | `update --check` | `{ current, latest, update_available, install_method }` |
 
 Full field-level contract: [`architecture.md`](architecture.md#4-json-wire-contract---json).

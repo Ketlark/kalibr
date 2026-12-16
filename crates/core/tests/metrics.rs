@@ -294,12 +294,12 @@ fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {
         [("core", 0, 1), (UNKNOWN_LANE, 0, 0), ("cli", 1, 0)]
     );
     assert!(retro.matrix.iter().all(|row| row.rework_is_approximate));
-    assert!(retro.alerts.is_empty());
-    assert_eq!(retro.reviewers.len(), 1);
-    assert_eq!(retro.reviewers[0].reviewer_model, "gpt-5");
-    assert_eq!(retro.reviewers[0].first_round_accepts, 1);
-    assert_eq!(retro.reviewers[0].multi_round_reviews, 1);
-    assert!(retro.reviewers[0].insufficient_data);
+    assert_eq!(retro.reviewer_rounds.len(), 1);
+    assert_eq!(retro.reviewer_rounds[0].reviewer_model, "gpt-5");
+    assert_eq!(retro.reviewer_rounds[0].rounds_recorded, 2);
+    assert_eq!(retro.reviewer_rounds[0].first_round_accepts, 1);
+    assert_eq!(retro.reviewer_rounds[0].multi_round_reviews, 1);
+    assert!(retro.reviewer_rounds[0].insufficient_data);
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn stats_handles_unborn_head_and_rejects_zero_days() {
     };
     assert_eq!(empty_retro.deliveries, 0);
     assert!(empty_retro.insufficient_data);
-    assert!(empty_retro.alerts.is_empty());
+    assert!(empty_retro.reviewer_rounds.is_empty());
 
     let zero = compute_stats(repo.root(), &config, 0, 1_750_000_000);
     assert!(matches!(

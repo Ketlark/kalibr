@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
-use kalibr_core::metrics::{RetroAlert, RetroReport, compute_retro, now_unix};
+use kalibr_core::metrics::{RetroReport, compute_retro, now_unix};
 
 use crate::output::{Envelope, write_json, write_line};
 use crate::stats_cmd::{format_rounds, plural};
@@ -20,40 +20,18 @@ pub fn retro(repo: &Path, json: bool, days: u32) -> Result<ExitCode> {
 }
 
 fn print_report(report: &RetroReport) {
-    let share = report
-        .tooling_share
-        .map_or_else(|| "-".to_string(), |s| format!("{:.1}%", s * 100.0));
     write_line(&format!(
-        "retro (last {} {}): {} {} (tooling: {}/{}, {})",
+        "retro (last {} {}): {} {}",
         report.window.days,
         plural(report.window.days, "day", "days"),
         report.deliveries,
         plural(report.deliveries, "delivery", "deliveries"),
-        report.tooling_deliveries,
-        report.deliveries,
-        share,
     ));
     if report.insufficient_data {
         write_line("status: insufficient_data (< 5 deliveries in window)");
     }
     if report.deliveries == 0 {
         return;
-    }
-
-    if !report.alerts.is_empty() {
-        write_line("");
-        write_line("alerts:");
-        for alert in &report.alerts {
-            match alert {
-                RetroAlert::ToolingShareHigh { share, threshold } => {
-                    write_line(&format!(
-                        "  tooling_share_high: {:.1}% exceeds {:.1}% threshold",
-                        share * 100.0,
-                        threshold * 100.0
-                    ));
-                }
-            }
-        }
     }
 
     if !report.matrix.is_empty() {
@@ -92,23 +70,24 @@ fn print_report(report: &RetroReport) {
         }
     }
 
-    if !report.reviewers.is_empty() {
+    if !report.reviewer_rounds.is_empty() {
         write_line("");
-        write_line("review effectiveness:");
+        write_line("review rounds by reviewer:");
         write_line(&format!(
-            "  {:<24} {:>4} {:>6} {:>6} {}",
-            "reviewer", "rev", "1st", ">1r", "note"
+            "  {:<24} {:>4} {:>4} {:>6} {:>6} {}",
+            "reviewer", "rev", "rec", "1st", ">1r", "note"
         ));
-        for rev in &report.reviewers {
+        for rev in &report.reviewer_rounds {
             let note = if rev.insufficient_data {
                 "insufficient_data"
             } else {
                 ""
             };
             write_line(&format!(
-                "  {:<24} {:>4} {:>6} {:>6} {}",
+                "  {:<24} {:>4} {:>4} {:>6} {:>6} {}",
                 rev.reviewer_model,
                 rev.reviews,
+                rev.rounds_recorded,
                 format_pct(rev.first_round_accept_rate),
                 format_pct(rev.multi_round_rate),
                 note,

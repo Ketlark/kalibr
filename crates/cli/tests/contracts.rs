@@ -135,19 +135,6 @@ fn require_nullable_number(
     }
 }
 
-fn require_number(
-    context: &str,
-    map: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<(), String> {
-    match map.get(key) {
-        Some(v) if v.is_number() => Ok(()),
-        _ => Err(breaking_change(format!(
-            "`{context}.{key}` must be a number"
-        ))),
-    }
-}
-
 fn require_u64_map(
     context: &str,
     map: &serde_json::Map<String, Value>,
@@ -569,20 +556,15 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
         "retro.data",
         data,
         &[
-            "alerts",
             "deliveries",
             "insufficient_data",
             "matrix",
-            "reviewers",
-            "tooling_deliveries",
-            "tooling_share",
+            "reviewer_rounds",
             "window",
         ],
     )?;
     require_u64("retro.data", obj, "deliveries")?;
     require_bool("retro.data", obj, "insufficient_data")?;
-    require_u64("retro.data", obj, "tooling_deliveries")?;
-    require_nullable_number("retro.data", obj, "tooling_share")?;
 
     let Some(window_val) = obj.get("window") else {
         return Err(breaking_change("missing `retro.data.window`"));
@@ -633,9 +615,9 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
         require_bool(&ctx, m, "insufficient_data")?;
     }
 
-    let reviewers = require_array("retro.data", obj, "reviewers")?;
-    for (idx, row) in reviewers.iter().enumerate() {
-        let ctx = format!("retro.data.reviewers[{idx}]");
+    let reviewer_rounds = require_array("retro.data", obj, "reviewer_rounds")?;
+    for (idx, row) in reviewer_rounds.iter().enumerate() {
+        let ctx = format!("retro.data.reviewer_rounds[{idx}]");
         let r = check_exact_keys(
             &ctx,
             row,
@@ -647,30 +629,17 @@ fn check_retro_contract(envelope: &Value) -> Result<(), String> {
                 "multi_round_reviews",
                 "reviewer_model",
                 "reviews",
+                "rounds_recorded",
             ],
         )?;
         require_str(&ctx, r, "reviewer_model")?;
         require_u64(&ctx, r, "reviews")?;
+        require_u64(&ctx, r, "rounds_recorded")?;
         require_u64(&ctx, r, "first_round_accepts")?;
         require_u64(&ctx, r, "multi_round_reviews")?;
         require_nullable_number(&ctx, r, "first_round_accept_rate")?;
         require_nullable_number(&ctx, r, "multi_round_rate")?;
         require_bool(&ctx, r, "insufficient_data")?;
-    }
-
-    let alerts = require_array("retro.data", obj, "alerts")?;
-    for (idx, alert) in alerts.iter().enumerate() {
-        let ctx = format!("retro.data.alerts[{idx}]");
-        let a = check_exact_keys(&ctx, alert, &["tooling_share_high"])?;
-        let Some(body) = a.get("tooling_share_high") else {
-            return Err(breaking_change(format!(
-                "missing `{ctx}.tooling_share_high`"
-            )));
-        };
-        let body_ctx = format!("{ctx}.tooling_share_high");
-        let fields = check_exact_keys(&body_ctx, body, &["share", "threshold"])?;
-        require_number(&body_ctx, fields, "share")?;
-        require_number(&body_ctx, fields, "threshold")?;
     }
     Ok(())
 }
@@ -1303,7 +1272,7 @@ required_on = ["crates/core/**"]
     }
     assert_eq!(retro_json["data"]["deliveries"], 0);
     assert_eq!(retro_json["data"]["insufficient_data"], true);
-    assert_eq!(retro_json["data"]["alerts"], json!([]));
+    assert_eq!(retro_json["data"]["reviewer_rounds"], json!([]));
 
     if cfg!(unix) {
         let gate_out = take("gate");
@@ -1471,7 +1440,7 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
         "medium"
     );
 
-    // Populated `retro --json` contract check (non-empty matrix, reviewers, and tooling alert).
+    // Populated `retro --json` contract check (non-empty matrix and reviewer rounds).
     for (id, lane) in [
         ("T-1", "tooling"),
         ("T-2", "tooling"),
@@ -1499,18 +1468,19 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
     }
     assert_eq!(retro_json["data"]["deliveries"], 5);
     assert_eq!(retro_json["data"]["insufficient_data"], false);
-    assert_eq!(retro_json["data"]["tooling_deliveries"], 2);
     assert_eq!(
         retro_json["data"]["matrix"].as_array().map(Vec::len),
         Some(3)
     );
     assert_eq!(
-        retro_json["data"]["reviewers"].as_array().map(Vec::len),
+        retro_json["data"]["reviewer_rounds"]
+            .as_array()
+            .map(Vec::len),
         Some(1)
     );
     assert_eq!(
-        retro_json["data"]["alerts"].as_array().map(Vec::len),
-        Some(1)
+        retro_json["data"]["reviewer_rounds"][0]["rounds_recorded"],
+        5
     );
 }
 
@@ -2129,7 +2099,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         "expected removed test_to_prod_ratio in stats.data.by_model[0] to fail, got {res:?}"
     );
 
-    // Retro added key and removed nested alert key fixtures.
+    // Retro added key and removed nested reviewer-rounds key fixtures.
     let retro_added = json!({
         "schema_version": 1,
         "ok": true,
@@ -2137,11 +2107,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "window": { "days": 30, "since_unix": 1, "until_unix": 2 },
             "deliveries": 0,
             "insufficient_data": true,
-            "tooling_deliveries": 0,
-            "tooling_share": null,
             "matrix": [],
-            "reviewers": [],
-            "alerts": [],
+            "reviewer_rounds": [],
             "extra": 1
         }
     });
@@ -2160,30 +2127,35 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
         "expected added key in retro.data to fail, got {res:?}"
     );
 
-    let retro_alert_removed = json!({
+    let retro_rounds_removed = json!({
         "schema_version": 1,
         "ok": true,
         "data": {
             "window": { "days": 30, "since_unix": 1, "until_unix": 2 },
             "deliveries": 5,
             "insufficient_data": false,
-            "tooling_deliveries": 2,
-            "tooling_share": 0.4,
             "matrix": [],
-            "reviewers": [],
-            "alerts": [{ "tooling_share_high": { "share": 0.4 } }]
+            "reviewer_rounds": [{
+                "reviewer_model": "gpt-5",
+                "reviews": 5,
+                "first_round_accepts": 4,
+                "multi_round_reviews": 1,
+                "first_round_accept_rate": 0.8,
+                "multi_round_rate": 0.2,
+                "insufficient_data": false
+            }]
         }
     });
-    let res = check_retro_contract(&retro_alert_removed);
+    let res = check_retro_contract(&retro_rounds_removed);
     assert!(
         matches!(
             &res,
             Err(msg)
                 if msg.contains("breaking change")
                     && msg.contains("removed")
-                    && msg.contains("threshold")
+                    && msg.contains("rounds_recorded")
                     && msg.contains("bump schema_version")
         ),
-        "expected removed threshold in retro alert to fail, got {res:?}"
+        "expected removed rounds_recorded in retro reviewer_rounds to fail, got {res:?}"
     );
 }

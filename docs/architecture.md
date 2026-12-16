@@ -24,7 +24,7 @@ The architectural boundaries above are enforced deterministically on every `carg
   2. **Scrub right after construction.** Every other construction — a `Command::new(` in `crates/core/src/git/process.rs`, or *any mention* of an allowlisted builder (call, bare function reference such as `unwrap_or_else(shell_command)`, turbofish) — must be the initializer of `let mut <x> = …;`, and the very next statement, in the same block, must be `[path::]scrub_git_env(&mut <x>);` (trailing commas and whitespace are accepted). A conditional (`if …`), closure-deferred, combinator-wrapped, later, or wrong-variable scrub is a violation, as is a command that is not bound with `let mut`.
 
   Known limits: macros that build the executable name or the whole command dynamically; type aliases (`type C = Command;`); returning a command through a wrapper type or alias; a scrubbed command that is mutated afterwards (for example `.env("GIT_DIR", …)` — the per-call overrides applied after the scrub in the `review` lot's `run_git` are intentional and are not distinguished from a hostile one); exotic brace or const-generic function headers. `"git".to_string()` outside the allowlist is caught only by rule 1.
-- **JSON wire contract stability (`schema_version = 1`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `stats`, `retro`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`, `new`, populated `stats`, populated `retro` with alerts), the real `finish` outputs of `finish_cli.rs` through the shared `check_finish_contract` (a delivery with an uncommitted implementation, a failed gate, a `pr` delivery, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 1`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. Every check runs on all platforms (the `finish` fixtures gate with `exit 0` / `exit 1`, valid under `sh` and `cmd`).
+- **JSON wire contract stability (`schema_version = 1`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `stats`, `retro`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`, `new`, populated `stats`, populated `retro`), the real `finish` outputs of `finish_cli.rs` through the shared `check_finish_contract` (a delivery with an uncommitted implementation, a failed gate, a `pr` delivery, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 1`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. Every check runs on all platforms (the `finish` fixtures gate with `exit 0` / `exit 1`, valid under `sh` and `cmd`).
 - **Self-board hygiene** (`crates/core/tests/invariants.rs` — `guard_4_*`): runs `Board::load` on the repository root (read-only) and asserts zero parse errors and zero dependency cycles among open work items. The check is skipped, with a diagnostic, only when the checkout has no `.git` file or directory at its root (for example a source tarball). Once `.git` exists — a clone, a linked worktree where it is a file, or a shallow CI checkout — any config, git discovery or `Board::load` failure fails the test.
 
 ## 2. Repository contract (`.delivery.toml`)
@@ -506,12 +506,11 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
 
 ### Delivery retro (`kalibr retro`)
 
-`kalibr retro [--days N] [--json]` (default `30` days; `days >= 1`) reuses the same `collect_deliveries` Git query as `kalibr stats` plus one extra `git log` for the rework columns (below; skipped when the window holds no delivery), and computes three deterministic steering signals over `&[DeliveryRecord]`:
+`kalibr retro [--days N] [--json]` (default `30` days; `days >= 1`) reuses the same `collect_deliveries` Git query as `kalibr stats` plus one extra `git log` for the rework columns (below; skipped when the window holds no delivery), and computes two deterministic fact signals (no thresholds, no alerts: hosts decide; per-lane delivery counts live in `kalibr stats`) over `&[DeliveryRecord]`:
 
-- **Constants**: `MIN_SAMPLES = 5`, `TOOLING_SHARE_THRESHOLD = 0.20` (`lane == "tooling"`).
+- **Constant**: `MIN_SAMPLES = 5`.
 - **Signal 1 (`matrix`)**: groups by `(impl_model, lane)`, ordered by `(deliveries desc, named before null, impl_model asc, lane asc)`. Reports `deliveries`, `reviewed`, `waived` (deliveries carrying `Review-Waived`, never also counted as `reviewed`), `first_round_accepts`, `median_review_rounds`, `first_round_accept_rate` (`first_round_accepts` over deliveries carrying `Review-Rounds`, `null` when none), `median_test_to_prod_ratio` (median of per-delivery `test_lines_added / prod_lines_added` over deliveries with `prod_lines_added > 0`, `null` when none), the rework counts `deliveries_reverted` / `deliveries_reworked` with the constant `rework_is_approximate: true` (see **Rework**), and `insufficient_data` (`deliveries < 5`).
-- **Signal 2 (`reviewers`)**: groups by `reviewer_model`, ordered by `(reviews desc, reviewer_model asc)`. Reports `reviews`, `first_round_accepts` (`review_rounds == 1`), `multi_round_reviews` (`review_rounds > 1`), `first_round_accept_rate`, `multi_round_rate` (over reviews carrying `Review-Rounds`, `null` when none), and `insufficient_data` (`reviews < 5`).
-- **Signal 3 (`alerts`)**: typed `RetroAlert` enum serialized snake_case. When the window has at least `5` deliveries (`insufficient_data == false`) and `tooling_deliveries / deliveries > 0.20`, emits `{"tooling_share_high": {"share": <f64>, "threshold": 0.2}}`. A window with fewer than `5` deliveries sets `insufficient_data = true` and raises no alert.
+- **Signal 2 (`reviewer_rounds`)**: review rounds per reviewer model (how many rounds deliveries took, not defects caught). Groups by `reviewer_model`, ordered by `(reviews desc, reviewer_model asc)`. Reports `reviews` (deliveries naming the reviewer), `rounds_recorded` (those carrying `Review-Rounds`), `first_round_accepts` (`review_rounds == 1`), `multi_round_reviews` (`review_rounds > 1`), `first_round_accept_rate` and `multi_round_rate` (both over `rounds_recorded`, `null` when it is `0`), and `insufficient_data` (`rounds_recorded < 5`). A window with fewer than `5` deliveries sets the report-level `insufficient_data = true`.
 
 ```json
 {
@@ -525,8 +524,6 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
     },
     "deliveries": 5,
     "insufficient_data": false,
-    "tooling_deliveries": 2,
-    "tooling_share": 0.4,
     "matrix": [
       {
         "impl_model": "claude-opus",
@@ -543,23 +540,16 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
         "insufficient_data": true
       }
     ],
-    "reviewers": [
+    "reviewer_rounds": [
       {
         "reviewer_model": "gpt-5",
         "reviews": 5,
+        "rounds_recorded": 5,
         "first_round_accepts": 4,
         "multi_round_reviews": 1,
         "first_round_accept_rate": 0.8,
         "multi_round_rate": 0.2,
         "insufficient_data": false
-      }
-    ],
-    "alerts": [
-      {
-        "tooling_share_high": {
-          "share": 0.4,
-          "threshold": 0.2
-        }
       }
     ]
   }
@@ -570,7 +560,7 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
 
 - **`deliveries_reverted` (exact)**: the delivery's full commit id appears in a `This reverts commit <oid>` line of another commit reachable from `HEAD`.
 - **`deliveries_reworked` (approximate)**: another commit, committed strictly after the delivery and at most 14 days later (inclusive), whose subject is a Conventional Commit `fix` (`fix:`, `fix(<scope>):`, optionally with a `!`), and which changes at least one **prod** path the delivery changed. Prod = not a test path (same rule as `stats`) and not under `work_items_dir`. A later delivery commit with a `fix` subject can count. There is no blame, line-level attribution, or fiche/issue text reading, so a `fix` that merely touches the same file counts: hence `rework_is_approximate` (always `true`).
-- A delivery can be both. Counts follow the row's deliveries; `insufficient_data` applies as for the other row signals. No alert is raised on rework.
+- A delivery can be both. Counts follow the row's deliveries; `insufficient_data` applies as for the other row signals. No alert is raised on rework, or anywhere in `retro`.
 
 ```json
 { "deliveries_reverted": 0, "deliveries_reworked": 1, "rework_is_approximate": true }
