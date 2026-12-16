@@ -39,7 +39,7 @@ fn kalibr_with_env(repo: &TempRepo, args: &[&str], env: &[(&str, &str)]) -> Outp
 fn ready_json_lists_ready_items_in_envelope() {
     let repo = seeded();
     let value = json(&repo, &["--json", "ready"]);
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], 2);
     assert_eq!(value["ok"], true);
     let items = &value["data"]["items"];
     assert_eq!(items.as_array().map(Vec::len), Some(1));
@@ -83,7 +83,7 @@ fn show_json_returns_item_and_unknown_id_fails_with_error_envelope() {
 
     assert!(!err_out.status.success());
     let err = parse_json(&err_out);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(err["error"].as_str().is_some_and(|m| m.contains("NOPE")));
 }
@@ -183,11 +183,11 @@ fn ready_empty_and_board_delivered_human_output() {
     assert!(board.lines().any(|line| line == "  A"), "{board}");
 }
 
-fn deferred_repo() -> TempRepo {
+fn mixed_repo() -> TempRepo {
     let repo = TempRepo::new();
     repo.write_config("");
     repo.write_item("A", "rank = 1\n", "Body A\n");
-    repo.write_item("L", "priority = \"later\"\nrank = 1\n", "Body L\n");
+    repo.write_item("L", "priority = \"p3\"\nrank = 1\n", "Body L\n");
     repo.write_item(
         "W",
         "on_hold = \"owner decision pending\"\nrank = 2\n",
@@ -203,8 +203,8 @@ fn deferred_repo() -> TempRepo {
 }
 
 #[test]
-fn ready_excludes_later_and_held_items_in_json_and_human_output() {
-    let repo = deferred_repo();
+fn ready_offers_p3_last_and_excludes_held_and_blocked_items_in_json_and_human_output() {
+    let repo = mixed_repo();
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "ready"]));
         let h = s.spawn(|| kalibr(&repo, &["ready"]));
@@ -223,21 +223,20 @@ fn ready_excludes_later_and_held_items_in_json_and_human_output() {
         .iter()
         .filter_map(|i| i["meta"]["id"].as_str())
         .collect();
-    assert_eq!(ids, ["A"]);
+    assert_eq!(ids, ["A", "L"]);
     let human = String::from_utf8_lossy(&human_out.stdout).into_owned();
     assert!(human.contains("A [p0/1] ready"), "{human}");
-    assert!(!human.contains("Title of L"), "{human}");
+    assert!(human.contains("L [p3/1] ready"), "{human}");
     assert!(!human.contains("Title of W"), "{human}");
     assert!(!human.contains("Title of D"), "{human}");
 }
 
 #[test]
-fn ready_is_empty_when_only_deferred_or_blocked_items_remain() {
+fn ready_is_empty_when_only_held_or_blocked_items_remain() {
     let repo = TempRepo::new();
     repo.write_config("");
-    repo.write_item("L", "priority = \"later\"\n", "Body L\n");
     repo.write_item("W", "on_hold = \"owner decision pending\"\n", "Body W\n");
-    repo.write_item("B", "depends_on = [\"L\"]\n", "Body B\n");
+    repo.write_item("B", "depends_on = [\"W\"]\n", "Body B\n");
     repo.commit_empty("chore: seed");
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "ready"]));
@@ -262,8 +261,8 @@ fn ready_is_empty_when_only_deferred_or_blocked_items_remain() {
 }
 
 #[test]
-fn board_separates_held_and_deferred_items_from_ready_and_keeps_json_states() {
-    let repo = deferred_repo();
+fn board_separates_held_items_from_ready_and_keeps_json_states() {
+    let repo = mixed_repo();
     let (json_out, human_out) = std::thread::scope(|s| {
         let j = s.spawn(|| kalibr(&repo, &["--json", "board"]));
         let h = s.spawn(|| kalibr(&repo, &["board"]));
@@ -313,10 +312,9 @@ fn board_separates_held_and_deferred_items_from_ready_and_keeps_json_states() {
     assert_eq!(
         lines,
         [
-            "READY (1)",
+            "READY (2)",
             "  A [p0/1] ready Title of A",
-            "DEFERRED (1)",
-            "  L [later/1] ready Title of L",
+            "  L [p3/1] ready Title of L",
             "ON HOLD (1)",
             "  W [p0/2] ready Title of W (on hold: owner decision pending)",
             "BLOCKED (1)",
@@ -329,7 +327,7 @@ fn board_separates_held_and_deferred_items_from_ready_and_keeps_json_states() {
 
 #[test]
 #[ignore = "slow"]
-fn new_on_hold_round_trips_through_show_and_waiting_is_no_longer_a_priority() {
+fn new_on_hold_round_trips_through_show_and_only_p0_to_p3_are_priorities() {
     let repo = TempRepo::new();
     repo.write_config("");
     repo.commit_empty("chore: init");
@@ -371,12 +369,29 @@ fn new_on_hold_round_trips_through_show_and_waiting_is_no_longer_a_priority() {
     assert_eq!(blank.status.code(), Some(1), "{:?}", blank.stderr);
     assert!(!repo.root().join("docs/work-items/BAD-1.md").exists());
 
-    let waiting = kalibr(
+    for (id, removed) in [("BAD-2", "waiting"), ("BAD-3", "later")] {
+        let out = kalibr(&repo, &["new", id, "--title", "Bad", "--priority", removed]);
+        assert_eq!(out.status.code(), Some(2), "{removed}");
+        assert!(
+            !repo
+                .root()
+                .join(format!("docs/work-items/{id}.md"))
+                .exists()
+        );
+    }
+    let low = json(
         &repo,
-        &["new", "BAD-2", "--title", "Bad", "--priority", "waiting"],
+        &[
+            "--json",
+            "new",
+            "LOW-1",
+            "--title",
+            "Low",
+            "--priority",
+            "p3",
+        ],
     );
-    assert_eq!(waiting.status.code(), Some(2));
-    assert!(!repo.root().join("docs/work-items/BAD-2.md").exists());
+    assert_eq!(low["data"]["meta"]["priority"], "p3");
 }
 
 #[test]
@@ -511,7 +526,7 @@ fn new_creates_item_matches_show_shape_and_refuses_invalid_inputs() {
     );
     assert_eq!(out.status.code(), Some(0), "new failed: {:?}", out.stderr);
     let created = parse_json(&out);
-    assert_eq!(created["schema_version"], 1);
+    assert_eq!(created["schema_version"], 2);
     assert_eq!(created["ok"], true);
     assert_eq!(created["data"]["meta"]["id"], "FEAT-A");
     assert_eq!(created["data"]["meta"]["title"], "Add feature \"A\"");

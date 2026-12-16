@@ -44,6 +44,49 @@ fn commit_at(repo: &TempRepo, unix_ts: u64, message: &str) -> String {
     }
 }
 
+/// A delivered fiche written with a removed priority (`later`, `waiting`) still gives its lane.
+#[test]
+fn stats_keeps_the_lane_of_a_delivered_fiche_with_a_removed_priority() {
+    let repo = TempRepo::new();
+    let now: u64 = 1_750_000_000;
+    let day: u64 = 86_400;
+    repo.write_config("work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\n");
+    repo.write_item(
+        "LATER-1",
+        "priority = \"later\"\nlane = \"core\"\n",
+        "Body\n",
+    );
+    repo.write_item(
+        "WAIT-1",
+        "priority = \"waiting\"\nlane = \"cli\"\n",
+        "Body\n",
+    );
+    commit_at(&repo, now - 30 * day, "chore: seed backlog");
+    for (i, id) in ["LATER-1", "WAIT-1"].into_iter().enumerate() {
+        assert!(fs::remove_file(repo.root().join(format!("docs/work-items/{id}.md"))).is_ok());
+        repo.write(&format!("src/{i}.rs"), "fn f() {}\n");
+        commit_at(
+            &repo,
+            now - (5 - i as u64) * day,
+            &format!("feat: deliver {id}\n\nWork-Item: {id}"),
+        );
+    }
+    let config = match ProjectConfig::load(repo.root()) {
+        Ok(cfg) => cfg,
+        Err(err) => panic!("config load failed: {err}"),
+    };
+    let report = match compute_stats(repo.root(), &config, 14, now) {
+        Ok(r) => r,
+        Err(err) => panic!("compute_stats failed: {err}"),
+    };
+    let lanes: Vec<(&str, u32)> = report
+        .by_lane
+        .iter()
+        .map(|l| (l.lane.as_str(), l.deliveries))
+        .collect();
+    assert_eq!(lanes, [("cli", 1), ("core", 1)]);
+}
+
 #[test]
 #[ignore = "slow"]
 fn stats_reads_windowed_trailers_deleted_fiche_lanes_and_numstat_splits() {

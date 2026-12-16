@@ -364,16 +364,16 @@ fn full_delivery_loop_over_stdio() {
     session.finish();
 }
 
-/// `list_ready_items` shares `ready --json`'s filter: deferred and blocked items are not offered.
+/// `list_ready_items` shares `ready --json`'s filter: held and blocked items are not offered.
 #[test]
 #[ignore = "slow"]
-fn list_ready_items_excludes_later_and_held_items() {
+fn list_ready_items_offers_p3_and_excludes_held_and_blocked_items() {
     let repo = TempRepo::new();
     repo.write_config("");
     repo.write_item("A", "rank = 1\n", "Body\n");
-    repo.write_item("L", "priority = \"later\"\n", "Body\n");
+    repo.write_item("L", "priority = \"p3\"\n", "Body\n");
     repo.write_item("W", "on_hold = \"owner decision pending\"\n", "Body\n");
-    repo.write_item("D", "depends_on = [\"L\"]\n", "Body\n");
+    repo.write_item("D", "depends_on = [\"W\"]\n", "Body\n");
     repo.commit_all("chore: seed");
     let mut session = Session::start(&repo);
     session.initialize();
@@ -386,7 +386,7 @@ fn list_ready_items_excludes_later_and_held_items() {
         .iter()
         .filter_map(|i| i["meta"]["id"].as_str())
         .collect();
-    assert_eq!(ids, ["A"]);
+    assert_eq!(ids, ["A", "L"]);
     let board = session.call("board", json!({}));
     assert_eq!(payload(&board)["items"].as_array().map(Vec::len), Some(4));
     session.finish();
@@ -468,7 +468,7 @@ fn bad_input_and_a_failing_gate_are_answered_and_never_end_the_session() {
     // A core error (unknown work item) is a tool error carrying the CLI's message.
     let missing = session.call("show_item", json!({ "id": "NOPE-1" }));
     assert_eq!(missing["isError"], true);
-    assert_eq!(payload(&missing)["schema_version"], 1);
+    assert_eq!(payload(&missing)["schema_version"], 2);
     assert!(
         payload(&missing)["error"]
             .as_str()

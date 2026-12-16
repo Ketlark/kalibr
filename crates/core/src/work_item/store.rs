@@ -10,7 +10,7 @@ use crate::git::{
     query_trailer_commits, refuse_symlink_file, work_item_id_problem,
 };
 use crate::work_item::parse::{parse_work_item, work_items_dir_problem};
-use crate::work_item::{Board, Priority, WorkItem, WorkItemError, WorkItemMeta};
+use crate::work_item::{Board, Priority, RemovedPriority, WorkItem, WorkItemError, WorkItemMeta};
 
 /// Parameters for scaffolding a new work item with [`create_work_item`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,14 +193,15 @@ pub(super) fn open_item_files(
     Ok((relative_dir, files))
 }
 
-/// Open items whose frontmatter still carries the removed `priority = "waiting"`, as
-/// `(id taken from the file stem, repository-relative path)`, sorted. `Board::load` stops at the
-/// first invalid file; `check` uses this to name every such item. Other invalid files are skipped.
-pub fn removed_waiting_priority_items(
+/// Open items whose frontmatter still carries a removed `priority` (`later`, `waiting`), as
+/// `(id taken from the file stem, repository-relative path, removed value)`, sorted.
+/// `Board::load` stops at the first invalid file; `check` uses this to name every such item.
+/// Other invalid files are skipped.
+pub fn removed_priority_items(
     repo_root: &Path,
     top_level: &Path,
     config: &ProjectConfig,
-) -> Result<Vec<(String, PathBuf)>> {
+) -> Result<Vec<(String, PathBuf, RemovedPriority)>> {
     let (relative_dir, files) = open_item_files(repo_root, top_level, config)?;
     let mut found = Vec::new();
     for file in files {
@@ -212,10 +213,10 @@ pub fn removed_waiting_priority_items(
             source,
         })?;
         let rel_path = relative_dir.join(name);
-        if let Err(Error::WorkItem(WorkItemError::RemovedWaitingPriority { .. })) =
+        if let Err(Error::WorkItem(WorkItemError::RemovedPriority { value, .. })) =
             parse_work_item(&rel_path, &raw)
         {
-            found.push((stem.to_string_lossy().into_owned(), rel_path));
+            found.push((stem.to_string_lossy().into_owned(), rel_path, value));
         }
     }
     Ok(found)

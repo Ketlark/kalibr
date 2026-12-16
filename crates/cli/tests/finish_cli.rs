@@ -1,5 +1,5 @@
 //! Wiring tests for `kalibr finish`: argument parsing, exit codes, stream routing and the
-//! `schema_version = 1` envelope. The behaviour of the state machine itself is owned by
+//! `schema_version = 2` envelope. The behaviour of the state machine itself is owned by
 //! `crates/core/tests/finish.rs` and the unit tests of `crates/core/src/finish.rs`.
 
 use std::process::Output;
@@ -343,7 +343,7 @@ fn errors_before_the_state_machine_are_error_envelopes() {
     let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
     assert_eq!(out.status.code(), Some(1));
     let value = envelope(&out);
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], 2);
     assert_eq!(value["ok"], false);
     assert!(
         value["error"]

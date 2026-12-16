@@ -10,4 +10,4 @@ pub mod review;
 pub mod work_item;
 
 /// Stable wire version for every `--json` CLI output and MCP payload.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;

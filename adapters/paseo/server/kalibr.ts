@@ -2,7 +2,7 @@ import type { FinishReportView, FinishRequest, FinishView } from "../shared/cont
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 
 // The only place the plugin talks to the `kalibr` binary. Everything it learns comes from the
-// `Envelope<T>` JSON contract (schema_version 1); the repository itself is never read here.
+// `Envelope<T>` JSON contract (schema_version 2); the repository itself is never read here.
 
 /** `KALIBR_BIN` lets a daemon whose PATH lacks the binary point at it. */
 export function kalibrBin(env: NodeJS.ProcessEnv = process.env): string {
@@ -181,7 +181,7 @@ export type Envelope =
   | { ok: true; data: unknown }
   | { ok: false; error: string };
 
-/** The binary could not be run, or its output is not a schema-v1 envelope. Never thrown. */
+/** The binary could not be run, or its output is not a schema-v2 envelope. Never thrown. */
 export interface Unavailable {
   unavailable: string;
 }
@@ -197,8 +197,8 @@ export function parseEnvelope(stdout: string): Envelope | Unavailable {
     return { unavailable: "kalibr printed no JSON envelope" };
   }
   const envelope = value as Record<string, unknown>;
-  if (envelope.schema_version !== 1) {
-    return { unavailable: "unsupported kalibr JSON schema_version (this plugin speaks 1)" };
+  if (envelope.schema_version !== 2) {
+    return { unavailable: "unsupported kalibr JSON schema_version (this plugin speaks 2)" };
   }
   if (envelope.ok === true) {
     // Every `ok: true` payload kalibr prints carries a `data` object; without one it is not kalibr's.

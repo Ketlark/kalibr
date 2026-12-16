@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::config::{CONFIG_FILE_NAME, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::{ensure_worktree_root, read_git_blobs};
-use crate::work_item::parse::{parse_work_item, portable_path, work_items_dir_problem};
+use crate::work_item::parse::{parse_historical_work_item, portable_path, work_items_dir_problem};
 use crate::work_item::store::{delivered_commits, load_parsed_items, open_item_files};
 use crate::work_item::{WorkItem, WorkItemError, WorkItemMeta, WorkItemState};
 
@@ -54,8 +54,8 @@ impl Board {
         Ok(board)
     }
 
-    /// Actionable open items (`p0`, `p1`, `p2`) whose dependencies are all satisfied, in board
-    /// order. `later` and held items are excluded even when their dependencies are met.
+    /// Open items whose dependencies are all satisfied, in board order (priority, then rank,
+    /// then ID). Held items are excluded even when their dependencies are met.
     pub fn ready(&self) -> Vec<WorkItem> {
         self.ready_items().cloned().collect()
     }
@@ -72,15 +72,6 @@ impl Board {
         self.items
             .iter()
             .filter(|item| item.state == WorkItemState::Ready && item.meta.on_hold.is_some())
-    }
-
-    /// Unheld `later` open items whose dependencies are all satisfied, in board order.
-    pub fn deferred_items(&self) -> impl Iterator<Item = &WorkItem> {
-        self.items.iter().filter(|item| {
-            item.state == WorkItemState::Ready
-                && item.meta.on_hold.is_none()
-                && !item.meta.priority.is_actionable()
-        })
     }
 
     /// Look up a work item for display: the open item when its file exists (also for a
@@ -116,7 +107,7 @@ impl Board {
         };
         let raw = String::from_utf8(blob)
             .map_err(|_| invalid("historical fiche is not valid UTF-8".to_string()))?;
-        let (meta, body) = parse_work_item(Path::new(&spec), &raw)?;
+        let (meta, body) = parse_historical_work_item(Path::new(&spec), &raw)?;
         if meta.id != id {
             return Err(invalid(format!("historical fiche carries id `{}`", meta.id)).into());
         }

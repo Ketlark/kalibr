@@ -179,9 +179,9 @@ fn check_ok_envelope<'a>(command: &str, value: &'a Value) -> Result<&'a Value, S
     let ctx = format!("{command}.envelope");
     let obj = check_exact_keys(&ctx, value, &["data", "ok", "schema_version"])?;
     let schema_version = require_u64(&ctx, obj, "schema_version")?;
-    if schema_version != 1 {
+    if schema_version != 2 {
         return Err(breaking_change(format!(
-            "expected `{ctx}.schema_version == 1`, got {schema_version}"
+            "expected `{ctx}.schema_version == 2`, got {schema_version}"
         )));
     }
     let ok = require_bool(&ctx, obj, "ok")?;
@@ -198,9 +198,9 @@ fn check_err_envelope(command: &str, value: &Value) -> Result<(), String> {
     let ctx = format!("{command}.error_envelope");
     let obj = check_exact_keys(&ctx, value, &["error", "ok", "schema_version"])?;
     let schema_version = require_u64(&ctx, obj, "schema_version")?;
-    if schema_version != 1 {
+    if schema_version != 2 {
         return Err(breaking_change(format!(
-            "expected `{ctx}.schema_version == 1`, got {schema_version}"
+            "expected `{ctx}.schema_version == 2`, got {schema_version}"
         )));
     }
     let ok = require_bool(&ctx, obj, "ok")?;
@@ -277,9 +277,9 @@ fn check_work_item_contract(context: &str, value: &Value) -> Result<(), String> 
     require_str(&meta_ctx, meta, "id")?;
     require_str(&meta_ctx, meta, "title")?;
     let priority = require_str(&meta_ctx, meta, "priority")?;
-    if !matches!(priority, "p0" | "p1" | "p2" | "later") {
+    if !matches!(priority, "p0" | "p1" | "p2" | "p3") {
         return Err(breaking_change(format!(
-            "`{meta_ctx}.priority` must be one of p0, p1, p2, later, got `{priority}`"
+            "`{meta_ctx}.priority` must be one of p0, p1, p2, p3, got `{priority}`"
         )));
     }
     require_nullable_str(&meta_ctx, meta, "on_hold")?;
@@ -1038,7 +1038,7 @@ fn check_gate_report(context: &str, gate: &Value) -> Result<(), String> {
 /// a failed gate, a `pr` delivery), which call [`check_finish_contract`]: one real finish per
 /// shape instead of a second set of repositories here.
 #[test]
-fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
+fn guard_3_finish_wire_contract_schema_v2_negative_fixtures() {
     // Negative fixtures: an added key, a removed key and a wrongly typed failure object.
     let data = json!({
         "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
@@ -1046,7 +1046,7 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
         "recovery_hint": null, "review_status": null, "review_waived": null, "success": true, "work_item": "A",
         "steps": []
     });
-    let envelope = |data: Value| json!({ "schema_version": 1, "ok": true, "data": data });
+    let envelope = |data: Value| json!({ "schema_version": 2, "ok": true, "data": data });
     let mut added = data.clone();
     added["extra"] = json!(1);
     let res = check_finish_contract(&envelope(added), true, false);
@@ -1127,7 +1127,7 @@ fn guard_3_finish_wire_contract_schema_v1_negative_fixtures() {
 }
 
 #[test]
-fn guard_3_wire_contract_schema_v1_matches_cli_outputs() {
+fn guard_3_wire_contract_schema_v2_matches_cli_outputs() {
     let repo = TempRepo::new();
     repo.write_config(
         r#"
@@ -1151,8 +1151,8 @@ required_on = ["crates/core/**"]
         "rank = 2\ndepends_on = [\"A\"]\npaths = [\"docs/**\"]\n",
         "Body B\n",
     );
-    // Deferred by intent: on the board with `state = "ready"`, never offered by `ready`.
-    repo.write_item("L", "priority = \"later\"\nrank = 3\n", "Body L\n");
+    // Held: on the board with `state = "ready"`, never offered by `ready`.
+    repo.write_item("L", "on_hold = \"owner decision\"\nrank = 3\n", "Body L\n");
 
     // One fixture, every command run concurrently (each is an independent read-only process).
     // The gate invocation is Unix-only (`exit 0` is run through `sh -c`); everything else is portable.
@@ -1218,7 +1218,7 @@ required_on = ["crates/core/**"]
     if let Err(msg) = check_ready_contract(&ready_json) {
         panic!("{msg}");
     }
-    // `ready` offers actionable priorities only: `L` (`later`, dependencies met) is excluded.
+    // `ready` skips held items: `L` (`on_hold`, dependencies met) is excluded.
     assert_eq!(
         ready_json["data"]["items"].as_array().map(Vec::len),
         Some(1)
@@ -1230,7 +1230,7 @@ required_on = ["crates/core/**"]
     if let Err(msg) = check_board_contract(&board_json) {
         panic!("{msg}");
     }
-    // `board.items` still holds every open item, deferred ones included, with the same states.
+    // `board.items` still holds every open item, held ones included, with the same states.
     assert_eq!(
         board_json["data"]["items"].as_array().map(Vec::len),
         Some(3)
@@ -1288,7 +1288,7 @@ required_on = ["crates/core/**"]
 
 #[test]
 #[ignore = "slow"]
-fn guard_3_init_and_review_wire_contracts_schema_v1() {
+fn guard_3_init_and_review_wire_contracts_schema_v2() {
     let init_dir = TempDir::new("contract-init");
     let init_args = ["--json", "init"];
 
@@ -1485,7 +1485,7 @@ fn guard_3_init_and_review_wire_contracts_schema_v1() {
 }
 
 #[test]
-fn guard_3_update_wire_contract_schema_v1() {
+fn guard_3_update_wire_contract_schema_v2() {
     let dir = TempDir::new("contract-update");
     let bare = dir.path().join("remote.git");
     let bare_str = bare.to_str().unwrap_or_default();
@@ -1589,7 +1589,8 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     for (key, value, fragment) in [
         ("on_hold", Some(json!(3)), "string or null"),
         ("on_hold", None, "removed"),
-        ("priority", Some(json!("waiting")), "p0, p1, p2, later"),
+        ("priority", Some(json!("waiting")), "p0, p1, p2, p3"),
+        ("priority", Some(json!("later")), "p0, p1, p2, p3"),
     ] {
         let mut item = valid_item.clone();
         match &value {
@@ -1623,7 +1624,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Added key in `board.data`
     let board_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "items": [valid_item],
@@ -1649,7 +1650,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Removed key in `board.data`
     let board_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "items": [],
@@ -1673,19 +1674,19 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Wrong schema_version
     let bad_version = json!({
-        "schema_version": 2,
+        "schema_version": 1,
         "ok": true,
         "data": { "items": [] }
     });
     let res = check_ready_contract(&bad_version);
     assert!(
         matches!(&res, Err(msg) if msg.contains("schema_version")),
-        "expected schema_version != 1 to fail, got {res:?}"
+        "expected schema_version != 2 to fail, got {res:?}"
     );
 
     // Backslash in WorkItem.path
     let backslash_show = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "meta": {
@@ -1714,7 +1715,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Extra key in ok:false error envelope
     let bad_err = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": false,
         "error": "boom",
         "data": null
@@ -1727,7 +1728,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Missing nested key in config.data.review
     let bad_config = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "work_items_dir": "docs/work-items",
@@ -1748,7 +1749,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Missing key in gate.data
     let bad_gate = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "command": "exit 0",
@@ -1769,7 +1770,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Added key in `init.data` (must name docs/architecture.md + contracts.rs, not schema_version)
     let init_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "config_path": ".delivery.toml",
@@ -1796,7 +1797,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Removed key in `init.data` (must name breaking change + bump schema_version)
     let init_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "config_path": ".delivery.toml"
@@ -1818,7 +1819,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Retyped key in `check.data` (must name breaking change + bump schema_version)
     let check_retyped = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "ok": true,
@@ -1842,7 +1843,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Missing key in `check.data.findings[0]`
     let check_finding_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "ok": false,
@@ -1871,7 +1872,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Added key in `review record.data.receipt`
     let review_receipt_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "work_item": "A",
@@ -1919,7 +1920,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Removed key in `review status.data.receipt`
     let review_receipt_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "work_item": "A",
@@ -1964,7 +1965,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Custom type check: `ready.data.items` as an object instead of an array
     let ready_items_object = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": { "items": {} }
     });
@@ -1984,7 +1985,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Update added, removed, and invalid install_method fixtures.
     let update_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "current": "0.1.0",
@@ -2010,7 +2011,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     );
 
     let update_bad_method = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "current": "0.1.0",
@@ -2033,7 +2034,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Stats added key and removed nested key fixtures.
     let stats_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "window": { "days": 14, "since_unix": 1, "until_unix": 2 },
@@ -2062,7 +2063,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     );
 
     let stats_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "window": { "days": 14, "since_unix": 1, "until_unix": 2 },
@@ -2101,7 +2102,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
 
     // Retro added key and removed nested reviewer-rounds key fixtures.
     let retro_added = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "window": { "days": 30, "since_unix": 1, "until_unix": 2 },
@@ -2128,7 +2129,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
     );
 
     let retro_rounds_removed = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "ok": true,
         "data": {
             "window": { "days": 30, "since_unix": 1, "until_unix": 2 },

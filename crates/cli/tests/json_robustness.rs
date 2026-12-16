@@ -10,7 +10,7 @@ use serde_json::Value;
 fn assert_usage_envelope(output: &Output) {
     assert_eq!(output.status.code(), Some(2));
     let env = parse_json(output);
-    assert_eq!(env["schema_version"], 1);
+    assert_eq!(env["schema_version"], 2);
     assert_eq!(env["ok"], false);
     let message = env["error"].as_str().unwrap_or_default();
     assert!(!message.is_empty(), "error message present");

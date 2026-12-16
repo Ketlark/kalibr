@@ -11,7 +11,7 @@ One small synchronous Rust binary, with a versioned JSON contract that any agent
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 [![Release v0.2.3](https://img.shields.io/badge/release-v0.2.3-blue.svg)](CHANGELOG.md)
-[![JSON schema v1](https://img.shields.io/badge/json-schema__version%201-green.svg)](docs/architecture.md#4-json-wire-contract---json)
+[![JSON schema v2](https://img.shields.io/badge/json-schema__version%202-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
 [Status](#status) · [Why](#why-kalibr) · [Features](#features) · [Install](#install) · [Quickstart](#quickstart) · [Documentation](#documentation) · [Contributing](#contributing)
 
@@ -32,7 +32,7 @@ Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt sca
 | **Git is the only source of truth** | The backlog is Markdown + TOML in your repo. "Delivered" means a commit reachable from `HEAD` carries `Work-Item: <ID>`. No database, no lock registry, no SaaS. |
 | **Model-agnostic, zero LLM coupling** | kalibr never calls an LLM, never stores API keys, never parses provider-private transcripts (`~/.claude`, `~/.codex`, …). Claude Code, Codex, Gemini, Cursor, Zed or a human all drive it the same way. |
 | **Your gate, not ours** | The quality gate is whatever shell command your repo declares in `.delivery.toml`. kalibr runs it deterministically and reports a structured result. |
-| **One machine contract** | Every command supports `--json` and returns a single versioned envelope (`schema_version: 1`). Adapters stay thin and never reimplement logic. |
+| **One machine contract** | Every command supports `--json` and returns a single versioned envelope (`schema_version: 2`). Adapters stay thin and never reimplement logic. |
 | **Outcomes over babysitting** | No pre-execution sandboxing or prompt policing. Isolation belongs to worktrees and the OS; quality belongs to gates and cross-family review. |
 
 ## Features

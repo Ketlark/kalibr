@@ -40,7 +40,7 @@ const RECORD: [&str; 9] = [
 fn status_json_reports_required_with_the_documented_shape() {
     let repo = changed_repo();
     let value = parse_json(&kalibr(&repo, &["--json", "review", "status", "A"]));
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], 2);
     assert_eq!(value["ok"], true);
     let data = &value["data"];
     assert_eq!(data["work_item"], "A");

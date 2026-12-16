@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use board::Board;
-pub use parse::{parse_work_item, portable_path, work_items_dir_problem};
-pub use paths::{path_glob_problem, paths_outside};
-pub use store::{
-    NewWorkItemInput, create_work_item, delivered_ids, removed_waiting_priority_items,
+pub use parse::{
+    parse_historical_work_item, parse_work_item, portable_path, work_items_dir_problem,
 };
+pub use paths::{path_glob_problem, paths_outside};
+pub use store::{NewWorkItemInput, create_work_item, delivered_ids, removed_priority_items};
 
 #[derive(Debug, Error)]
 pub enum WorkItemError {
@@ -40,10 +40,49 @@ pub enum WorkItemError {
     )]
     Delivered { id: String, commit: Option<String> },
 
-    #[error(
-        "invalid work item {path}: `priority = \"waiting\"` no longer exists: a hold is not a priority; set the real priority and `on_hold = \"<reason>\"`"
-    )]
-    RemovedWaitingPriority { path: PathBuf },
+    #[error("invalid work item {path}: {}", .value.hint())]
+    RemovedPriority {
+        path: PathBuf,
+        value: RemovedPriority,
+    },
+}
+
+/// A `priority` value that no longer exists. Refused on open items; a delivered item's
+/// historical fiche is still read (see [`Board::show`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovedPriority {
+    Later,
+    Waiting,
+}
+
+impl RemovedPriority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Later => "later",
+            Self::Waiting => "waiting",
+        }
+    }
+
+    /// The value written in a frontmatter `priority` key, if it is a removed one.
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value {
+            "later" => Some(Self::Later),
+            "waiting" => Some(Self::Waiting),
+            _ => None,
+        }
+    }
+
+    /// What to write instead.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Later => {
+                "`later` was removed in 0.3.0: use `p3`, and `on_hold = \"<reason>\"` if the item must not be offered"
+            }
+            Self::Waiting => {
+                "`priority = \"waiting\"` no longer exists: a hold is not a priority; set the real priority and `on_hold = \"<reason>\"`"
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,22 +91,16 @@ pub enum Priority {
     P0,
     P1,
     P2,
-    Later,
+    P3,
 }
 
 impl Priority {
-    /// Whether an item at this priority may be offered as next work (`p0`, `p1`, `p2`);
-    /// `later` is deferred by intent.
-    pub const fn is_actionable(self) -> bool {
-        matches!(self, Self::P0 | Self::P1 | Self::P2)
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::P0 => "p0",
             Self::P1 => "p1",
             Self::P2 => "p2",
-            Self::Later => "later",
+            Self::P3 => "p3",
         }
     }
 }
@@ -128,10 +161,10 @@ pub struct WorkItemMeta {
 }
 
 impl WorkItemMeta {
-    /// Whether the item may be offered as next work once its dependencies are met: an
-    /// actionable priority and no hold.
+    /// Whether the item may be offered as next work once its dependencies are met: no hold.
+    /// Priority only orders offered work.
     pub fn is_offerable(&self) -> bool {
-        self.priority.is_actionable() && self.on_hold.is_none()
+        self.on_hold.is_none()
     }
 }
 
@@ -171,7 +204,7 @@ mod tests {
             (Priority::P0, "p0"),
             (Priority::P1, "p1"),
             (Priority::P2, "p2"),
-            (Priority::Later, "later"),
+            (Priority::P3, "p3"),
         ] {
             assert_eq!(priority.as_str(), expected);
             assert_eq!(priority.to_string(), expected);

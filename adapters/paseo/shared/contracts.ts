@@ -2,7 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 // Wire contracts between the Finish panel (client) and the daemon. Every field is a copy of
-// what `kalibr ... --json` printed (schema_version 1); nothing here is computed by the plugin.
+// what `kalibr ... --json` printed (schema_version 2); nothing here is computed by the plugin.
 
 const readyItem = z.object({ id: z.string(), title: z.string() });
 

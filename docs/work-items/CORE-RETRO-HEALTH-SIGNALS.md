@@ -1,7 +1,7 @@
 +++
 id = "CORE-RETRO-HEALTH-SIGNALS"
 title = "Gate latency as a recorded fact: Gate-Seconds trailer, median and p90"
-priority = "later"
+priority = "p3"
 rank = 90
 lane = "core"
 depends_on = ["CORE-RETRO-SIGNALS"]

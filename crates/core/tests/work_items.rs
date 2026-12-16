@@ -983,6 +983,85 @@ fn show_of_an_unknown_id_is_not_found() {
 }
 
 #[test]
+fn p3_without_hold_is_offered_after_every_p2_once_its_dependencies_are_delivered() {
+    let repo = TempRepo::new();
+    write_work_item(&repo, "LOW", "p3", 0, &[]);
+    write_work_item(&repo, "MID", "p2", 9, &[]);
+    write_work_item(&repo, "TOP", "p0", 5, &[]);
+    // Offered once its dependency is delivered (trailer on a commit), still after every p2.
+    write_work_item(&repo, "DEP3", "p3", 1, &["DONE"]);
+    repo.write_item(
+        "HELD3",
+        "priority = \"p3\"\non_hold = \"owner decision\"\n",
+        "Body\n",
+    );
+    repo.commit_empty("feat: deliver DONE\n\nWork-Item: DONE");
+
+    let board = board(&repo);
+    assert_eq!(ids(&board.ready()), vec!["TOP", "MID", "LOW", "DEP3"]);
+}
+
+#[test]
+fn open_item_with_priority_later_is_refused_with_the_p3_and_on_hold_hint() {
+    let repo = TempRepo::new();
+    write_work_item(&repo, "OLD", "later", 1, &[]);
+
+    let err = match load(&repo) {
+        Err(err @ Error::WorkItem(_)) => err.to_string(),
+        other => panic!("expected a work item error, got {other:?}"),
+    };
+    assert!(
+        err.contains("`later` was removed in 0.3.0: use `p3`, and `on_hold = \"<reason>\"`"),
+        "{err}"
+    );
+    assert!(err.contains("OLD.md"), "{err}");
+}
+
+#[test]
+fn show_of_a_delivered_item_with_a_removed_priority_reads_it_as_p3_held() {
+    for removed in ["later", "waiting"] {
+        let repo = TempRepo::new();
+        write_work_item(&repo, "A", removed, 3, &[]);
+        repo.commit_all("chore: add A");
+        remove_item(&repo, "A");
+        repo.commit_all("feat: deliver A\n\nWork-Item: A");
+
+        let item = match show(&repo, "A") {
+            Ok(item) => item,
+            Err(err) => panic!("show A ({removed}) failed: {err}"),
+        };
+        assert_eq!(item.meta.priority, Priority::P3, "{removed}");
+        assert_eq!(
+            item.meta.on_hold,
+            Some(format!("historical priority {removed}")),
+            "{removed}"
+        );
+        assert_eq!(item.state, WorkItemState::Delivered, "{removed}");
+        assert_eq!(item.meta.rank, 3, "{removed}");
+    }
+}
+
+#[test]
+fn show_of_a_delivered_item_with_a_removed_priority_keeps_its_own_hold() {
+    let repo = TempRepo::new();
+    repo.write_item(
+        "A",
+        "priority = \"later\"\non_hold = \"owner decision\"\n",
+        "Body\n",
+    );
+    repo.commit_all("chore: add A");
+    remove_item(&repo, "A");
+    repo.commit_all("feat: deliver A\n\nWork-Item: A");
+
+    let item = match show(&repo, "A") {
+        Ok(item) => item,
+        Err(err) => panic!("show A failed: {err}"),
+    };
+    assert_eq!(item.meta.priority, Priority::P3);
+    assert_eq!(item.meta.on_hold.as_deref(), Some("owner decision"));
+}
+
+#[test]
 fn show_of_a_delivery_without_a_recoverable_fiche_names_the_commit() {
     // Root delivering commit: no parent.
     let root = TempRepo::new();

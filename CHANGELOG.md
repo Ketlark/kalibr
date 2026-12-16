@@ -10,6 +10,7 @@ does starts with **BREAKING**.
 ## [Unreleased]
 
 ### Changed
+- **BREAKING**: Priority only orders ready work (`p0`-`p3`); `later` is removed; keep an item out of `ready` with `on_hold`. JSON `schema_version` 2. `ready` / `list_ready_items` now offer every unheld open item whose dependencies are delivered (`p3` included, after every `p2`), `board` has no `DEFERRED` section, `kalibr new --priority` accepts `p0`-`p3`, an open item with `priority = "later"` is refused with a hint (`kalibr check`: `item_priority_later`), and the historical fiche of a delivered item with `later` or `waiting` is still shown by `kalibr show` as `p3` held by `historical priority <value>`. Every `--json` envelope and MCP payload carries `schema_version = 2`; the Paseo adapter accepts only 2.
 - **BREAKING**: `retro` reports facts only: the tooling-share alert is removed (compute shares from `stats`), and reviewer rows become review-round counts with their real denominator. `tooling_deliveries`, `tooling_share` and `alerts` are gone; `reviewers` is renamed `reviewer_rounds` and each row gains `rounds_recorded`, the denominator of both rates, on which `insufficient_data` is now computed (it was `reviews`). The human output titles the section `review rounds by reviewer`.
 
 ## [0.2.3] - 2026-12-16

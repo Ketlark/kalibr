@@ -2,7 +2,7 @@ use std::path::{Component, Path};
 
 use crate::error::Result;
 use crate::git::line_reason_problem;
-use crate::work_item::{WorkItemError, WorkItemMeta};
+use crate::work_item::{Priority, RemovedPriority, WorkItemError, WorkItemMeta};
 
 const FRONTMATTER_DELIMITER: &str = "+++";
 const MAX_DELIMITER_CANDIDATES: usize = 64;
@@ -34,8 +34,19 @@ pub fn work_items_dir_problem(dir: &str) -> Option<String> {
 }
 
 /// Parse `+++\n<toml>\n+++\n<body>` (tolerates CRLF line endings and a UTF-8 BOM).
-/// `path` is only used for error messages.
+/// `path` is only used for error messages. A removed `priority` value is refused.
 pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)> {
+    parse(path, raw, false)
+}
+
+/// Same as [`parse_work_item`] for the fiche of an already delivered item: a removed `priority`
+/// value is read as `p3` and, without an `on_hold` of its own, held as
+/// `historical priority <value>`.
+pub fn parse_historical_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)> {
+    parse(path, raw, true)
+}
+
+fn parse(path: &Path, raw: &str, historical: bool) -> Result<(WorkItemMeta, String)> {
     let invalid = |message: &str| WorkItemError::Invalid {
         path: path.to_path_buf(),
         message: message.to_string(),
@@ -56,17 +67,7 @@ pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)>
         return Err(invalid("unterminated frontmatter: missing closing `+++` line").into());
     };
 
-    let meta: WorkItemMeta = toml::from_str(toml_src).map_err(|source| {
-        if names_removed_waiting_priority(toml_src) {
-            return WorkItemError::RemovedWaitingPriority {
-                path: path.to_path_buf(),
-            };
-        }
-        WorkItemError::Invalid {
-            path: path.to_path_buf(),
-            message: format!("invalid frontmatter: {}", source.message()),
-        }
-    })?;
+    let meta = frontmatter_meta(path, toml_src, historical)?;
     if meta.id.trim().is_empty() {
         return Err(invalid("`id` must not be empty").into());
     }
@@ -81,11 +82,53 @@ pub fn parse_work_item(path: &Path, raw: &str) -> Result<(WorkItemMeta, String)>
     Ok((meta, body.trim_start_matches('\n').to_string()))
 }
 
-/// Whether the frontmatter sets the removed `priority = "waiting"`; only read once the typed
-/// parse has failed, to give that case its own error.
-fn names_removed_waiting_priority(toml_src: &str) -> bool {
-    toml::from_str::<toml::Table>(toml_src)
-        .is_ok_and(|table| table.get("priority").and_then(toml::Value::as_str) == Some("waiting"))
+/// Typed parse of the frontmatter. Only when it fails is the frontmatter read once as a TOML
+/// table, to tell a removed `priority` (refused, or normalized for a delivered item's fiche)
+/// from any other frontmatter error.
+fn frontmatter_meta(
+    path: &Path,
+    toml_src: &str,
+    historical: bool,
+) -> std::result::Result<WorkItemMeta, WorkItemError> {
+    let invalid = |message: &str| WorkItemError::Invalid {
+        path: path.to_path_buf(),
+        message: format!("invalid frontmatter: {message}"),
+    };
+    let source = match toml::from_str::<WorkItemMeta>(toml_src) {
+        Ok(meta) => return Ok(meta),
+        Err(source) => source,
+    };
+    let Ok(mut table) = toml::from_str::<toml::Table>(toml_src) else {
+        return Err(invalid(source.message()));
+    };
+    let Some(removed) = table
+        .get("priority")
+        .and_then(toml::Value::as_str)
+        .and_then(RemovedPriority::from_value)
+    else {
+        return Err(invalid(source.message()));
+    };
+    if !historical {
+        return Err(WorkItemError::RemovedPriority {
+            path: path.to_path_buf(),
+            value: removed,
+        });
+    }
+    // A delivered item's fiche: `p3`, held as `historical priority <value>` unless it already
+    // has its own `on_hold`.
+    table.insert(
+        "priority".to_string(),
+        toml::Value::String(Priority::P3.as_str().to_string()),
+    );
+    if !table.contains_key("on_hold") {
+        table.insert(
+            "on_hold".to_string(),
+            toml::Value::String(format!("historical priority {}", removed.as_str())),
+        );
+    }
+    table
+        .try_into()
+        .map_err(|e: toml::de::Error| invalid(e.message()))
 }
 
 fn split_frontmatter(rest: &str) -> Option<(&str, &str)> {

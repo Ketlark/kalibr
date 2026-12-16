@@ -6,7 +6,9 @@ use crate::config::ProjectConfig;
 use crate::error::Error;
 use crate::git::git_output;
 use crate::markdown::{is_closing_fence, parse_opening_fence};
-use crate::work_item::{Board, WorkItemError, path_glob_problem, removed_waiting_priority_items};
+use crate::work_item::{
+    Board, RemovedPriority, WorkItemError, path_glob_problem, removed_priority_items,
+};
 
 pub(super) fn check_backlog(
     repo_root: &Path,
@@ -17,30 +19,43 @@ pub(super) fn check_backlog(
     let board = match Board::load_with_top_level(repo_root, top_level, config) {
         Ok(board) => board,
         Err(err) => {
-            // `Board::load` stops at the first invalid file: name every item still on the
-            // removed `priority = "waiting"` instead of the first one only.
-            let waiting =
-                removed_waiting_priority_items(repo_root, top_level, config).unwrap_or_default();
-            for (id, path) in waiting {
+            // `Board::load` stops at the first invalid file: name every item still on a
+            // removed `priority` instead of the first one only.
+            let removed = removed_priority_items(repo_root, top_level, config).unwrap_or_default();
+            for (id, path, value) in removed {
+                let (code, message, fix_hint) = match value {
+                    RemovedPriority::Waiting => (
+                        "item_priority_waiting",
+                        format!(
+                            "work item `{id}` has `priority = \"waiting\"`, which no longer exists: a hold is not a priority"
+                        ),
+                        format!(
+                            "in `{}`, set the real priority and `on_hold = \"<reason>\"`",
+                            path.display()
+                        ),
+                    ),
+                    RemovedPriority::Later => (
+                        "item_priority_later",
+                        format!(
+                            "work item `{id}` has `priority = \"later\"`, which was removed in 0.3.0: priority only orders ready work"
+                        ),
+                        format!(
+                            "in `{}`, use `priority = \"p3\"`, and `on_hold = \"<reason>\"` if the item must not be offered",
+                            path.display()
+                        ),
+                    ),
+                };
                 findings.push(CheckFinding::new(
-                    "item_priority_waiting",
+                    code,
                     Severity::Error,
                     id.as_str(),
-                    format!(
-                        "work item `{id}` has `priority = \"waiting\"`, which no longer exists: a hold is not a priority"
-                    ),
-                    format!(
-                        "in `{}`, set the real priority and `on_hold = \"<reason>\"`",
-                        path.display()
-                    ),
+                    message,
+                    fix_hint,
                 ));
             }
-            // The load stopped on a `waiting` item: its finding above says it all. Any other
+            // The load stopped on a removed priority: its finding above says it all. Any other
             // error is a second problem of the backlog and is reported as well.
-            if !matches!(
-                err,
-                Error::WorkItem(WorkItemError::RemovedWaitingPriority { .. })
-            ) {
+            if !matches!(err, Error::WorkItem(WorkItemError::RemovedPriority { .. })) {
                 findings.push(CheckFinding::new(
                     "backlog_invalid",
                     Severity::Error,

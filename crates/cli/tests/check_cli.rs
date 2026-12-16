@@ -27,7 +27,7 @@ fn check_json_envelope_shape_on_clean_repo() {
     assert_eq!(out.status.code(), Some(0));
 
     let val = parse_json(&out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["ok"], true);
     assert_eq!(val["data"]["errors"], 0);
@@ -57,7 +57,7 @@ fn check_exits_zero_with_warnings_only() {
     });
     assert_eq!(json_out.status.code(), Some(0));
     let val = parse_json(&json_out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["ok"], true);
     assert_eq!(val["data"]["errors"], 0);
@@ -99,7 +99,7 @@ fn check_exits_one_with_errors_while_emitting_ok_envelope() {
     });
     assert_eq!(json_out.status.code(), Some(1));
     let val = parse_json(&json_out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["ok"], false);
     assert_eq!(val["data"]["errors"], 1);
@@ -119,7 +119,7 @@ fn check_outside_git_repo_exits_one_with_error_envelope() {
     let out = kalibr(&dir, &["--json", "check"]);
     assert_eq!(out.status.code(), Some(1));
     let val = parse_json(&out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], false);
     assert!(val["error"].is_string());
 }
@@ -164,7 +164,7 @@ required_on = ["crates/core/**"]
 
     assert_eq!(json_err.status.code(), Some(1));
     let val = parse_json(&json_err);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["ok"], false);
     assert_eq!(val["data"]["errors"], 1);
@@ -189,7 +189,7 @@ required_on = ["crates/core/**"]
 
     assert_eq!(unknown_json.status.code(), Some(1));
     let unknown_val = parse_json(&unknown_json);
-    assert_eq!(unknown_val["schema_version"], 1);
+    assert_eq!(unknown_val["schema_version"], 2);
     assert_eq!(unknown_val["ok"], false);
     assert!(
         unknown_val["error"]

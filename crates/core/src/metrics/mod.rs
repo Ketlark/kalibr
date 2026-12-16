@@ -22,7 +22,7 @@ use crate::git::{
     ensure_worktree_root, is_valid_trailer_token, query_commit_log, query_delivery_log,
     read_git_blobs,
 };
-use crate::work_item::{parse_work_item, portable_path, work_items_dir_problem};
+use crate::work_item::{parse_historical_work_item, portable_path, work_items_dir_problem};
 
 pub use aggregate::{
     LineCounts, aggregate_stats, classify_numstat, is_test_path, is_work_item_path, median_f64,
@@ -276,7 +276,7 @@ fn lane_from_fiche_blob(path: &str, blob: Option<&[u8]>) -> String {
     let Some(raw) = blob.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
         return UNKNOWN_LANE.to_string();
     };
-    match parse_work_item(Path::new(path), raw) {
+    match parse_historical_work_item(Path::new(path), raw) {
         Ok((meta, _)) if !meta.lane.trim().is_empty() => meta.lane,
         _ => UNKNOWN_LANE.to_string(),
     }

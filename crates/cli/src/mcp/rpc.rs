@@ -453,7 +453,7 @@ mod tests {
         let result = &response.unwrap_or_default()["result"];
         assert_eq!(result["isError"], true);
         let payload = &result["structuredContent"];
-        assert_eq!(payload["schema_version"], 1);
+        assert_eq!(payload["schema_version"], 2);
         assert_eq!(payload["ok"], false);
         let message = payload["error"].as_str().unwrap_or_default();
         assert!(
@@ -521,7 +521,7 @@ mod tests {
         assert!(output.is_error);
         assert_eq!(
             output.payload,
-            json!({ "schema_version": 1, "ok": false, "error": "boom" })
+            json!({ "schema_version": 2, "ok": false, "error": "boom" })
         );
     }
 }

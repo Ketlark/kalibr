@@ -83,7 +83,7 @@ fn rejects_bad_toml_and_missing_fields() {
 
 #[test]
 fn parse_work_item_round_trips_and_tolerates_adversarial_inputs() {
-    let priorities = [Priority::P0, Priority::P1, Priority::P2, Priority::Later];
+    let priorities = [Priority::P0, Priority::P1, Priority::P2, Priority::P3];
     let special_strings = [
         "plain",
         "🦀 unicode café",
@@ -221,13 +221,35 @@ fn a_blank_multiline_or_control_character_on_hold_reason_is_refused() {
 }
 
 #[test]
+fn priority_later_is_refused_with_the_p3_and_on_hold_hint() {
+    let doc = "+++\nid = \"A\"\ntitle = \"T\"\npriority = \"later\"\n+++\nBody\n";
+    let err = parse_work_item(&path(), doc);
+    assert!(
+        matches!(
+            err,
+            Err(Error::WorkItem(WorkItemError::RemovedPriority { ref path, value: RemovedPriority::Later }))
+                if *path == self::path()
+        ),
+        "{err:?}"
+    );
+    let text = match err {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("expected `later` to be refused"),
+    };
+    assert!(
+        text.contains("`later` was removed in 0.3.0: use `p3`, and `on_hold = \"<reason>\"`"),
+        "{text}"
+    );
+}
+
+#[test]
 fn priority_waiting_is_refused_with_its_own_error() {
     let doc = "+++\nid = \"A\"\ntitle = \"T\"\npriority = \"waiting\"\n+++\nBody\n";
     let err = parse_work_item(&path(), doc);
     assert!(
         matches!(
             err,
-            Err(Error::WorkItem(WorkItemError::RemovedWaitingPriority { ref path }))
+            Err(Error::WorkItem(WorkItemError::RemovedPriority { ref path, value: RemovedPriority::Waiting }))
                 if *path == self::path()
         ),
         "{err:?}"

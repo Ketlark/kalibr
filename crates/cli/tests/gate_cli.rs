@@ -30,7 +30,7 @@ fn json_gate_pass_emits_single_envelope() {
     assert_eq!(output.status.code(), Some(0));
     let parsed = parse_json(&output);
 
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["data"]["passed"], true);
     assert_eq!(parsed["data"]["exit_code"], 0);
@@ -65,7 +65,7 @@ fn json_gate_failure_propagates_exit_code_with_ok_true_envelope() {
     assert_eq!(output.status.code(), Some(3));
     let parsed = parse_json(&output);
 
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["data"]["passed"], false);
     assert_eq!(parsed["data"]["exit_code"], 3);
@@ -99,7 +99,7 @@ base_branch = "main"
     assert!(!output.status.success());
     let parsed = parse_json(&output);
 
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], false);
     assert!(
         parsed["error"]
@@ -136,7 +136,7 @@ command = "echo {{base}}"
     assert_eq!(output.status.code(), Some(1));
     let parsed = parse_json(&output);
 
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], false);
     assert!(
         parsed["error"]
@@ -195,7 +195,7 @@ command = "kill -KILL $$"
 
     assert_eq!(json_out.status.code(), Some(1));
     let parsed = parse_json(&json_out);
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["data"]["passed"], false);
     assert_eq!(
@@ -283,7 +283,7 @@ command = "echo \"two words\" && exit /b 3"
     assert_eq!(output.status.code(), Some(3));
     let parsed = parse_json(&output);
 
-    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["schema_version"], 2);
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["data"]["passed"], false);
     assert_eq!(parsed["data"]["exit_code"], 3);

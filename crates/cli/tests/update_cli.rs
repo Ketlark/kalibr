@@ -72,7 +72,7 @@ fn update_check_json_against_local_bare_repo() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let val = parse_json(&out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["current"], env!("CARGO_PKG_VERSION"));
     assert_eq!(val["data"]["latest"], "99.0.0");
@@ -111,7 +111,7 @@ fn update_check_json_against_local_bare_repo() {
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let err = parse_json(&out);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(
         err["error"].as_str().is_some_and(|m| !m.trim().is_empty()),
@@ -215,7 +215,7 @@ fn update_human_mode_and_missing_updater_guidance() {
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let err = parse_json(&out);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(
         err["error"].as_str().is_some_and(|m| m.contains("--check")),
@@ -269,7 +269,7 @@ fn json_and_non_tty_runs_emit_no_notice_and_make_no_network_attempt() {
         );
         if args.contains(&"--json") {
             let val = parse_json(&out);
-            assert_eq!(val["schema_version"], 1);
+            assert_eq!(val["schema_version"], 2);
             assert_eq!(val["ok"], true);
         }
     }

@@ -80,10 +80,6 @@ fn board_ids(items: &[WorkItem]) -> Vec<&str> {
     items.iter().map(|i| i.meta.id.as_str()).collect()
 }
 
-fn deferred_ids(board: &Board) -> Vec<&str> {
-    board.deferred_items().map(|i| i.meta.id.as_str()).collect()
-}
-
 #[test]
 fn resolve_board_lists_unmet_dependencies_sorted_and_deduplicated() {
     let board = resolve_board(
@@ -121,7 +117,7 @@ fn resolve_board_sorts_items_by_priority_rank_then_id() {
             parsed_item("B", Priority::P1, 1, &[]),
             parsed_item("A", Priority::P1, 1, &[]),
             parsed_item("C", Priority::P0, 0, &[]),
-            parsed_item("W", Priority::Later, 0, &[]),
+            parsed_item("W", Priority::P3, 0, &[]),
             parsed_item("P2", Priority::P2, 5, &[]),
         ],
         BTreeSet::new(),
@@ -229,27 +225,26 @@ fn find_cycles_matches_reachability_oracle_for_all_512_three_vertex_graphs() {
 }
 
 #[test]
-fn ready_offers_only_actionable_unheld_items_and_the_rest_are_listed_apart() {
+fn ready_offers_every_unheld_item_by_priority_and_held_ones_are_listed_apart() {
     let board = resolve_board(
         vec![
             parsed_item("P0", Priority::P0, 1, &[]),
             parsed_item("P1", Priority::P1, 1, &[]),
             parsed_item("P2", Priority::P2, 1, &[]),
-            parsed_item("LATER", Priority::Later, 1, &[]),
+            parsed_item("P3", Priority::P3, 1, &[]),
             held_item("HELD-P0", Priority::P0, 0, &[]),
-            held_item("HELD-LATER", Priority::Later, 2, &[]),
+            held_item("HELD-P3", Priority::P3, 2, &[]),
         ],
         BTreeSet::new(),
     );
-    assert_eq!(board_ids(&board.ready()), vec!["P0", "P1", "P2"]);
-    assert_eq!(deferred_ids(&board), vec!["LATER"]);
-    assert_eq!(held_ids(&board), vec!["HELD-P0", "HELD-LATER"]);
-    // Held and deferred items stay on the board, ready by dependency state.
+    assert_eq!(board_ids(&board.ready()), vec!["P0", "P1", "P2", "P3"]);
+    assert_eq!(held_ids(&board), vec!["HELD-P0", "HELD-P3"]);
+    // Held items stay on the board, ready by dependency state.
     assert_eq!(
         board_ids(&board.items),
-        vec!["HELD-P0", "P0", "P1", "P2", "LATER", "HELD-LATER"]
+        vec!["HELD-P0", "P0", "P1", "P2", "P3", "HELD-P3"]
     );
-    for id in ["LATER", "HELD-P0", "HELD-LATER"] {
+    for id in ["P3", "HELD-P0", "HELD-P3"] {
         let Ok(item) = board.get(id) else {
             panic!("expected {id} on board");
         };
@@ -259,16 +254,15 @@ fn ready_offers_only_actionable_unheld_items_and_the_rest_are_listed_apart() {
 }
 
 #[test]
-fn deferred_and_held_items_with_unmet_dependencies_are_blocked_and_in_no_list() {
+fn held_items_with_unmet_dependencies_are_blocked_and_in_no_list() {
     let board = resolve_board(
         vec![
-            parsed_item("L", Priority::Later, 1, &["GHOST"]),
+            parsed_item("L", Priority::P3, 1, &["GHOST"]),
             held_item("H", Priority::P0, 1, &["L"]),
         ],
         BTreeSet::new(),
     );
     assert!(board.ready().is_empty());
-    assert!(deferred_ids(&board).is_empty());
     assert!(held_ids(&board).is_empty());
     for id in ["L", "H"] {
         let Ok(item) = board.get(id) else {
@@ -279,18 +273,17 @@ fn deferred_and_held_items_with_unmet_dependencies_are_blocked_and_in_no_list() 
 }
 
 #[test]
-fn actionable_item_depending_on_an_open_deferred_or_held_item_stays_blocked() {
+fn item_depending_on_an_open_p3_or_held_item_stays_blocked() {
     let board = resolve_board(
         vec![
             parsed_item("A", Priority::P1, 1, &["L"]),
             parsed_item("B", Priority::P0, 1, &["H"]),
-            parsed_item("L", Priority::Later, 1, &[]),
+            parsed_item("L", Priority::P3, 1, &[]),
             held_item("H", Priority::P2, 1, &[]),
         ],
         BTreeSet::new(),
     );
-    assert!(board.ready().is_empty());
-    assert_eq!(deferred_ids(&board), vec!["L"]);
+    assert_eq!(board_ids(&board.ready()), vec!["L"]);
     assert_eq!(held_ids(&board), vec!["H"]);
     for (id, dep) in [("A", "L"), ("B", "H")] {
         let Ok(item) = board.get(id) else {
@@ -302,12 +295,12 @@ fn actionable_item_depending_on_an_open_deferred_or_held_item_stays_blocked() {
 }
 
 #[test]
-fn cycles_through_deferred_and_held_items_are_still_reported() {
+fn cycles_through_held_items_are_still_reported() {
     let board = resolve_board(
         vec![
-            parsed_item("L", Priority::Later, 1, &["H"]),
+            parsed_item("L", Priority::P3, 1, &["H"]),
             held_item("H", Priority::P1, 1, &["L"]),
-            parsed_item("S", Priority::Later, 2, &["S"]),
+            parsed_item("S", Priority::P3, 2, &["S"]),
         ],
         BTreeSet::new(),
     );
@@ -318,7 +311,6 @@ fn cycles_through_deferred_and_held_items_are_still_reported() {
             vec!["S".to_string()]
         ]
     );
-    assert!(deferred_ids(&board).is_empty());
     assert!(held_ids(&board).is_empty());
 }
 

@@ -34,7 +34,7 @@ fn init_fresh_existing_error_force_and_json() {
     assert_eq!(dup_json.status.code(), Some(1));
     assert!(dup_json.stderr.is_empty());
     let err = parse_json(&dup_json);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(
         err["error"]
@@ -48,7 +48,7 @@ fn init_fresh_existing_error_force_and_json() {
     let forced = kalibr(&dir, &["--json", "init", "--force"]);
     assert_eq!(forced.status.code(), Some(0));
     let val = parse_json(&forced);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert!(val["data"]["config_path"].is_string(), "{val}");
     assert!(val["data"]["work_items_path"].is_string(), "{val}");
@@ -132,7 +132,7 @@ fn config_human_json_and_missing_error_on_stderr() {
 
     assert_eq!(json_out.status.code(), Some(0));
     let val = parse_json(&json_out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["work_items_dir"], "items");
     assert_eq!(val["data"]["trailer"], "Closes");
@@ -185,7 +185,7 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(json_out.status.code(), Some(0));
     assert!(json_out.stderr.is_empty());
     let val = parse_json(&json_out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["window"]["days"], 7);
     assert_eq!(val["data"]["deliveries"], 1);
@@ -213,7 +213,7 @@ fn stats_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(zero_out.status.code(), Some(1));
     assert!(zero_out.stderr.is_empty());
     let err = parse_json(&zero_out);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(
         err["error"].as_str().is_some_and(|m| m.contains("days")),
@@ -322,7 +322,7 @@ fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(json_out.status.code(), Some(0));
     assert!(json_out.stderr.is_empty());
     let val = parse_json(&json_out);
-    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["schema_version"], 2);
     assert_eq!(val["ok"], true);
     assert_eq!(val["data"]["window"]["days"], 7);
     assert_eq!(val["data"]["deliveries"], 5);
@@ -345,7 +345,7 @@ fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
     assert_eq!(zero_out.status.code(), Some(1));
     assert!(zero_out.stderr.is_empty());
     let err = parse_json(&zero_out);
-    assert_eq!(err["schema_version"], 1);
+    assert_eq!(err["schema_version"], 2);
     assert_eq!(err["ok"], false);
     assert!(
         err["error"].as_str().is_some_and(|m| m.contains("days")),

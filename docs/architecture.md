@@ -24,7 +24,7 @@ The architectural boundaries above are enforced deterministically on every `carg
   2. **Scrub right after construction.** Every other construction — a `Command::new(` in `crates/core/src/git/process.rs`, or *any mention* of an allowlisted builder (call, bare function reference such as `unwrap_or_else(shell_command)`, turbofish) — must be the initializer of `let mut <x> = …;`, and the very next statement, in the same block, must be `[path::]scrub_git_env(&mut <x>);` (trailing commas and whitespace are accepted). A conditional (`if …`), closure-deferred, combinator-wrapped, later, or wrong-variable scrub is a violation, as is a command that is not bound with `let mut`.
 
   Known limits: macros that build the executable name or the whole command dynamically; type aliases (`type C = Command;`); returning a command through a wrapper type or alias; a scrubbed command that is mutated afterwards (for example `.env("GIT_DIR", …)` — the per-call overrides applied after the scrub in the `review` lot's `run_git` are intentional and are not distinguished from a hostile one); exotic brace or const-generic function headers. `"git".to_string()` outside the allowlist is caught only by rule 1.
-- **JSON wire contract stability (`schema_version = 1`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `stats`, `retro`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`, `new`, populated `stats`, populated `retro`), the real `finish` outputs of `finish_cli.rs` through the shared `check_finish_contract` (a delivery with an uncommitted implementation, a failed gate, a `pr` delivery, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 1`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. Every check runs on all platforms (the `finish` fixtures gate with `exit 0` / `exit 1`, valid under `sh` and `cmd`).
+- **JSON wire contract stability (`schema_version = 2`)** (`crates/cli/tests/contracts.rs` — `guard_3_*`): runs the real `kalibr --json` binary on an unborn-repository fixture (`config`, `ready`, `board`, `show <id>`, `check`, `stats`, `retro`, `gate`), a fresh directory (`init`), a committed branch fixture (`review record`, `review status`, `new`, populated `stats`, populated `retro`), the real `finish` outputs of `finish_cli.rs` through the shared `check_finish_contract` (a delivery with an uncommitted implementation, a failed gate, a `pr` delivery, and a failed `pr` integration that keeps `commit` non-null), and a local bare remote (`update --check`), asserting exact sorted key sets at every level, value types, `schema_version == 2`, and that `WorkItem.path` is `/`-separated on every OS (unconditional). Removed or retyped keys are diagnosed as breaking changes requiring a `schema_version` bump; undocumented added keys ask to be documented in `docs/architecture.md` and added to `contracts.rs`. The `ok: false` envelope is checked through one representative command, `show <missing-id>`, because every command shares the same error serializer; other commands' error paths and a failing gate (`ok: true`, `passed: false`) are not exercised. Every check runs on all platforms (the `finish` fixtures gate with `exit 0` / `exit 1`, valid under `sh` and `cmd`).
 - **Self-board hygiene** (`crates/core/tests/invariants.rs` — `guard_4_*`): runs `Board::load` on the repository root (read-only) and asserts zero parse errors and zero dependency cycles among open work items. The check is skipped, with a diagnostic, only when the checkout has no `.git` file or directory at its root (for example a source tarball). Once `.git` exists — a clone, a linked worktree where it is a file, or a shallow CI checkout — any config, git discovery or `Board::load` failure fails the test.
 
 ## 2. Repository contract (`.delivery.toml`)
@@ -65,7 +65,7 @@ required_on = ["crates/core/**"]
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "command": "cargo test --workspace",
@@ -103,7 +103,7 @@ required_on = ["crates/core/**"]
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "work_item": "CORE-REVIEW-POLICY",
@@ -212,7 +212,7 @@ Hints name the delivery commit and give copy-pasteable commands (arguments shell
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "work_item": "CORE-EXAMPLE",
@@ -276,7 +276,7 @@ Hints name the delivery commit and give copy-pasteable commands (arguments shell
 +++
 id = "CORE-WORK-ITEMS-PARSER"
 title = "Parse work items, dependency graph and delivered Git trailers"
-priority = "p0" # p0 | p1 | p2 | later
+priority = "p0" # p0 | p1 | p2 | p3 (ordering only)
 on_hold = "owner decision pending" # optional: why the item cannot start; one non-empty line
 rank = 10
 lane = "core"
@@ -294,18 +294,18 @@ Rules:
 - `paths` (optional list of globs, same syntax as `[review].required_on`: `*` and `?` stay inside a segment, a `**` segment spans directories) declares what the item may change. When present, `kalibr finish` refuses with `path_outside_item` (in `pre_flight`, so before the gate and under `--dry-run`) any path of the lot, the whole `merge_base..candidate` range the review judges (committed on the branch or not), that matches none of them; the item file itself is always allowed. `finish` reads `paths` from the item as committed in `HEAD`. Absent key: no check (`paths = []` allows only the item file). Extending `paths` is a committed edit of the item, like any other. There is no repository-wide default and nothing is enforced before delivery. `kalibr check` reports a malformed glob as `item_paths_invalid`.
 - An item is `delivered` if any commit reachable from `HEAD` carries `<trailer>: <ID>` (file removed on delivery).
 - An open item is `ready` when every ID in `depends_on` is delivered (not open and present in Git trailers, or absent from open items once delivered); otherwise `blocked`. `state` depends on dependencies only, never on `priority`.
-- `on_hold` (optional string) is the reason an item cannot start until something outside the backlog happens. It must be one non-empty line without control characters, the rule of the `--waive-review` reason (`line_reason_problem`); a blank, multi-line or control-character value, including `on_hold = ""`, is refused when the item is parsed. `priority = "waiting"` no longer exists (`Priority` is `p0`, `p1`, `p2`, `later`): parsing refuses it with `WorkItemError::RemovedWaitingPriority`, and `kalibr check` reports each such item as an `item_priority_waiting` error (the board cannot load while one exists) whose fix hint says to set the real priority and `on_hold = "<reason>"`.
-- `kalibr ready` and MCP `list_ready_items` offer only actionable, unheld items (`WorkItemMeta::is_offerable`: priority `p0`, `p1` or `p2` and no `on_hold`): `later` and held items are excluded even when `state = "ready"` (`Board::ready`). They stay open (dependents remain blocked, cycles through them are reported) and remain reachable by ID through `show` / `finish`. A held item with unmet dependencies is `blocked`.
+- `on_hold` (optional string) is the reason an item cannot start until something outside the backlog happens. It must be one non-empty line without control characters, the rule of the `--waive-review` reason (`line_reason_problem`); a blank, multi-line or control-character value, including `on_hold = ""`, is refused when the item is parsed. `Priority` is `p0`, `p1`, `p2`, `p3` and only orders work. The removed values `priority = "waiting"` and `priority = "later"` are refused on an open item with `WorkItemError::RemovedPriority` (the hint for `later`: "`later` was removed in 0.3.0: use `p3`, and `on_hold = \"<reason>\"` if the item must not be offered"), and `kalibr check` reports each such item as an `item_priority_waiting` / `item_priority_later` error (the board cannot load while one exists) whose fix hint says what to write instead. The historical fiche of a *delivered* item (`kalibr show <ID>`, read from `<commit>^`) is still accepted with either value: it is shown as `p3` and, when it has no `on_hold` of its own, `on_hold = "historical priority <value>"`.
+- `kalibr ready` and MCP `list_ready_items` offer every unheld open item whose dependencies are delivered (`WorkItemMeta::is_offerable`: no `on_hold`), ordered by priority, then `rank`, then ID: priority never excludes an item. Held items are excluded even when `state = "ready"` (`Board::ready`). They stay open (dependents remain blocked, cycles through them are reported) and remain reachable by ID through `show` / `finish`. A held item with unmet dependencies is `blocked`.
 
 ### JSON payloads: new / ready / board / show
 
-All four use the `Envelope<T>` wire contract of §4 (`schema_version = 1`); `data` is:
+All four use the `Envelope<T>` wire contract of §4 (`schema_version = 2`); `data` is:
 
-- `kalibr new <ID> --title <t> [--priority p0|p1|p2|later] [--on-hold <reason>] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, a title containing a line break, or a blank, multi-line or control-character `--on-hold` reason.
+- `kalibr new <ID> --title <t> [--priority p0|p1|p2|p3] [--on-hold <reason>] [--rank N] [--lane <l>] [--depends-on <ID>...] --json` → one `WorkItem` (same shape as `show`); scaffolds `<work_items_dir>/<ID>.md` using TOML-serialized frontmatter and refuses an existing file, an invalid ID, a title containing a line break, or a blank, multi-line or control-character `--on-hold` reason.
 
-- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"` and priority `p0`, `p1` or `p2` (never `later` or held items), ordered by `(priority, rank, id)`; `{ "items": [] }` when none (human: `no ready work items`).
+- `kalibr ready --json` → `{ "items": [WorkItem, ...] }`: open items with `state = "ready"` (never held items), ordered by `(priority, rank, id)`; `{ "items": [] }` when none (human: `no ready work items`).
 - `kalibr board --json` → `{ "items": [WorkItem, ...], "delivered": [ID, ...], "cycles": [[ID, ...], ...] }`:
-  - `items`: every open item (file present, `later` and held items included, each with its dependency-resolved `state`; `meta.on_hold` is the hold reason or `null` on every `WorkItem`, and no state value marks a hold), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY` (actionable), `DEFERRED` (`later` with met dependencies), `ON HOLD` (held items with met dependencies, each with its reason), `BLOCKED`, `DELIVERED` and `CYCLES`;
+  - `items`: every open item (file present, held items included, each with its dependency-resolved `state`; `meta.on_hold` is the hold reason or `null` on every `WorkItem`, and no state value marks a hold), ordered by `(priority, rank, id)`. The human `kalibr board` prints `READY`, `ON HOLD` (held items with met dependencies, each with its reason), `BLOCKED`, `DELIVERED` and `CYCLES`;
   - `delivered`: sorted IDs carried by `<trailer>: <ID>` trailers on commits reachable from `HEAD` (empty on an unborn `HEAD`);
   - `cycles`: dependency cycles among open items; each cycle and the list are sorted, a self-dependency is a cycle of one. Items in a cycle are `blocked`; cycles are reported, never a hard error.
 - `kalibr show <ID> --json` (and MCP `show_item`) → one `WorkItem` (`Board::show`):
@@ -348,7 +348,7 @@ When `--since <ref>` is given, `check` also audits the first-parent commit histo
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "ok": true,
@@ -407,7 +407,7 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "window": {
@@ -514,7 +514,7 @@ The `--since` audit reads `git log --first-parent -m --name-status -z` with a pu
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "window": {
@@ -572,7 +572,7 @@ Every CLI command invoked with `--json` prints a single JSON object:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": { }
 }
@@ -582,11 +582,13 @@ On error, exit code is non-zero and stdout receives:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": false,
   "error": "human-readable message"
 }
 ```
+
+`schema_version` history: `1` until 0.2.3; `2` from 0.3.0, when the `priority` enum of `WorkItem.meta` changed incompatibly (`p0`, `p1`, `p2`, `p3`: `later` removed). Other 0.3.0 changes reuse `2`. A consumer that only accepts `1` must update.
 
 Exit codes under `--json`:
 
@@ -613,7 +615,7 @@ A synchronous, newline-delimited JSON-RPC 2.0 server over `stdin`/`stdout` (`cra
 | Not a single request object (arrays/batches, wrong `jsonrpc`, bad `id`, no `method`) | `-32600` |
 | Unknown method | `-32601` |
 | Bad `initialize` / `tools/call` envelope (missing `protocolVersion`, `name`, non-object `arguments`) or unknown tool | `-32602` |
-| Arguments that violate the tool's schema (missing/unknown/mistyped field) | tool result, `isError: true`, payload `{schema_version: 1, ok: false, error}` naming the field (the spec files input validation under tool execution errors so the model can retry) |
+| Arguments that violate the tool's schema (missing/unknown/mistyped field) | tool result, `isError: true`, payload `{schema_version: 2, ok: false, error}` naming the field (the spec files input validation under tool execution errors so the model can retry) |
 | `kalibr_core::Error` (not initialized, unknown item, not a worktree, ...) | tool result, `isError: true`, the CLI's `ok: false` envelope |
 | Computed failure: gate `passed: false`, `finish` `success: false`, `check` `ok: false` | tool result, `isError: true`, the report as `--json` prints it (`recovery_hint` included) |
 | `review_status` / `review_record` | `isError: false` whatever the status: it is data, enforced by `finish` |
@@ -678,11 +680,11 @@ Measured on GitHub-hosted runners with `v0.1.0-rc.1` and `v0.1.0-rc.2` (`release
 
 `kalibr update [--check]` discovers release tags (`vX.Y.Z[-pre]`) by running `git ls-remote --tags --refs -- <repository>` through the `git/` kernel with `GIT_TERMINAL_PROMPT=0` and a short wall-clock timeout. `KALIBR_UPDATE_REPO` is a test/mirror override for the tag-lookup remote only and never changes where binaries are installed from (`kalibr-update` uses its compiled-in release metadata and `cargo install --git` instructions always point at the compiled-in `CARGO_PKG_REPOSITORY`). Stable builds ignore prerelease tags; prerelease builds consider both stable and prerelease tags.
 
-- **`--check [--json]`**: exits `0` whenever the tag check completes (whether or not an update is available). `--json` emits `Envelope<UpdateCheckReport>` (`schema_version = 1`):
+- **`--check [--json]`**: exits `0` whenever the tag check completes (whether or not an update is available). `--json` emits `Envelope<UpdateCheckReport>` (`schema_version = 2`):
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "ok": true,
   "data": {
     "current": "0.1.0-rc.2",

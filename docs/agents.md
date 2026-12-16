@@ -26,7 +26,7 @@ A repository uses kalibr if it contains `.delivery.toml` at its root.
 - Never decide from the exit code alone (a gate can itself exit `2`). First try to parse stdout as one complete JSON envelope.
 - If it parses, branch on `ok`: on `false`, surface `error` verbatim (usage errors under `--json` are `ok: false` with exit `2`). For `gate`, `ok: true` only means the gate *ran*; success is `data.passed`.
 - If stdout is empty or not a complete JSON object, treat it as a usage or output failure and read stderr. This includes a failed stdout write (closed pipe, full disk): exit `1` with a stderr diagnostic, and stdout may be empty or hold a truncated envelope.
-- Ignore unknown fields: new keys may be added within `schema_version: 1`; breaking changes bump the version.
+- Ignore unknown fields: new keys may be added within `schema_version: 2`; breaking changes bump the version.
 - Human-mode output is for people and is not stable. Always use `--json`.
 
 ## Drop-in resources

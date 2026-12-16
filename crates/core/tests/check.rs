@@ -267,6 +267,26 @@ fn priority_waiting_reports_one_error_per_item_with_the_on_hold_hint() {
 }
 
 #[test]
+fn priority_later_reports_an_error_with_the_p3_hint_next_to_a_waiting_one() {
+    let repo = new_clean();
+    let body = "Body.\n\n## Acceptance criteria\n- OK.\n";
+    write_check_item(&repo, "OLD-A", "later", 1, &[], body);
+    write_check_item(&repo, "OLD-B", "waiting", 2, &[], body);
+
+    let report = check(&repo);
+    assert_eq!(report.errors, 2, "{:?}", report.findings);
+    assert_eq!(
+        codes(&report),
+        vec!["item_priority_later", "item_priority_waiting"]
+    );
+    let hint = report.findings[0].fix_hint.as_deref().unwrap_or_default();
+    assert!(
+        hint.contains("priority = \"p3\"") && hint.contains("on_hold = \"<reason>\""),
+        "{hint}"
+    );
+}
+
+#[test]
 fn priority_waiting_does_not_hide_another_backlog_error() {
     let repo = new_clean();
     let body = "Body.\n\n## Acceptance criteria\n- OK.\n";

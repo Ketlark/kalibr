@@ -20,8 +20,8 @@ import {
   workItemFromMetadata,
 } from "./kalibr.ts";
 
-const envelope = (data: unknown) => JSON.stringify({ schema_version: 1, ok: true, data });
-const refusal = (error: string) => JSON.stringify({ schema_version: 1, ok: false, error });
+const envelope = (data: unknown) => JSON.stringify({ schema_version: 2, ok: true, data });
+const refusal = (error: string) => JSON.stringify({ schema_version: 2, ok: false, error });
 
 type Call = { args: string[]; cwd?: string; options: Parameters<Exec>[2] };
 function fakeExec(answer: (args: string[]) => string | Error): { exec: Exec; calls: Call[] } {
@@ -62,13 +62,13 @@ const report = (over: Record<string, unknown> = {}) => ({
 
 const finishInput = { workspaceId: "w1", workItem: "ITEM-1", message: "feat(x): y", dryRun: true };
 
-test("parseEnvelope accepts only schema_version 1 envelopes", () => {
+test("parseEnvelope accepts only schema_version 2 envelopes", () => {
   assert.deepEqual(parseEnvelope(envelope({ x: 1 })), { ok: true, data: { x: 1 } });
   assert.deepEqual(parseEnvelope(refusal("nope")), { ok: false, error: "nope" });
   assert.ok("unavailable" in parseEnvelope("not json"));
   assert.ok("unavailable" in parseEnvelope(""));
-  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 2, ok: true, data: {} })));
-  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 1, data: {} })));
+  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 1, ok: true, data: {} })));
+  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 2, data: {} })));
 });
 
 test("runKalibr puts --json first and parses the envelope of a non-zero exit", async () => {
@@ -192,9 +192,9 @@ test("runFinish refuses empty input without running and never throws", async () 
 });
 
 test("ok:true without a data object is not kalibr's answer and fails the repository probe", async () => {
-  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 1, ok: true })));
-  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 1, ok: true, data: null })));
-  const bare = fakeExec(() => JSON.stringify({ schema_version: 1, ok: true }));
+  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 2, ok: true })));
+  assert.ok("unavailable" in parseEnvelope(JSON.stringify({ schema_version: 2, ok: true, data: null })));
+  const bare = fakeExec(() => JSON.stringify({ schema_version: 2, ok: true }));
   const probe = await isKalibrRepo(bare.exec, "/w/repo");
   assert.equal(probe.ok, false);
   const view = await loadContext(deps(bare.exec, repo), "w1");
