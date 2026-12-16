@@ -5,7 +5,7 @@
 **A Git-native, model-agnostic delivery engine for AI coding agents.**
 
 Work items in Markdown. Delivery proved by Git trailers. Quality enforced by your own gate.<br>
-One small synchronous Rust binary, with a stable JSON contract that any agent, IDE or CI can drive.
+One small synchronous Rust binary, with a versioned JSON contract that any agent, IDE or CI can drive.
 
 [![CI](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
@@ -13,11 +13,15 @@ One small synchronous Rust binary, with a stable JSON contract that any agent, I
 [![Release v0.2.3](https://img.shields.io/badge/release-v0.2.3-blue.svg)](CHANGELOG.md)
 [![JSON schema v1](https://img.shields.io/badge/json-schema__version%201-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
-[Why](#why-kalibr) · [Features](#features) · [Install](#install) · [Quickstart](#quickstart) · [Documentation](#documentation) · [Contributing](#contributing)
+[Status](#status) · [Why](#why-kalibr) · [Features](#features) · [Install](#install) · [Quickstart](#quickstart) · [Documentation](#documentation) · [Contributing](#contributing)
 
 </div>
 
 ---
+
+## Status
+
+kalibr is **experimental** until 1.0. Any release may change the work-item format, `.delivery.toml` or the JSON output, patch releases included ([SemVer §4](https://semver.org/spec/v2.0.0.html#spec-item-4)). Every such change is listed in the [CHANGELOG](CHANGELOG.md) with an entry that starts with **BREAKING**. Read it before you upgrade.
 
 ## Why kalibr
 
@@ -28,7 +32,7 @@ Coding agents are getting better fast. Heavy, prescriptive harnesses (prompt sca
 | **Git is the only source of truth** | The backlog is Markdown + TOML in your repo. "Delivered" means a commit reachable from `HEAD` carries `Work-Item: <ID>`. No database, no lock registry, no SaaS. |
 | **Model-agnostic, zero LLM coupling** | kalibr never calls an LLM, never stores API keys, never parses provider-private transcripts (`~/.claude`, `~/.codex`, …). Claude Code, Codex, Gemini, Cursor, Zed or a human all drive it the same way. |
 | **Your gate, not ours** | The quality gate is whatever shell command your repo declares in `.delivery.toml`. kalibr runs it deterministically and reports a structured result. |
-| **Stable machine contract** | Every command supports `--json` and returns a single versioned envelope (`schema_version: 1`). Adapters stay thin and never reimplement logic. |
+| **One machine contract** | Every command supports `--json` and returns a single versioned envelope (`schema_version: 1`). Adapters stay thin and never reimplement logic. |
 | **Outcomes over babysitting** | No pre-execution sandboxing or prompt policing. Isolation belongs to worktrees and the OS; quality belongs to gates and cross-family review. |
 
 ## Features
