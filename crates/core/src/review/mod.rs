@@ -34,7 +34,7 @@ pub use snapshot::WorkTreeSnapshot;
 
 use policy::{canonical_base_in, requirement_of, status_of};
 use receipt::{
-    ReceiptLock, check_receipt_fields, normalize_issues, read_receipt,
+    ReceiptFields, ReceiptLock, check_receipt_fields, normalize_issues, read_receipt,
     validate_work_item_file_name, write_receipt,
 };
 use snapshot::{FINGERPRINT_PREFIX, raw_diff_paths};
@@ -90,7 +90,7 @@ pub fn check_review_policy(
 ) -> Result<ReviewReport> {
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     // Load (and validate) the receipt before the comparatively expensive snapshot.
-    let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
+    let receipt = read_receipt(&ctx.receipt_path(), work_item_id, &config.review.families)?;
     let snapshot = ctx.snapshot(config, None)?;
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
@@ -120,7 +120,7 @@ pub fn check_review_policy_in(
     captured: &WorkTreeSnapshot,
 ) -> Result<ReviewReport> {
     let ctx = Context::prepare(pinned.top, config, work_item_id, None, Some(pinned))?;
-    let receipt = read_receipt(&ctx.receipt_path(), work_item_id)?;
+    let receipt = read_receipt(&ctx.receipt_path(), work_item_id, &config.review.families)?;
     let snapshot = ctx.snapshot(config, Some(captured))?;
     Ok(ctx.report(snapshot, &config.review, receipt))
 }
@@ -135,26 +135,30 @@ pub fn record_review(
     input: ReviewInput,
     base: Option<&str>,
 ) -> Result<ReviewReport> {
+    let families = &config.review.families;
     check_receipt_fields(
-        &input.impl_model,
-        input.impl_thinking.as_deref(),
-        &input.reviewer_model,
-        input.reviewer_thinking.as_deref(),
-        input.rounds,
-        input.verdict,
-        &input.issues,
+        families,
+        &ReceiptFields {
+            impl_model: &input.impl_model,
+            impl_thinking: input.impl_thinking.as_deref(),
+            reviewer_model: &input.reviewer_model,
+            reviewer_thinking: input.reviewer_thinking.as_deref(),
+            rounds: input.rounds,
+            verdict: input.verdict,
+            issues: &input.issues,
+        },
     )
     .map_err(|message| ReviewError::InvalidInput { message })?;
     let ctx = Context::prepare(repo_root, config, work_item_id, base, None)?;
     let receipt_path = ctx.receipt_path();
     let lock = ReceiptLock::acquire(&receipt_path, work_item_id)?;
-    let previous = read_receipt(&receipt_path, work_item_id)?;
+    let previous = read_receipt(&receipt_path, work_item_id, families)?;
     let snapshot = ctx.snapshot(config, None)?;
     let history = previous.map_or_else(Vec::new, ReviewReceipt::into_history);
     let receipt = ReviewReceipt {
         work_item: work_item_id.to_string(),
-        impl_family: model_family(&input.impl_model),
-        reviewer_family: model_family(&input.reviewer_model),
+        impl_family: model_family(families, &input.impl_model),
+        reviewer_family: model_family(families, &input.reviewer_model),
         impl_model: input.impl_model,
         impl_thinking: input.impl_thinking,
         reviewer_model: input.reviewer_model,

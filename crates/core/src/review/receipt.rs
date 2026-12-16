@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::FamilyTable;
 use crate::error::{Error, Result};
 use crate::review::ReviewError;
 use crate::review::policy::{
@@ -118,25 +119,31 @@ struct StoredReceipt {
     receipt: ReviewReceipt,
 }
 
-/// Field rules shared by recording and loading: classifiable, non-conflicting models without
-/// control characters, valid optional thinking levels, at least one round, and no issues on an
-/// `accept` verdict.
+/// The fields of one review round that [`check_receipt_fields`] judges.
+pub(super) struct ReceiptFields<'a> {
+    pub impl_model: &'a str,
+    pub impl_thinking: Option<&'a str>,
+    pub reviewer_model: &'a str,
+    pub reviewer_thinking: Option<&'a str>,
+    pub rounds: u32,
+    pub verdict: ReviewVerdict,
+    pub issues: &'a [ReviewIssue],
+}
+
+/// Field rules shared by recording and loading: models that classify against `families`
+/// without conflict or control characters, valid optional thinking levels, at least one round,
+/// and no issues on an `accept` verdict.
 pub(super) fn check_receipt_fields(
-    impl_model: &str,
-    impl_thinking: Option<&str>,
-    reviewer_model: &str,
-    reviewer_thinking: Option<&str>,
-    rounds: u32,
-    verdict: ReviewVerdict,
-    issues: &[ReviewIssue],
+    families: &FamilyTable,
+    fields: &ReceiptFields<'_>,
 ) -> std::result::Result<(), String> {
-    check_impl_attribution(impl_model, impl_thinking)?;
-    classify_model(reviewer_model).map_err(|e| format!("reviewer: {e}"))?;
-    check_thinking_level("reviewer", reviewer_thinking)?;
-    if rounds == 0 {
+    check_impl_attribution(families, fields.impl_model, fields.impl_thinking)?;
+    classify_model(families, fields.reviewer_model).map_err(|e| format!("reviewer: {e}"))?;
+    check_thinking_level("reviewer", fields.reviewer_thinking)?;
+    if fields.rounds == 0 {
         return Err("rounds must be at least 1".to_string());
     }
-    if verdict == ReviewVerdict::Accept && !issues.is_empty() {
+    if fields.verdict == ReviewVerdict::Accept && !fields.issues.is_empty() {
         return Err("issues cannot be recorded with verdict `accept`".to_string());
     }
     Ok(())
@@ -149,7 +156,19 @@ pub(super) fn validate_work_item_file_name(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_receipt(path: &Path, work_item_id: &str) -> Result<Option<ReviewReceipt>> {
+/// Load the receipt at `path`. Its families are recomputed against `families`, the table
+/// active now, so a table change applies to receipts recorded earlier.
+///
+/// Loading checks the structure only (format, field rules, identifiers that are non-empty
+/// and free of control characters). Whether an identifier names two families *now* is a
+/// policy question for [`crate::review::ReviewStatus`]: a table edit must not make a stored
+/// receipt, or one of its history rounds, unreadable, or a corrected review could never
+/// replace it.
+pub(super) fn read_receipt(
+    path: &Path,
+    work_item_id: &str,
+    families: &FamilyTable,
+) -> Result<Option<ReviewReceipt>> {
     let raw = match fs::read(path) {
         Ok(raw) => raw,
         Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
@@ -186,31 +205,38 @@ pub(super) fn read_receipt(path: &Path, work_item_id: &str) -> Result<Option<Rev
             receipt.work_item
         )));
     }
+    let structural = FamilyTable::new();
     check_receipt_fields(
-        &receipt.impl_model,
-        receipt.impl_thinking.as_deref(),
-        &receipt.reviewer_model,
-        receipt.reviewer_thinking.as_deref(),
-        receipt.rounds,
-        receipt.verdict,
-        &receipt.issues,
+        &structural,
+        &ReceiptFields {
+            impl_model: &receipt.impl_model,
+            impl_thinking: receipt.impl_thinking.as_deref(),
+            reviewer_model: &receipt.reviewer_model,
+            reviewer_thinking: receipt.reviewer_thinking.as_deref(),
+            rounds: receipt.rounds,
+            verdict: receipt.verdict,
+            issues: &receipt.issues,
+        },
     )
     .map_err(invalid)?;
     for (idx, round) in receipt.history.iter().enumerate() {
         check_receipt_fields(
-            &round.impl_model,
-            round.impl_thinking.as_deref(),
-            &round.reviewer_model,
-            round.reviewer_thinking.as_deref(),
-            round.rounds,
-            round.verdict,
-            &round.issues,
+            &structural,
+            &ReceiptFields {
+                impl_model: &round.impl_model,
+                impl_thinking: round.impl_thinking.as_deref(),
+                reviewer_model: &round.reviewer_model,
+                reviewer_thinking: round.reviewer_thinking.as_deref(),
+                rounds: round.rounds,
+                verdict: round.verdict,
+                issues: &round.issues,
+            },
         )
         .map_err(|msg| invalid(format!("history[{idx}]: {msg}")))?;
     }
-    // Families are derived data: always reflect the current classifier.
-    receipt.impl_family = model_family(&receipt.impl_model);
-    receipt.reviewer_family = model_family(&receipt.reviewer_model);
+    // Families are derived data: always reflect the table active now.
+    receipt.impl_family = model_family(families, &receipt.impl_model);
+    receipt.reviewer_family = model_family(families, &receipt.reviewer_model);
     Ok(Some(receipt))
 }
 

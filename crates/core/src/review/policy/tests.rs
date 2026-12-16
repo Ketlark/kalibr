@@ -1,8 +1,17 @@
 use super::*;
+use crate::config::starter_families;
 use crate::error::Error;
 
 fn family(model: &str) -> ModelFamily {
-    model_family(model)
+    model_family(&starter_families(), model)
+}
+
+fn classify(model: &str) -> std::result::Result<ModelFamily, String> {
+    classify_model(&starter_families(), model)
+}
+
+fn declared(name: &str) -> ModelFamily {
+    ModelFamily::declared(name)
 }
 
 fn other(token: &str) -> ModelFamily {
@@ -25,7 +34,7 @@ fn classifier_covers_bare_provider_qualified_and_versioned_names() {
         "fable",
         "anthropic/whatever",
     ] {
-        assert_eq!(family(model), ModelFamily::Anthropic, "{model}");
+        assert_eq!(family(model), declared("anthropic"), "{model}");
     }
     for model in [
         "gpt-5",
@@ -39,7 +48,7 @@ fn classifier_covers_bare_provider_qualified_and_versioned_names() {
         "o4mini",
         "chatgpt-4o",
     ] {
-        assert_eq!(family(model), ModelFamily::OpenAi, "{model}");
+        assert_eq!(family(model), declared("openai"), "{model}");
     }
     for model in [
         "gemini-pro",
@@ -48,10 +57,8 @@ fn classifier_covers_bare_provider_qualified_and_versioned_names() {
         "antigravity/gemini-4-hydrogen",
         "gemma-3",
         "google/anything",
-        "palm-2",
-        "bard",
     ] {
-        assert_eq!(family(model), ModelFamily::Google, "{model}");
+        assert_eq!(family(model), declared("google"), "{model}");
     }
 }
 
@@ -59,10 +66,11 @@ fn classifier_covers_bare_provider_qualified_and_versioned_names() {
 fn classifier_falls_back_to_the_first_token() {
     assert_eq!(family("Mistral-Large"), other("mistral"));
     assert_eq!(family("deepseek/v3"), other("deepseek"));
-    // Not o-series: `o2`, `o10`, `o3000`; `palmyra` is not `palm`.
-    for model in ["o2", "o10", "o3000", "palmyra"] {
+    // `o2` is not in the o-series prefixes; `palm` is not declared at all.
+    for model in ["o2", "palmyra", "bard"] {
         assert_eq!(family(model), other(model), "{model}");
     }
+    assert_eq!(family("palm-2"), other("palm"));
     assert_eq!(family(""), other(""));
 }
 
@@ -77,25 +85,51 @@ fn same_family_is_value_equality() {
 }
 
 #[test]
-fn family_prefix_help_lists_exactly_the_prefixes_classification_uses() {
-    let help = family_prefix_help();
-    for (prefixes, expected) in [
-        (ANTHROPIC.as_slice(), ModelFamily::Anthropic),
-        (OPENAI.as_slice(), ModelFamily::OpenAi),
-        (GOOGLE.as_slice(), ModelFamily::Google),
-    ] {
-        for prefix in prefixes {
-            assert!(help.contains(prefix), "{prefix}");
-            assert_eq!(classify_model(prefix), Ok(expected.clone()), "{prefix}");
-        }
-    }
+fn family_prefix_help_renders_the_declared_table_and_nothing_else() {
+    let table: FamilyTable = [
+        (
+            "acme".to_string(),
+            vec!["zorkon".to_string(), "wibble".to_string()],
+        ),
+        ("beta".to_string(), vec!["quux".to_string()]),
+    ]
+    .into();
+    let help = family_prefix_help(&table);
+    assert!(
+        help.contains("acme = zorkon, wibble; beta = quux"),
+        "{help}"
+    );
+    assert!(!help.contains("claude"), "{help}");
+    // Every rendered prefix classifies to the family it is listed under.
+    assert_eq!(classify_model(&table, "wibble-2"), Ok(declared("acme")));
+    assert_eq!(classify_model(&table, "quux"), Ok(declared("beta")));
+
+    let none = family_prefix_help(&FamilyTable::new());
+    assert!(none.contains("No families are declared"), "{none}");
+}
+
+#[test]
+fn a_model_joins_a_family_by_a_table_entry_alone() {
+    let mut table = starter_families();
+    assert_eq!(classify_model(&table, "zorkon-9"), Ok(other("zorkon")));
+    table.insert("zork".to_string(), vec!["zorkon".to_string()]);
+    assert_eq!(classify_model(&table, "zorkon-9"), Ok(declared("zork")));
+    // A prefix shared by two families makes the token (and so the identifier) ambiguous.
+    table
+        .entry("openai".to_string())
+        .or_default()
+        .push("zorkon".to_string());
+    assert!(
+        classify_model(&table, "zorkon-9")
+            .is_err_and(|e| e.contains("conflicting families (openai, zork)")),
+    );
 }
 
 #[test]
 fn strict_classification_rejects_empty_control_chars_and_conflicting_identifiers() {
-    assert_eq!(classify_model("codex/gpt-6.2-sol"), Ok(ModelFamily::OpenAi));
-    assert_eq!(classify_model("claude-opus"), Ok(ModelFamily::Anthropic));
-    assert_eq!(classify_model("mistral-large"), Ok(other("mistral")));
+    assert_eq!(classify("codex/gpt-6.2-sol"), Ok(declared("openai")));
+    assert_eq!(classify("claude-opus"), Ok(declared("anthropic")));
+    assert_eq!(classify("mistral-large"), Ok(other("mistral")));
     for bad in [
         "",
         "  /- ",
@@ -107,29 +141,33 @@ fn strict_classification_rejects_empty_control_chars_and_conflicting_identifiers
         "claude\0opus",
         "gpt-5\tfast",
     ] {
-        assert!(classify_model(bad).is_err(), "{bad:?}");
+        assert!(classify(bad).is_err(), "{bad:?}");
     }
-    assert!(
-        classify_model("claude-opus\nfoo").is_err_and(|msg| msg.contains("control characters"))
-    );
+    assert!(classify("claude-opus\nfoo").is_err_and(|msg| msg.contains("control characters")));
     // The lenient classifier still answers for a conflict: first recognized token wins.
-    assert_eq!(family("openai/claude-opus"), ModelFamily::OpenAi);
+    assert_eq!(family("openai/claude-opus"), declared("openai"));
 }
 
 #[test]
 fn impl_attribution_combines_the_model_and_thinking_rules() {
-    assert_eq!(check_impl_attribution("claude-opus", None), Ok(()));
-    assert_eq!(check_impl_attribution("claude-opus", Some("high")), Ok(()));
+    assert_eq!(
+        check_impl_attribution(&starter_families(), "claude-opus", None),
+        Ok(())
+    );
+    assert_eq!(
+        check_impl_attribution(&starter_families(), "claude-opus", Some("high")),
+        Ok(())
+    );
     assert!(
-        check_impl_attribution("", None)
+        check_impl_attribution(&starter_families(), "", None)
             .is_err_and(|e| e == "implementer: model identifier must not be empty")
     );
     assert!(
-        check_impl_attribution("openai/claude-opus", None)
+        check_impl_attribution(&starter_families(), "openai/claude-opus", None)
             .is_err_and(|e| e.starts_with("implementer: ") && e.contains("conflicting families"))
     );
     assert!(
-        check_impl_attribution("claude-opus", Some("High"))
+        check_impl_attribution(&starter_families(), "claude-opus", Some("High"))
             .is_err_and(|e| e.starts_with("implementer thinking level `High`"))
     );
 }
@@ -181,9 +219,9 @@ fn thinking_level_validation_enforces_token_and_control_character_rules() {
 #[test]
 fn family_serializes_as_a_string() {
     for family in [
-        ModelFamily::Anthropic,
-        ModelFamily::OpenAi,
-        ModelFamily::Google,
+        declared("anthropic"),
+        declared("openai"),
+        declared("google"),
         ModelFamily::Other("mistral".to_string()),
     ] {
         let json = serde_json::to_string(&family);
@@ -206,6 +244,7 @@ fn review_status_as_str_and_is_satisfied_cover_all_variants() {
         (ReviewStatus::NotRequired, "not_required", true),
         (ReviewStatus::Required, "required", false),
         (ReviewStatus::Stale, "stale", false),
+        (ReviewStatus::AmbiguousFamily, "ambiguous_family", false),
         (
             ReviewStatus::SameFamilyViolation,
             "same_family_violation",
@@ -227,8 +266,8 @@ fn receipt(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewRe
         impl_thinking: None,
         reviewer_model: reviewer.to_string(),
         reviewer_thinking: None,
-        impl_family: model_family(impl_model),
-        reviewer_family: model_family(reviewer),
+        impl_family: model_family(&starter_families(), impl_model),
+        reviewer_family: model_family(&starter_families(), reviewer),
         verdict,
         rounds: 1,
         summary: String::new(),
@@ -248,6 +287,7 @@ fn config(cross_family: bool) -> ReviewConfig {
     ReviewConfig {
         cross_family,
         required_on: Vec::new(),
+        families: starter_families(),
     }
 }
 
@@ -383,6 +423,31 @@ fn same_family_and_unknown_family_matrix() {
     ] {
         let r = receipt(a, b, ReviewVerdict::Accept);
         assert_eq!(status(true, Some(&r)), ReviewStatus::Approved, "{a} {b}");
+    }
+}
+
+#[test]
+fn a_model_naming_two_declared_families_is_ambiguous_only_under_cross_family() {
+    let mut families = starter_families();
+    families
+        .entry("google".to_string())
+        .or_default()
+        .push("opus".to_string());
+    // `opus-3` now names `anthropic` and `google`; `gpt-5` is unambiguous.
+    for (imp, rev) in [("opus-3", "gpt-5"), ("gpt-5", "opus-3")] {
+        for verdict in [ReviewVerdict::Accept, ReviewVerdict::Block] {
+            let r = receipt(imp, rev, verdict);
+            let judge = |cross_family| {
+                let review = ReviewConfig {
+                    cross_family,
+                    required_on: Vec::new(),
+                    families: families.clone(),
+                };
+                status_of(&review, &matched(), Some(&r), "main", "fp")
+            };
+            assert_eq!(judge(true), ReviewStatus::AmbiguousFamily, "{imp} {rev}");
+            assert_ne!(judge(false), ReviewStatus::AmbiguousFamily);
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,33 @@ pub struct CommitConfig {
     pub message_check: Option<String>,
 }
 
+/// `[review.families]`: family name -> lowercase token prefixes. kalibr ships no model names;
+/// the repository names its families.
+pub type FamilyTable = BTreeMap<String, Vec<String>>;
+
+/// The starter `[review.families]` table `kalibr init` writes. The o-series (`o1`, `o3-mini`,
+/// `o4mini`) is expressed as the prefixes `o1`, `o3`, `o4`; being prefixes they also match
+/// `o10`, so list longer tokens (`o1mini`) instead when that matters.
+pub const STARTER_FAMILIES_TOML: &str = "\
+[review.families]
+anthropic = [\"claude\", \"anthropic\", \"opus\", \"sonnet\", \"haiku\", \"fable\"]
+openai = [\"gpt\", \"openai\", \"chatgpt\", \"codex\", \"o1\", \"o3\", \"o4\"]
+google = [\"gemini\", \"gemma\", \"google\", \"antigravity\"]
+";
+
+/// [`STARTER_FAMILIES_TOML`] as a table, for unit tests that need a working family table.
+#[cfg(test)]
+pub(crate) fn starter_families() -> FamilyTable {
+    #[derive(Deserialize)]
+    struct Document {
+        review: ReviewConfig,
+    }
+    match toml::from_str::<Document>(STARTER_FAMILIES_TOML) {
+        Ok(document) => document.review.families,
+        Err(err) => panic!("the starter table must parse: {err}"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewConfig {
     /// Encourage or require a reviewer from a different model family than the implementer.
@@ -43,9 +71,49 @@ pub struct ReviewConfig {
     /// Repo-relative globs for shared contracts where cross-family review is required.
     #[serde(default)]
     pub required_on: Vec<String>,
+    /// Model families: name -> token prefixes (`[review.families]`). Required when
+    /// `cross_family` is on.
+    #[serde(default)]
+    pub families: FamilyTable,
 }
 
 impl ReviewConfig {
+    /// What is wrong with the review settings, if anything.
+    fn problem(&self) -> Option<String> {
+        if self.cross_family && self.families.is_empty() {
+            return Some(format!(
+                "`cross_family = true` needs a `[review.families]` table: kalibr ships no model \
+names, the repository declares which model names belong to which family. Add it to \
+.delivery.toml (adjust the prefixes to your models), or set `cross_family = false`:\n\n{STARTER_FAMILIES_TOML}"
+            ));
+        }
+        for (name, prefixes) in &self.families {
+            let valid_name = name
+                .starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c));
+            if !valid_name {
+                return Some(format!(
+                    "`review.families` name `{name}` must match ^[a-z0-9][a-z0-9._-]*$"
+                ));
+            }
+            if prefixes.is_empty() {
+                return Some(format!(
+                    "`review.families.{name}` must list at least one prefix"
+                ));
+            }
+            if let Some(prefix) = prefixes.iter().find(|p| {
+                p.is_empty() || !p.chars().all(|c| c.is_alphanumeric()) || **p != p.to_lowercase()
+            }) {
+                return Some(format!(
+                    "`review.families.{name}` prefix `{prefix}` must be non-empty, lowercase and alphanumeric (identifiers are split on other characters)"
+                ));
+            }
+        }
+        None
+    }
+
     /// `true` iff `path` (repo-relative, `/`-separated) matches any glob in `required_on`.
     pub fn matches_path(&self, path: &str) -> bool {
         self.required_on
@@ -114,6 +182,7 @@ impl Default for ReviewConfig {
         Self {
             cross_family: true,
             required_on: Vec::new(),
+            families: FamilyTable::new(),
         }
     }
 }
@@ -268,6 +337,9 @@ impl ProjectConfig {
                 "`commit.message_check` must not be empty when set".to_string(),
             ));
         }
+        if let Some(problem) = self.review.problem() {
+            return Err(invalid(problem));
+        }
         Ok(())
     }
 }
@@ -421,7 +493,12 @@ finish_mode = \"merge\" # \"merge\" (solo/local) or \"pr\" (team/remote PR)\n\
 [review]\n\
 cross_family = true\n\
 # Globs of paths needing a cross-family review, e.g. [\"crates/*/src/**\", \"docs/*.md\"].\n\
-required_on = []\n"
+required_on = []\n\
+\n\
+# Model families: kalibr ships no model names. A model identifier is split on non-alphanumerics\n\
+# and each token is matched by prefix against these lists; the reviewer and the implementer\n\
+# must fall in different families. Add the prefix of a new model here, no kalibr release needed.\n\
+{STARTER_FAMILIES_TOML}"
     )
 }
 

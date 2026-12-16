@@ -218,7 +218,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "review_status",
             "Evaluate the review policy for the current diff of a work item. `status` is \
-             `not_required`, `required` (no receipt yet), `stale`, `same_family_violation`, \
+             `not_required`, `required` (no receipt yet), `stale`, `ambiguous_family`, `same_family_violation`, \
              `unknown_family`, `blocked` or `approved`. Call it after the gate passes to know \
              whether a cross-family review is still needed; only `not_required` and `approved` \
              let `finish_item` proceed.",

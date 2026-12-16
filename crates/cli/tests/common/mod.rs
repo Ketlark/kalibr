@@ -46,6 +46,24 @@ use serde_json::Value;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
+/// Model families for the scenarios: `[review.families]` is required whenever `cross_family` is
+/// on (the default), and `write_config` adds it so a scenario states only what it is about.
+const TEST_FAMILIES: &str = "
+[review.families]
+anthropic = [\"claude\", \"anthropic\"]
+openai = [\"gpt\", \"codex\", \"openai\"]
+google = [\"gemini\"]
+";
+
+/// `toml` with [`TEST_FAMILIES`] appended unless it declares its own table.
+fn with_test_families(toml: &str) -> String {
+    if toml.contains("[review.families]") {
+        toml.to_string()
+    } else {
+        format!("{toml}\n{TEST_FAMILIES}")
+    }
+}
+
 /// Exclusively allocated temporary directory under `std::env::temp_dir()`, removed on drop.
 pub struct TempDir {
     path: PathBuf,
@@ -84,9 +102,10 @@ impl TempDir {
         }
     }
 
-    /// Write `.delivery.toml` in this directory.
+    /// Write `.delivery.toml` in this directory (with [`TEST_FAMILIES`] unless it declares
+    /// `[review.families]`).
     pub fn write_config(&self, toml: &str) {
-        self.write(CONFIG_FILE_NAME, toml);
+        self.write(CONFIG_FILE_NAME, &with_test_families(toml));
     }
 }
 
@@ -361,9 +380,10 @@ impl TempRepo {
         }
     }
 
-    /// Write `.delivery.toml` at the repository root.
+    /// Write `.delivery.toml` at the repository root (with [`TEST_FAMILIES`] unless it declares
+    /// `[review.families]`).
     pub fn write_config(&self, toml: &str) {
-        self.write(CONFIG_FILE_NAME, toml);
+        self.write(CONFIG_FILE_NAME, &with_test_families(toml));
     }
 
     /// Write `docs/work-items/<id>.md` with default `id`, `title` and `priority = "p0"`

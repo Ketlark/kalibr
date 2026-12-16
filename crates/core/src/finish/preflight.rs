@@ -275,7 +275,11 @@ impl Run {
                 "an implementer thinking level needs an implementer model (`--impl-thinking` requires `--impl-model`)"
                     .to_string()
             }
-            (Some(model), thinking) => match check_impl_attribution(model, thinking) {
+            (Some(model), thinking) => match check_impl_attribution(
+                &self.config.review.families,
+                model,
+                thinking,
+            ) {
                 Ok(()) => return Ok(()),
                 Err(problem) => problem,
             },

@@ -155,6 +155,30 @@ fn require_u64_map(
     Ok(())
 }
 
+/// `key` is an object whose every value is an array of strings (`[review.families]`).
+fn require_str_array_map(
+    context: &str,
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), String> {
+    let Some(obj) = map.get(key).and_then(Value::as_object) else {
+        return Err(breaking_change(format!(
+            "`{context}.{key}` must be an object"
+        )));
+    };
+    for (entry_key, val) in obj {
+        let ok = val
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string));
+        if !ok {
+            return Err(breaking_change(format!(
+                "`{context}.{key}.{entry_key}` must be an array of strings"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn require_review_issues(
     context: &str,
     map: &serde_json::Map<String, Value>,
@@ -334,10 +358,11 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
     let review = check_exact_keys(
         "config.data.review",
         review_val,
-        &["cross_family", "required_on"],
+        &["cross_family", "required_on", "families"],
     )?;
     require_bool("config.data.review", review, "cross_family")?;
     require_str_array("config.data.review", review, "required_on")?;
+    require_str_array_map("config.data.review", review, "families")?;
 
     Ok(())
 }
@@ -719,6 +744,7 @@ fn check_review_contract(
         "not_required"
             | "required"
             | "stale"
+            | "ambiguous_family"
             | "same_family_violation"
             | "unknown_family"
             | "blocked"

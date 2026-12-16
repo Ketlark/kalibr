@@ -8,6 +8,7 @@ fn cfg(required_on: &[&str]) -> ProjectConfig {
         review: ReviewConfig {
             cross_family: true,
             required_on: required_on.iter().map(|s| (*s).to_string()).collect(),
+            families: crate::config::starter_families(),
         },
         ..ProjectConfig::default()
     }

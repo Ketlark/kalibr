@@ -177,15 +177,43 @@ impl From<String> for CliError {
     }
 }
 
-/// `Cli::try_parse` with the recognised model-family prefixes (derived from the constants
-/// `review record` validates against) appended to `review record --help`.
+/// `Cli::try_parse`, with the model families declared in the repository's `.delivery.toml`
+/// appended to `review record --help`.
 fn parse_cli() -> Result<Cli, clap::Error> {
-    let command = Cli::command().mut_subcommand("review", |review| {
-        review.mut_subcommand("record", |record| {
-            record.after_help(kalibr_core::review::family_prefix_help())
-        })
-    });
-    Cli::from_arg_matches(&command.try_get_matches()?)
+    let mut command = Cli::command();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        let help = family_help(&repo_arg(&args));
+        command = command.mut_subcommand("review", |review| {
+            review.mut_subcommand("record", |record| record.after_help(help))
+        });
+    }
+    Cli::from_arg_matches(&command.try_get_matches_from(args)?)
+}
+
+/// The `--repo` value of `args` (`--repo X` or `--repo=X`), `.` when absent.
+fn repo_arg(args: &[std::ffi::OsString]) -> PathBuf {
+    let mut repo = PathBuf::from(".");
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--repo" {
+            if let Some(value) = iter.next() {
+                repo = PathBuf::from(value);
+            }
+        } else if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--repo=")) {
+            repo = PathBuf::from(value);
+        }
+    }
+    repo
+}
+
+fn family_help(repo: &std::path::Path) -> String {
+    match ProjectConfig::load(repo) {
+        Ok(config) => kalibr_core::review::family_prefix_help(&config.review.families),
+        Err(err) => format!(
+            "Model families are declared in `[review.families]` of .delivery.toml, which could not be loaded here: {err}"
+        ),
+    }
 }
 
 fn main() -> ExitCode {

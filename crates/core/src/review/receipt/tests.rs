@@ -1,6 +1,7 @@
 use crate::git::ScratchDir;
 
 use super::*;
+use crate::config::starter_families;
 
 /// The arguments of [`check_receipt_fields`], so each case states only what it changes.
 #[derive(Debug, Clone, Copy)]
@@ -26,7 +27,16 @@ const VALID: Fields<'static> = Fields {
 
 fn check(f: Fields<'_>) -> std::result::Result<(), String> {
     check_receipt_fields(
-        f.imp, f.imp_t, f.rev, f.rev_t, f.rounds, f.verdict, f.issues,
+        &starter_families(),
+        &ReceiptFields {
+            impl_model: f.imp,
+            impl_thinking: f.imp_t,
+            reviewer_model: f.rev,
+            reviewer_thinking: f.rev_t,
+            rounds: f.rounds,
+            verdict: f.verdict,
+            issues: f.issues,
+        },
     )
 }
 
@@ -135,8 +145,8 @@ fn review_issue_serde_and_history_aggregation_are_canonical() {
             impl_thinking: None,
             reviewer_model: "gpt-5".to_string(),
             reviewer_thinking: None,
-            impl_family: ModelFamily::Anthropic,
-            reviewer_family: ModelFamily::OpenAi,
+            impl_family: ModelFamily::declared("anthropic"),
+            reviewer_family: ModelFamily::declared("openai"),
             verdict: ReviewVerdict::Accept,
             rounds: 1,
             summary: String::new(),
@@ -237,7 +247,7 @@ fn valid_receipt_json() -> serde_json::Value {
 fn load(dir: &ScratchDir, text: &str) -> Result<Option<ReviewReceipt>> {
     let path = dir.path().join("X.json");
     assert!(fs::write(&path, text).is_ok());
-    read_receipt(&path, "X")
+    read_receipt(&path, "X", &starter_families())
 }
 
 #[test]
@@ -246,7 +256,7 @@ fn receipt_loading_accepts_valid_files_and_refreshes_families() {
         panic!("cannot create a scratch directory");
     };
     assert!(matches!(
-        read_receipt(&dir.path().join("X.json"), "X"),
+        read_receipt(&dir.path().join("X.json"), "X", &starter_families()),
         Ok(None)
     ));
     let loaded = load(&dir, &valid_receipt_json().to_string());
@@ -255,13 +265,38 @@ fn receipt_loading_accepts_valid_files_and_refreshes_families() {
     };
     // Stored families are derived data and are recomputed from the models.
     // Receipts written before history/issues existed default both to empty.
-    assert_eq!(receipt.impl_family, ModelFamily::Anthropic);
-    assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
+    assert_eq!(receipt.impl_family, ModelFamily::declared("anthropic"));
+    assert_eq!(receipt.reviewer_family, ModelFamily::declared("openai"));
     assert_eq!(receipt.impl_thinking, None);
     assert_eq!(receipt.reviewer_thinking, None);
     assert_eq!(receipt.rounds, 2);
     assert!(receipt.issues.is_empty());
     assert!(receipt.history.is_empty());
+}
+
+/// Whether an identifier names two families is a question for the table active now, not for
+/// the structure of a stored receipt: loading keeps it, in the current round and in history.
+#[test]
+fn receipt_loading_does_not_apply_the_family_table_to_identifiers() {
+    let Ok(dir) = ScratchDir::create() else {
+        panic!("cannot create a scratch directory");
+    };
+    let mut value = valid_receipt_json();
+    value["reviewer_model"] = "openai/claude-opus".into();
+    value["history"] = serde_json::json!([{
+        "impl_model": "gemini-claude",
+        "reviewer_model": "gpt-5",
+        "verdict": "accept",
+        "rounds": 1,
+        "summary": "",
+        "fingerprint": "fp0",
+        "recorded_at_unix": 1
+    }]);
+    let Ok(Some(receipt)) = load(&dir, &value.to_string()) else {
+        panic!("a receipt naming two families must still load");
+    };
+    assert_eq!(receipt.reviewer_model, "openai/claude-opus");
+    assert_eq!(receipt.history[0].impl_model, "gemini-claude");
 }
 
 #[test]
@@ -292,8 +327,8 @@ fn receipt_loading_rejects_invalid_files() {
                 map.remove("schema_version");
             }
         }),
-        ("conflicting families", &|v| {
-            v["reviewer_model"] = "openai/claude-opus".into();
+        ("control characters in a model", &|v| {
+            v["reviewer_model"] = "gpt-5\nImpl-Model: evil".into();
         }),
         ("missing field", &|v| {
             if let Some(map) = v.as_object_mut() {
@@ -368,8 +403,8 @@ fn written_receipts_round_trip_without_temp_files() {
         impl_thinking: Some("high".to_string()),
         reviewer_model: "gpt-5".to_string(),
         reviewer_thinking: Some("medium".to_string()),
-        impl_family: model_family("claude-opus"),
-        reviewer_family: model_family("gpt-5"),
+        impl_family: model_family(&starter_families(), "claude-opus"),
+        reviewer_family: model_family(&starter_families(), "gpt-5"),
         verdict: ReviewVerdict::Accept,
         rounds: 2,
         summary: String::new(),
@@ -392,7 +427,10 @@ fn written_receipts_round_trip_without_temp_files() {
     };
     assert!(write_receipt(&path, &original).is_ok());
     assert!(write_receipt(&path, &original).is_ok());
-    assert_eq!(read_receipt(&path, "X").ok().flatten(), Some(original));
+    assert_eq!(
+        read_receipt(&path, "X", &starter_families()).ok().flatten(),
+        Some(original)
+    );
     let names: Vec<_> = fs::read_dir(dir.path().join("nested"))
         .map(|entries| entries.filter_map(|e| e.ok()).count())
         .into_iter()

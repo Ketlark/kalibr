@@ -55,7 +55,14 @@ message_check = "npx commitlint"        # reads the exact delivery message on st
 [review]
 cross_family = true                     # reviewer should come from another model family
 required_on  = ["crates/core/**"]       # paths where cross-family review is mandatory
+
+[review.families]                       # which model names belong to which family (kalibr ships none)
+anthropic = ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]
+openai    = ["gpt", "openai", "chatgpt", "codex", "o1", "o3", "o4"]
+google    = ["gemini", "gemma", "google", "antigravity"]
 ```
+
+A model identifier is split on non-alphanumerics and each token is matched by prefix against these lists, so a new model needs only its prefix added to the table. Implementer and reviewer must land in different families; an identifier matching no family is refused when `cross_family = true`, as is one matching two. `cross_family = true` without `[review.families]` is a configuration error, and `kalibr init` writes the starter table above.
 
 `kalibr finish` commits with every Git hook disabled, so a repository's `commit-msg` hook never runs. `[commit].message_check` brings that lint back inside the delivery: a shell command run like the gate (same shell, working directory and `GIT_*` scrub), before the gate and also under `--dry-run`. It receives on stdin the exact message the delivery commit will carry, trailers included, and a non-zero exit refuses the finish with `reason = message_rejected` (the report keeps the command's output tails in `message_check`; nothing was changed). kalibr never rewrites the message.
 

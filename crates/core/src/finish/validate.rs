@@ -317,7 +317,7 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         }
         R::TrailerInMessage => "remove the trailer line from the message: kalibr adds it itself",
         R::InvalidAttribution => {
-            "pass --impl-model <model> (a plain identifier such as `claude-opus`, not mixing vendor families) and, optionally with it, --impl-thinking <level> (^[a-z0-9][a-z0-9._-]{0,31}$); nothing was changed"
+            "pass --impl-model <model> (a plain identifier such as `my-model-1`, not naming two families declared in `[review.families]`) and, optionally with it, --impl-thinking <level> (^[a-z0-9][a-z0-9._-]{0,31}$); nothing was changed"
         }
         R::InvalidWaiver => {
             "pass --waive-review \"<reason>\": one non-empty line without control characters; nothing was changed"

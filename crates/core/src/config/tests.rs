@@ -3,6 +3,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 
+/// The defaults plus the starter family table `init` writes.
+fn initialized_default() -> ProjectConfig {
+    let mut config = ProjectConfig::default();
+    config.review.families = starter_families();
+    config
+}
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
@@ -41,7 +48,7 @@ fn init_and_load_round_trip() {
     assert!(init.is_ok(), "init failed: {init:?}");
 
     let loaded = ProjectConfig::load(root.path());
-    assert_eq!(loaded.ok(), Some(ProjectConfig::default()));
+    assert_eq!(loaded.ok(), Some(initialized_default()));
 }
 
 #[test]
@@ -77,7 +84,7 @@ fn init_in_refuses_to_overwrite_existing_config_unless_forced() {
     assert!(ProjectConfig::init_in(root.path(), true).is_ok());
     assert_eq!(
         ProjectConfig::load(root.path()).ok(),
-        Some(ProjectConfig::default())
+        Some(initialized_default())
     );
 }
 
@@ -93,6 +100,7 @@ fn default_config_template_contains_documented_keys() {
         "[review]",
         "cross_family = true",
         "required_on = []",
+        "[review.families]",
         "The gate is the command that must pass",
         "e.g. [\"crates/*/src/**\"",
     ] {
@@ -597,17 +605,18 @@ fn config_validation_rejects_bad_trailers_and_work_items_dirs() {
         ("work_items_dir", "./docs"),
         ("work_items_dir", ""),
     ] {
-        let toml = format!("{key} = \"{value}\"\n");
+        // `cross_family = false` keeps the missing family table out of the verdict: only the
+        // key under test can make this config invalid.
+        let toml = format!("{key} = \"{value}\"\n[review]\ncross_family = false\n");
         assert!(fs::write(&path, toml).is_ok());
-        assert!(
-            matches!(
-                ProjectConfig::load(root.path()),
-                Err(Error::InvalidConfig { .. })
-            ),
-            "{key}={value:?} must be rejected"
-        );
+        match ProjectConfig::load(root.path()) {
+            Err(Error::InvalidConfig { message, .. }) => {
+                assert!(message.contains(key), "{key}={value:?}: {message}");
+            }
+            other => panic!("{key}={value:?} must be rejected, got {other:?}"),
+        }
     }
-    let ok_toml = "trailer = \"Closes-Item2\"\nwork_items_dir = \"backlog/items\"\n";
+    let ok_toml = "trailer = \"Closes-Item2\"\nwork_items_dir = \"backlog/items\"\n[review]\ncross_family = false\n";
     assert!(fs::write(&path, ok_toml).is_ok());
     assert!(ProjectConfig::load(root.path()).is_ok());
 }
@@ -626,6 +635,9 @@ command = "cargo test --workspace"
 [review]
 cross_family = true
 required_on = ["crates/core/**"]
+
+[review.families]
+acme = ["acme"]
 "#;
     assert!(fs::write(&path, content).is_ok());
 
@@ -652,7 +664,10 @@ fn load_toml(label: &str, toml: &str) -> Result<ProjectConfig> {
 
 /// The `message_check` of a loaded config, `None` when the table or the key is absent.
 fn message_check_of(toml: &str) -> Option<String> {
-    match load_toml("commit-valid", toml) {
+    match load_toml(
+        "commit-valid",
+        &format!("{toml}\n[review]\ncross_family = false\n"),
+    ) {
         Ok(config) => config.commit.message_check,
         Err(err) => panic!("{toml:?}: {err}"),
     }
@@ -919,6 +934,7 @@ fn glob_matches_recursive_reference_oracle_across_segment_grid() {
     let review_cfg = ReviewConfig {
         cross_family: true,
         required_on: vec!["crates/core/**".to_string(), "Cargo.toml".to_string()],
+        families: FamilyTable::new(),
     };
     assert!(review_cfg.matches_path("crates/core/src/lib.rs"));
     assert!(review_cfg.matches_path("Cargo.toml"));

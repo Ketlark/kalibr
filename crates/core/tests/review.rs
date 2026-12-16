@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::common::TempRepo;
-use kalibr_core::config::{ProjectConfig, ReviewConfig};
+use kalibr_core::config::{FamilyTable, ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
 use kalibr_core::review::{
     ModelFamily, ReviewError, ReviewInput, ReviewIssue, ReviewReport, ReviewRequirement,
@@ -84,6 +84,7 @@ impl ReviewFixture {
             review: ReviewConfig {
                 cross_family,
                 required_on: required_on.iter().map(|s| (*s).to_string()).collect(),
+                families: families(),
             },
             ..ProjectConfig::default()
         }
@@ -141,6 +142,22 @@ impl ReviewFixture {
     fn assert_status(&self, config: &ProjectConfig, expected: ReviewStatus, what: &str) {
         assert_eq!(self.status(config).status, expected, "{what}");
     }
+}
+
+/// A family table covering the models these scenarios name.
+fn families() -> FamilyTable {
+    [
+        ("anthropic", &["claude", "anthropic"][..]),
+        ("openai", &["gpt", "codex", "openai"][..]),
+    ]
+    .into_iter()
+    .map(|(name, prefixes)| {
+        (
+            name.to_string(),
+            prefixes.iter().map(|p| (*p).to_string()).collect(),
+        )
+    })
+    .collect()
 }
 
 fn input(impl_model: &str, reviewer: &str, verdict: ReviewVerdict) -> ReviewInput {
@@ -340,8 +357,8 @@ fn receipt_lifecycle_policy_storage_and_corruption() {
         panic!("record must return the receipt");
     };
     assert_eq!(receipt.work_item, ID);
-    assert_eq!(receipt.impl_family, ModelFamily::Anthropic);
-    assert_eq!(receipt.reviewer_family, ModelFamily::OpenAi);
+    assert_eq!(receipt.impl_family, ModelFamily::declared("anthropic"));
+    assert_eq!(receipt.reviewer_family, ModelFamily::declared("openai"));
     assert_eq!(receipt.impl_thinking.as_deref(), Some("xhigh"));
     assert_eq!(receipt.reviewer_thinking.as_deref(), Some("low"));
     assert_eq!(receipt.base, "refs/heads/main");

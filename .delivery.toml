@@ -11,3 +11,10 @@ command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets 
 [review]
 cross_family = true
 required_on = ["crates/core/**"]
+
+# Which model names belong to which family: kalibr ships none. A token of a model identifier
+# matches a family when it starts with one of its prefixes (`o1`/`o3`/`o4` cover the o-series).
+[review.families]
+anthropic = ["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]
+openai = ["gpt", "openai", "chatgpt", "codex", "o1", "o3", "o4"]
+google = ["gemini", "gemma", "google", "antigravity"]

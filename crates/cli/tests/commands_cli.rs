@@ -354,12 +354,13 @@ fn retro_is_visible_in_help_and_reports_human_json_and_invalid_days() {
 }
 
 #[test]
-fn help_documents_json_refusal_semantics_and_recognised_model_prefixes() {
+fn help_documents_json_refusal_semantics_and_where_model_families_are_declared() {
     // Help needs no repository.
     let dir = TempDir::new("cli-help");
     let text = |args: &[&str]| String::from_utf8_lossy(&kalibr(&dir, args).stdout).into_owned();
     assert!(text(&["finish", "--help"]).contains("data.success"));
     assert!(text(&["check", "--help"]).contains("data.ok"));
     let record = text(&["review", "record", "--help"]);
-    assert!(record.contains("sonnet") && record.contains("codex") && record.contains("gemini"));
+    // No repository here: the help still says where the families come from.
+    assert!(record.contains("[review.families]"), "{record}");
 }

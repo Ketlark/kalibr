@@ -303,3 +303,19 @@ fn a_temp_dir_inside_the_worktree_is_rejected() {
         .unwrap_or_default();
     assert!(created.is_empty(), "{created:?}");
 }
+
+#[test]
+fn record_help_lists_the_families_declared_in_the_repository() {
+    let repo = TempRepo::new();
+    repo.write_config(
+        "[review]\ncross_family = true\n[review.families]\nacme = [\"zorkon\", \"wibble\"]\nbeta = [\"quux\"]\n",
+    );
+    let out = kalibr(&repo, &["review", "record", "--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        help.contains("acme = zorkon, wibble; beta = quux"),
+        "{help}"
+    );
+    assert!(!help.contains("sonnet"), "{help}");
+}
