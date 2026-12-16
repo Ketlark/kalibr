@@ -299,7 +299,7 @@ fn canonicalization_is_idempotent_and_never_selects_a_branch_named_like_a_full_r
 fn status_precedence() {
     let good = receipt("claude-opus", "gpt-5", ReviewVerdict::Accept);
     assert_eq!(
-        status_of(&config(true), &[], Some(&good), "main", "fp"),
+        status_of(&config(true), &[], None, "main", "fp"),
         ReviewStatus::NotRequired
     );
     assert_eq!(status(true, None), ReviewStatus::Required);
@@ -316,6 +316,37 @@ fn status_precedence() {
         let r = receipt("claude-opus", "gpt-5", verdict);
         assert_eq!(status(true, Some(&r)), ReviewStatus::Blocked);
     }
+}
+
+#[test]
+fn a_receipt_for_the_base_engages_the_review_without_a_required_on_match() {
+    let none = |receipt: Option<&ReviewReceipt>, base: &str, fp: &str| {
+        status_of(&config(true), &[], receipt, base, fp)
+    };
+    let good = receipt("claude-opus", "gpt-5", ReviewVerdict::Accept);
+    assert_eq!(none(Some(&good), "main", "fp"), ReviewStatus::Approved);
+    // The edit after an accepted review makes it stale, not unrequired.
+    assert_eq!(none(Some(&good), "main", "edited"), ReviewStatus::Stale);
+    for verdict in [ReviewVerdict::FixBeforeMerge, ReviewVerdict::Block] {
+        let r = receipt("claude-opus", "gpt-5", verdict);
+        assert_eq!(none(Some(&r), "main", "fp"), ReviewStatus::Blocked);
+        assert_eq!(none(Some(&r), "main", "edited"), ReviewStatus::Stale);
+    }
+    let same = receipt("claude-opus", "claude-sonnet", ReviewVerdict::Accept);
+    assert_eq!(
+        none(Some(&same), "main", "fp"),
+        ReviewStatus::SameFamilyViolation
+    );
+    let unknown = receipt("claude-opus", "mistral", ReviewVerdict::Accept);
+    assert_eq!(
+        none(Some(&unknown), "main", "fp"),
+        ReviewStatus::UnknownFamily
+    );
+    // A receipt recorded for another base does not engage this one.
+    assert_eq!(
+        none(Some(&good), "develop", "fp"),
+        ReviewStatus::NotRequired
+    );
 }
 
 #[test]

@@ -219,7 +219,7 @@ fn is_o_series(token: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
-    /// No changed path matches `[review].required_on`.
+    /// No changed path matches `[review].required_on` and no receipt exists for the base.
     NotRequired,
     /// A review is required and no receipt exists.
     Required,
@@ -255,6 +255,32 @@ impl ReviewStatus {
     }
 }
 
+/// Why a review is required. `RequiredOn` wins when both hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewRequirement {
+    /// A changed path matches `[review].required_on`.
+    RequiredOn,
+    /// No path matches, but a receipt for this work item and base exists: whatever its verdict
+    /// or freshness, a recorded review is never silently dropped.
+    Receipt,
+}
+
+/// `None`: no review is required. `receipt` is compared by canonical `base`.
+pub(super) fn requirement_of(
+    matched_paths: &[String],
+    receipt: Option<&ReviewReceipt>,
+    base: &str,
+) -> Option<ReviewRequirement> {
+    if !matched_paths.is_empty() {
+        Some(ReviewRequirement::RequiredOn)
+    } else if receipt.is_some_and(|r| r.base == base) {
+        Some(ReviewRequirement::Receipt)
+    } else {
+        None
+    }
+}
+
 pub(super) fn status_of(
     review: &ReviewConfig,
     matched_paths: &[String],
@@ -262,7 +288,7 @@ pub(super) fn status_of(
     base: &str,
     fingerprint: &str,
 ) -> ReviewStatus {
-    if matched_paths.is_empty() {
+    if requirement_of(matched_paths, receipt, base).is_none() {
         return ReviewStatus::NotRequired;
     }
     let Some(receipt) = receipt else {

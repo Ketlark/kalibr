@@ -26,13 +26,13 @@ use crate::git::{
 use crate::work_item::Board;
 
 pub use policy::{
-    ModelFamily, ReviewIssue, ReviewStatus, ReviewVerdict, check_impl_attribution,
-    family_prefix_help, is_valid_thinking_level, model_family,
+    ModelFamily, ReviewIssue, ReviewRequirement, ReviewStatus, ReviewVerdict,
+    check_impl_attribution, family_prefix_help, is_valid_thinking_level, model_family,
 };
 pub use receipt::{RECEIPT_SCHEMA_VERSION, ReviewInput, ReviewReceipt, ReviewRound};
 pub use snapshot::WorkTreeSnapshot;
 
-use policy::{canonical_base_in, status_of};
+use policy::{canonical_base_in, requirement_of, status_of};
 use receipt::{
     ReceiptLock, check_receipt_fields, normalize_issues, read_receipt,
     validate_work_item_file_name, write_receipt,
@@ -72,24 +72,12 @@ pub struct ReviewReport {
     pub matched_paths: Vec<String>,
     pub status: ReviewStatus,
     pub receipt: Option<ReviewReceipt>,
+    /// Why a review is required; `None` iff `status` is `not_required`.
+    pub required_by: Option<ReviewRequirement>,
     /// Tree of the effective working tree this report judged (the review snapshot). Not part
     /// of the JSON contract: `finish` compares it with the candidate tree it pinned.
     #[serde(skip)]
     pub tree: String,
-    /// `true` iff `receipt` exists and matches both the canonical `base` and `fingerprint`.
-    /// Not part of the JSON contract: `finish` uses it to decide whether to write review trailers
-    /// even when `status` is `not_required`.
-    #[serde(skip)]
-    pub receipt_current: bool,
-}
-
-impl ReviewReport {
-    /// Current receipt with verdict `accept`, regardless of whether the review was required.
-    pub fn current_accepted_receipt(&self) -> Option<&ReviewReceipt> {
-        self.receipt
-            .as_ref()
-            .filter(|r| self.receipt_current && r.verdict == ReviewVerdict::Accept)
-    }
 }
 
 /// Evaluate the review policy of `work_item_id` against the diff relative to `base`
@@ -338,9 +326,6 @@ impl Context {
             r.base = self.canonical_base(&r.base);
             r
         });
-        let receipt_current = comparable
-            .as_ref()
-            .is_some_and(|r| r.fingerprint == snapshot.fingerprint && r.base == self.base);
         let status = status_of(
             review,
             &snapshot.matched_paths,
@@ -348,6 +333,7 @@ impl Context {
             &self.base,
             &snapshot.fingerprint,
         );
+        let required_by = requirement_of(&snapshot.matched_paths, comparable.as_ref(), &self.base);
         ReviewReport {
             work_item: self.work_item,
             base: self.base,
@@ -357,8 +343,8 @@ impl Context {
             matched_paths: snapshot.matched_paths,
             status,
             receipt,
+            required_by,
             tree: snapshot.tree,
-            receipt_current,
         }
     }
 }

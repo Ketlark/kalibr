@@ -1391,9 +1391,10 @@ fn a_missing_review_is_found_after_the_gate_and_an_approved_one_delivers() {
 
 #[test]
 #[ignore = "slow"]
-fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
-    // Review is not required (empty `required_on`): a non-accept or stale receipt writes no
-    // review trailers, while a current `accept` receipt writes all three after `Work-Item:`.
+fn a_recorded_review_engages_finish_without_a_required_on_match() {
+    // `required_on` is empty: only the receipt makes the review required. A verdict that
+    // does not hold for the delivered tree refuses the finish, a current cross-family `accept`
+    // delivers with the review trailers after `Work-Item:`.
     std::thread::scope(|s| {
         s.spawn(|| {
             let repo = feature_repo(&config_toml("merge", "exit 0", ""));
@@ -1405,28 +1406,33 @@ fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
                     ReviewVerdict::FixBeforeMerge,
                     1
                 ),
-                ReviewStatus::NotRequired
+                ReviewStatus::Blocked
             );
-            let done = run_in(repo.root(), false);
-            assert!(done.success, "{done:?}");
-            assert_eq!(
-                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
-                format!("Work-Item: {ID}")
-            );
+            assert_review_refused(&repo, ReviewStatus::Blocked);
         });
         s.spawn(|| {
             let repo = feature_repo(&config_toml("merge", "exit 0", ""));
             assert_eq!(
                 approve_with(&repo, "claude-opus", "gpt-5", ReviewVerdict::Accept, 1),
-                ReviewStatus::NotRequired
+                ReviewStatus::Approved
             );
             repo.write("docs/f.md", "edited after review\n");
-            let done = run_in(repo.root(), false);
-            assert!(done.success, "{done:?}");
+            assert_review_refused(&repo, ReviewStatus::Stale);
+        });
+        s.spawn(|| {
+            // The documented consequence: this accept used to pass as `not_required`.
+            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
             assert_eq!(
-                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
-                format!("Work-Item: {ID}")
+                approve_with(
+                    &repo,
+                    "claude-opus",
+                    "claude-sonnet",
+                    ReviewVerdict::Accept,
+                    1
+                ),
+                ReviewStatus::SameFamilyViolation
             );
+            assert_review_refused(&repo, ReviewStatus::SameFamilyViolation);
         });
         s.spawn(|| {
             let repo = feature_repo(&config_toml("merge", "exit 0", ""));
@@ -1438,11 +1444,11 @@ fn optional_review_writes_trailers_only_for_a_current_accepted_receipt() {
                     ReviewVerdict::Accept,
                     1
                 ),
-                ReviewStatus::NotRequired
+                ReviewStatus::Approved
             );
             let done = run_in(repo.root(), false);
             assert!(done.success, "{done:?}");
-            assert_eq!(done.review_status, Some(ReviewStatus::NotRequired));
+            assert_eq!(done.review_status, Some(ReviewStatus::Approved));
             assert_eq!(
                 commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
                 format!(
@@ -1496,7 +1502,7 @@ fn an_unreviewed_finish_records_the_requested_impl_attribution() {
             );
         });
         s.spawn(|| {
-            // A current accepted receipt wins, even when `required_on` does not match.
+            // A current accepted receipt wins over the requested attribution.
             let repo = feature_repo(&config_toml("merge", "exit 0", ""));
             assert_eq!(
                 approve_full(
@@ -1509,7 +1515,7 @@ fn an_unreviewed_finish_records_the_requested_impl_attribution() {
                     1,
                     &[],
                 ),
-                ReviewStatus::NotRequired
+                ReviewStatus::Approved
             );
             let config = load_config(repo.root());
             let done = run_attributed(
@@ -1527,32 +1533,6 @@ fn an_unreviewed_finish_records_the_requested_impl_attribution() {
                 format!(
                     "Work-Item: {ID}\nImpl-Model: claude-opus\nReviewer-Model: gpt-5\nReview-Rounds: 1\nImpl-Thinking: low"
                 )
-            );
-        });
-        s.spawn(|| {
-            // A receipt that is not accepted does not displace the request.
-            let repo = feature_repo(&config_toml("merge", "exit 0", ""));
-            approve_with(
-                &repo,
-                "claude-opus",
-                "gpt-5",
-                ReviewVerdict::FixBeforeMerge,
-                1,
-            );
-            let config = load_config(repo.root());
-            let done = run_attributed(
-                repo.root(),
-                &config,
-                ID,
-                MESSAGE,
-                false,
-                Some("gemini-4-neon"),
-                None,
-            );
-            assert!(done.success, "{done:?}");
-            assert_eq!(
-                commit_trailers(&repo, done.commit.as_deref().unwrap_or("")),
-                format!("Work-Item: {ID}\nImpl-Model: gemini-4-neon")
             );
         });
     });
@@ -2073,7 +2053,9 @@ fn an_unsatisfying_receipt_adds_no_review_trailers_to_the_checked_message() {
 #[test]
 #[ignore = "slow"]
 fn a_review_recorded_during_the_gate_is_refused_as_review_changed() {
-    let repo = feature_repo(&config_toml("merge", "exit 0", "\"docs/**\""));
+    // `required_on` is empty: the receipt the gate puts back is what engages the review
+    // (`not_required` before, `approved` after).
+    let repo = feature_repo(&config_toml("merge", "exit 0", ""));
     let root = repo.root();
     // Record a receipt, keep a copy and remove it: the gate puts it back.
     assert_eq!(

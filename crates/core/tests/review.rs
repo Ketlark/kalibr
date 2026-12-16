@@ -8,8 +8,8 @@ use crate::common::TempRepo;
 use kalibr_core::config::{ProjectConfig, ReviewConfig};
 use kalibr_core::error::Error;
 use kalibr_core::review::{
-    ModelFamily, ReviewError, ReviewInput, ReviewIssue, ReviewReport, ReviewStatus, ReviewVerdict,
-    WorkTreeSnapshot, check_review_policy, record_review,
+    ModelFamily, ReviewError, ReviewInput, ReviewIssue, ReviewReport, ReviewRequirement,
+    ReviewStatus, ReviewVerdict, WorkTreeSnapshot, check_review_policy, record_review,
 };
 use kalibr_core::work_item::WorkItemError;
 
@@ -216,6 +216,44 @@ fn changed_paths_required_status_and_rename_out_of_scope() {
             .contains(&"crates/core/a.rs".to_string())
     );
     assert!(renamed.changed_paths.contains(&"docs/a.rs".to_string()));
+}
+
+#[test]
+#[ignore = "slow"]
+fn a_receipt_for_the_base_engages_the_review_and_the_report_says_why() {
+    let fx = ReviewFixture::new();
+    let none = ReviewFixture::config(true, &[]);
+    let core = ReviewFixture::config(true, CORE);
+    fx.write("docs/x.md", "changed\n");
+
+    let before = fx.status(&none);
+    assert_eq!(before.status, ReviewStatus::NotRequired);
+    assert_eq!(before.required_by, None);
+
+    // `fix_before_merge` recorded: no `required_on` glob, yet the review is resolved.
+    let recorded = fx.record(&none, "claude-opus", "gpt-5", ReviewVerdict::FixBeforeMerge);
+    assert_eq!(recorded.status, ReviewStatus::Blocked);
+    assert_eq!(recorded.required_by, Some(ReviewRequirement::Receipt));
+    assert!(recorded.matched_paths.is_empty());
+    assert_eq!(fx.status(&none).status, ReviewStatus::Blocked);
+
+    // An edit makes the receipt stale, still engaged.
+    fx.write("docs/x.md", "changed again\n");
+    let stale = fx.status(&none);
+    assert_eq!(stale.status, ReviewStatus::Stale);
+    assert_eq!(stale.required_by, Some(ReviewRequirement::Receipt));
+
+    // A matching glob is reported as the reason even when a receipt exists.
+    fx.write("crates/core/a.rs", "fn changed() {}\n");
+    let matched = fx.status(&core);
+    assert_eq!(matched.status, ReviewStatus::Stale);
+    assert_eq!(matched.required_by, Some(ReviewRequirement::RequiredOn));
+
+    // A receipt recorded for another base does not engage this one.
+    fx.git(&["branch", "develop", "main"]);
+    let other = fx.status_at(fx.root(), &none, Some("develop"));
+    assert_eq!(other.status, ReviewStatus::NotRequired);
+    assert_eq!(other.required_by, None);
 }
 
 #[test]

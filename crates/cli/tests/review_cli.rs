@@ -46,6 +46,7 @@ fn status_json_reports_required_with_the_documented_shape() {
     assert_eq!(data["work_item"], "A");
     assert_eq!(data["base"], "refs/heads/main");
     assert_eq!(data["status"], "required");
+    assert_eq!(data["required_by"], "required_on");
     assert_eq!(
         data["changed_paths"],
         serde_json::json!(["crates/core/a.rs"])
@@ -139,6 +140,30 @@ fn human_output_and_exit_codes_for_non_approved_statuses() {
     assert!(blocked.contains("claude-opus@high"), "{blocked}");
     assert!(blocked.contains("issues: bug, tests"), "{blocked}");
     assert!(blocked.contains("history: 1 prior round(s)"), "{blocked}");
+}
+
+#[test]
+#[ignore = "slow"]
+fn a_recorded_review_stays_required_when_no_path_matches_and_says_why() {
+    let repo = changed_repo();
+    repo.write_config("[review]\ncross_family = true\nrequired_on = []\n");
+    let status = |args: &[&str]| kalibr(&repo, args);
+
+    let json = parse_json(&status(&["--json", "review", "status", "A"]));
+    assert_eq!(json["data"]["status"], "not_required");
+    assert_eq!(json["data"]["required_by"], serde_json::Value::Null);
+
+    let mut record = vec!["--json"];
+    record.extend(RECORD);
+    let json = parse_json(&kalibr(&repo, &record));
+    assert_eq!(json["data"]["status"], "approved");
+    assert_eq!(json["data"]["required_by"], "receipt");
+
+    repo.write("crates/core/a.rs", "fn edited_after_review() {}\n");
+    let text = status(&["review", "status", "A"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.starts_with("review A: stale "), "{text}");
+    assert!(text.contains("required by: an existing receipt"), "{text}");
 }
 
 #[test]

@@ -2,7 +2,9 @@ use std::path::Path;
 
 use crate::gate::{GateItem, run_gate_for_item};
 use crate::git::{GitRun, ScratchDir, git_paths, git_run, shell_quote};
-use crate::review::{Pinned, ReviewReport, ReviewStatus, WorkTreeSnapshot, check_review_policy_in};
+use crate::review::{
+    Pinned, ReviewReport, ReviewRequirement, ReviewStatus, WorkTreeSnapshot, check_review_policy_in,
+};
 
 use super::validate::{
     Failure, ReviewTrailers, build_commit_message, ensure, list_names, submodule_message,
@@ -233,13 +235,19 @@ impl Run {
         }
         let status = report.status.as_str();
         if !report.status.is_satisfied() {
-            let matched = report.matched_paths.len();
             let item = &self.work_item;
+            let why = match report.required_by {
+                Some(ReviewRequirement::Receipt) => {
+                    "a receipt exists for this work item and base".to_string()
+                }
+                _ => format!(
+                    "{} changed path(s) match `[review].required_on`",
+                    report.matched_paths.len()
+                ),
+            };
             let failure = Failure::new(
                 R::ReviewNotSatisfied,
-                format!(
-                    "review of `{item}` is `{status}` ({matched} changed path(s) match `[review].required_on`)"
-                ),
+                format!("review of `{item}` is `{status}` ({why})"),
             );
             return Err(match report.status {
                 ReviewStatus::Stale => failure.with_hint(stale_review_hint(item)),
@@ -353,15 +361,15 @@ impl Run {
     }
 }
 
-/// The trailers a current accepted receipt of `report` writes on the delivery commit, when the
-/// review is satisfied (`approved`, or `not_required` with such a receipt). A receipt that
-/// does not satisfy the policy (a same-family accept) writes none: the delivery is refused
-/// anyway, and the message `PreFlight` checks must be the one that would be committed.
+/// The trailers the receipt of `report` writes on the delivery commit when the review is
+/// `approved`. Any other status writes none: `not_required` has no receipt for the base, and
+/// every other status refuses the delivery anyway. The message `PreFlight` checks must be the
+/// one that would be committed.
 pub(super) fn review_trailers(report: &ReviewReport) -> Option<ReviewTrailers> {
-    if !report.status.is_satisfied() {
+    if report.status != ReviewStatus::Approved {
         return None;
     }
-    report.current_accepted_receipt().map(|r| ReviewTrailers {
+    report.receipt.as_ref().map(|r| ReviewTrailers {
         impl_model: r.impl_model.clone(),
         reviewer_model: r.reviewer_model.clone(),
         review_rounds: r.rounds,

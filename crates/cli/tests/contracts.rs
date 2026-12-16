@@ -709,6 +709,7 @@ fn check_review_contract(
             "matched_paths",
             "merge_base",
             "receipt",
+            "required_by",
             "status",
             "work_item",
         ],
@@ -719,6 +720,15 @@ fn check_review_contract(
     require_str(&data_ctx, obj, "fingerprint")?;
     require_str_array(&data_ctx, obj, "changed_paths")?;
     require_str_array(&data_ctx, obj, "matched_paths")?;
+    match obj.get("required_by") {
+        Some(Value::Null) => {}
+        Some(Value::String(why)) if matches!(why.as_str(), "required_on" | "receipt") => {}
+        other => {
+            return Err(breaking_change(format!(
+                "`{data_ctx}.required_by` must be null, `required_on` or `receipt`, got {other:?}"
+            )));
+        }
+    }
     let status = require_str(&data_ctx, obj, "status")?;
     if !matches!(
         status,
@@ -1786,6 +1796,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "fingerprint": "1111",
             "changed_paths": [],
             "matched_paths": [],
+            "required_by": "receipt",
             "status": "approved",
             "receipt": {
                 "work_item": "A",
@@ -1833,6 +1844,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "fingerprint": "1111",
             "changed_paths": [],
             "matched_paths": [],
+            "required_by": "receipt",
             "status": "approved",
             "receipt": {
                 "work_item": "A",

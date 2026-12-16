@@ -5,7 +5,8 @@ use clap::{Subcommand, ValueEnum};
 use kalibr_core::config::ProjectConfig;
 use kalibr_core::error::Result;
 use kalibr_core::review::{
-    ReviewInput, ReviewIssue, ReviewReport, ReviewVerdict, check_review_policy, record_review,
+    ReviewInput, ReviewIssue, ReviewReport, ReviewRequirement, ReviewVerdict, check_review_policy,
+    record_review,
 };
 
 use crate::output::{Envelope, write_json, write_line};
@@ -145,6 +146,11 @@ fn print_report(report: &ReviewReport) {
         report.base,
         report.merge_base
     ));
+    match report.required_by {
+        Some(ReviewRequirement::RequiredOn) => write_line("required by: a `required_on` match"),
+        Some(ReviewRequirement::Receipt) => write_line("required by: an existing receipt"),
+        None => {}
+    }
     if !report.matched_paths.is_empty() {
         write_line(&format!(
             "matched required_on ({}):",
