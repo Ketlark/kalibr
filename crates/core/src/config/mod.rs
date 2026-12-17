@@ -20,10 +20,26 @@ pub enum FinishMode {
     Pr,
 }
 
+/// `[gate] run_by`: who runs the gate. `Host` tells agents (workflow text, MCP tools) not to run
+/// it: the host runs it once, in `kalibr finish`. The `kalibr gate` command and `finish` do not
+/// depend on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateRunBy {
+    /// Agents run `kalibr gate` while implementing (default).
+    #[default]
+    Agent,
+    /// Only the host runs the gate, in `kalibr finish`.
+    Host,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateConfig {
     /// Shell command executed from repo root. Supports `{{base}}` placeholder.
     pub command: String,
+    /// Who runs the gate; absent means [`GateRunBy::Agent`].
+    #[serde(default)]
+    pub run_by: GateRunBy,
 }
 
 /// `[commit]`: what finish checks about the delivery commit it creates.
@@ -246,6 +262,14 @@ fn default_metrics_file() -> String {
 }
 
 impl ProjectConfig {
+    /// `[gate] run_by`, [`GateRunBy::Agent`] when there is no `[gate]` table.
+    pub fn gate_run_by(&self) -> GateRunBy {
+        self.gate
+            .as_ref()
+            .map(|gate| gate.run_by)
+            .unwrap_or_default()
+    }
+
     /// Load and validate `.delivery.toml` from `repo_root`.
     pub fn load(repo_root: &Path) -> Result<Self> {
         let path = repo_root.join(CONFIG_FILE_NAME);
@@ -504,8 +528,8 @@ required_on = []\n\
 
 mod agents;
 pub use agents::{
-    AGENTS_END_MARKER, AGENTS_FILE_NAME, AGENTS_START_MARKER, WORKFLOW_TEXT, kalibr_agents_section,
-    render_agents_md, upsert_agents_md,
+    AGENTS_END_MARKER, AGENTS_FILE_NAME, AGENTS_START_MARKER, kalibr_agents_section,
+    render_agents_md, upsert_agents_md, workflow_text,
 };
 
 #[cfg(test)]

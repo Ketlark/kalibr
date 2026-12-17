@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kalibr_core::config::{FinishMode, GateConfig, ProjectConfig};
+use kalibr_core::config::{FinishMode, GateConfig, GateRunBy, ProjectConfig};
 use kalibr_core::error::Error;
 use kalibr_core::finish::{
     FailureReason, FinishReport, FinishRequest, FinishStep, Integration, MergeIntegration,
@@ -122,6 +122,7 @@ fn with_gate(config: &ProjectConfig, command: &str) -> ProjectConfig {
     ProjectConfig {
         gate: Some(GateConfig {
             command: command.to_string(),
+            run_by: GateRunBy::default(),
         }),
         ..config.clone()
     }

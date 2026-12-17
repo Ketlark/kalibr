@@ -18,6 +18,29 @@ fn gate_dir_with_command(prefix: &str, base_branch: Option<&str>, command: &str)
     gate_dir(prefix, &toml)
 }
 
+/// `[gate] run_by = "host"` only changes what agents are told: the host still runs the gate.
+#[test]
+fn gate_command_still_runs_when_the_host_runs_the_gate() {
+    let cmd = gate_cmd_seq(&[&gate_cmd_stdout("ran-by-host"), &gate_cmd_exit(3)]);
+    let toml = format!(
+        "[gate]\ncommand = {}\nrun_by = \"host\"\n",
+        toml_quote(&cmd)
+    );
+    let dir = gate_dir("cli-gate-run-by-host", &toml);
+
+    let output = kalibr(&dir, &["--json", "gate"]);
+    let parsed = parse_json(&output);
+    assert_eq!(parsed["ok"], true, "{parsed}");
+    assert_eq!(parsed["data"]["passed"], false);
+    assert_eq!(parsed["data"]["exit_code"], 3);
+    assert!(
+        parsed["data"]["stdout_tail"]
+            .as_str()
+            .is_some_and(|t| t.contains("ran-by-host")),
+        "{parsed}"
+    );
+}
+
 #[test]
 fn json_gate_pass_emits_single_envelope() {
     let cmd = gate_cmd_seq(&[

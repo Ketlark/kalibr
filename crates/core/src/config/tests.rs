@@ -438,7 +438,8 @@ fn render_config_template_writes_active_gate_and_escapes_toml_strings() {
     assert_eq!(
         parsed.gate,
         Some(GateConfig {
-            command: "cargo test".to_string()
+            command: "cargo test".to_string(),
+            run_by: GateRunBy::Agent,
         })
     );
     assert_eq!(parsed.metrics_file, ".kalibr/deliveries.jsonl");
@@ -446,7 +447,7 @@ fn render_config_template_writes_active_gate_and_escapes_toml_strings() {
 
 #[test]
 fn agents_section_is_at_most_ten_lines_and_upsert_is_idempotent() {
-    let section = kalibr_agents_section();
+    let section = kalibr_agents_section(GateRunBy::Agent);
     assert!(
         section.lines().count() <= 10,
         "AGENTS section must be <= 10 lines, got {}",
@@ -499,6 +500,37 @@ fn agents_section_is_at_most_ten_lines_and_upsert_is_idempotent() {
         crlf_appended
     );
 
+    // A repository whose `.delivery.toml` says `run_by = "host"` gets the host text: an existing
+    // agent section is replaced, and an invalid config is an error that leaves the file alone.
+    let host_root = TempDir::new("agents-upsert-host");
+    let host_agents = host_root.path().join(AGENTS_FILE_NAME);
+    let host_config = host_root.path().join(CONFIG_FILE_NAME);
+    let agent_section = kalibr_agents_section(GateRunBy::Agent);
+    let seeded = format!("# Rules\n\n{agent_section}\n# Footer\n");
+    assert!(fs::write(&host_agents, &seeded).is_ok());
+    assert!(
+        fs::write(
+            &host_config,
+            "[gate]\ncommand = \"true\"\nrun_by = \"host\"\n[review]\ncross_family = false\n"
+        )
+        .is_ok()
+    );
+    assert!(upsert_agents_md(host_root.path()).is_ok());
+    assert_eq!(
+        fs::read_to_string(&host_agents).unwrap_or_default(),
+        format!(
+            "# Rules\n\n{}\n# Footer\n",
+            kalibr_agents_section(GateRunBy::Host)
+        )
+    );
+    assert!(fs::write(&host_config, "[gate]\nrun_by = \"both\"\n").is_ok());
+    let before = fs::read(&host_agents).unwrap_or_default();
+    assert!(matches!(
+        upsert_agents_md(host_root.path()),
+        Err(Error::InvalidToml { .. })
+    ));
+    assert_eq!(fs::read(&host_agents).unwrap_or_default(), before);
+
     // Markers inside fenced code blocks (``` or ~~~) or inline text are ignored.
     let fenced = concat!(
         "# Docs\n\n",
@@ -527,7 +559,7 @@ fn agents_section_is_at_most_ten_lines_and_upsert_is_idempotent() {
     // Inline marker text is not treated as a standalone marker line.
     let inline_bad = "inline <!-- kalibr:start -->\n<!-- kalibr:end -->\n";
     assert!(matches!(
-        render_agents_md(&agents_path, Some(inline_bad)),
+        render_agents_md(&agents_path, Some(inline_bad), GateRunBy::Agent),
         Err(Error::InvalidConfig { .. })
     ));
 
@@ -558,7 +590,7 @@ fn agents_section_is_at_most_ten_lines_and_upsert_is_idempotent() {
     // Unclosed fenced code block is rejected with InvalidConfig instead of appending.
     let unclosed_fence = "# Docs\n```markdown\n<!-- kalibr:start -->\n";
     assert!(matches!(
-        render_agents_md(&agents_path, Some(unclosed_fence)),
+        render_agents_md(&agents_path, Some(unclosed_fence), GateRunBy::Agent),
         Err(Error::InvalidConfig { .. })
     ));
 
@@ -580,7 +612,7 @@ fn agents_section_is_at_most_ten_lines_and_upsert_is_idempotent() {
         "<!-- kalibr:end -->\n<!-- kalibr:start -->",
         "<!-- kalibr:start -->\n<!-- kalibr:start -->\n<!-- kalibr:end -->",
     ] {
-        let res = render_agents_md(&agents_path, Some(bad));
+        let res = render_agents_md(&agents_path, Some(bad), GateRunBy::Agent);
         assert!(
             matches!(res, Err(Error::InvalidConfig { .. })),
             "expected error for {bad:?}, got {res:?}"
@@ -649,7 +681,8 @@ acme = ["acme"]
         assert_eq!(
             cfg.gate,
             Some(GateConfig {
-                command: "cargo test --workspace".to_string()
+                command: "cargo test --workspace".to_string(),
+                run_by: GateRunBy::Agent,
             })
         );
         assert_eq!(cfg.review.required_on, vec!["crates/core/**".to_string()]);
@@ -958,7 +991,7 @@ fn render_agents_md_replaces_the_pre_0_3_0_section_and_keeps_the_surroundings() 
         "<!-- kalibr:end -->",
     );
     let path = Path::new("AGENTS.md");
-    let current = kalibr_agents_section();
+    let current = kalibr_agents_section(GateRunBy::Agent);
     for eol in ["\n", "\r\n"] {
         let wrap = |section: &str| {
             format!("# Rules{eol}Keep it small.{eol}{eol}{section}{eol}# Footer{eol}")
@@ -966,8 +999,71 @@ fn render_agents_md_replaces_the_pre_0_3_0_section_and_keeps_the_surroundings() 
                 .replace('\n', eol)
         };
         let existing = wrap(OLD_SECTION);
-        let rendered = render_agents_md(path, Some(&existing)).unwrap_or_default();
+        let rendered =
+            render_agents_md(path, Some(&existing), GateRunBy::Agent).unwrap_or_default();
         assert_eq!(rendered, wrap(&current), "eol {eol:?}");
         assert!(!rendered.contains("Get a review from another model family"));
     }
+}
+
+/// The `[gate] run_by` of a loaded config.
+fn run_by_of(toml: &str) -> GateRunBy {
+    match load_toml(
+        "gate-run-by",
+        &format!("{toml}\n[review]\ncross_family = false\n"),
+    ) {
+        Ok(config) => config.gate_run_by(),
+        Err(err) => panic!("{toml:?}: {err}"),
+    }
+}
+
+#[test]
+fn gate_run_by_defaults_to_agent_and_parses_both_values() {
+    assert_eq!(run_by_of("base_branch = \"main\"\n"), GateRunBy::Agent);
+    assert_eq!(run_by_of("[gate]\ncommand = \"true\"\n"), GateRunBy::Agent);
+    assert_eq!(
+        run_by_of("[gate]\ncommand = \"true\"\nrun_by = \"agent\"\n"),
+        GateRunBy::Agent
+    );
+    assert_eq!(
+        run_by_of("[gate]\ncommand = \"true\"\nrun_by = \"host\"\n"),
+        GateRunBy::Host
+    );
+}
+
+#[test]
+fn an_unknown_gate_run_by_is_refused_with_the_key_named() {
+    for value in ["both", "Host", ""] {
+        let toml = format!("[gate]\ncommand = \"true\"\nrun_by = \"{value}\"\n");
+        let res = load_toml("gate-run-by-bad", &toml);
+        let text = res
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            matches!(res, Err(Error::InvalidToml { .. })) && text.contains("run_by"),
+            "{value:?}: {text}"
+        );
+    }
+}
+
+/// Only the gate rule depends on `run_by`; each text carries exactly its own line.
+#[test]
+fn workflow_text_swaps_only_the_gate_line() {
+    const AGENT_LINE: &str = "- Run `kalibr gate` until it passes.\n";
+    const HOST_LINE: &str = "- Do NOT run `kalibr gate`: the host runs the gate once, in `kalibr finish`. Run only the checks your repository's instructions name for your change.\n";
+    let agent = workflow_text(GateRunBy::Agent);
+    let host = workflow_text(GateRunBy::Host);
+    assert!(
+        agent.contains(AGENT_LINE) && !agent.contains(HOST_LINE),
+        "{agent}"
+    );
+    assert!(
+        host.contains(HOST_LINE) && !host.contains(AGENT_LINE),
+        "{host}"
+    );
+    assert_ne!(agent, host);
+    assert_eq!(agent.replace(AGENT_LINE, HOST_LINE), host);
+    assert!(!host.contains("until it passes"), "{host}");
 }

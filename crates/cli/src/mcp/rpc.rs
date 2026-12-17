@@ -2,11 +2,11 @@
 //! value out. No I/O, and tool execution is injected so the matrix is testable without a
 //! repository.
 
-use kalibr_core::config::WORKFLOW_TEXT;
+use kalibr_core::config::{GateRunBy, ProjectConfig, workflow_text};
 use serde_json::{Map, Value, json};
 
-use super::exec::ToolOutput;
-use super::tools::{CallError, ToolCall, definitions, parse_call};
+use super::exec::{CallConfig, ConfigSnapshot, ToolOutput};
+use super::tools::{CallError, RUN_GATE, ToolCall, listed_tools, parse_call};
 
 /// Revision of the MCP specification this server targets.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -42,12 +42,13 @@ fn error_response(id: Value, error: &RpcError) -> Value {
 }
 
 /// Handle one line of input. `None` means "send nothing": notifications and stray responses.
-pub fn handle_line<F>(line: &str, exec: &mut F) -> Option<Value>
+pub fn handle_line<L, F>(line: &str, load: &mut L, exec: &mut F) -> Option<Value>
 where
-    F: FnMut(ToolCall) -> ToolOutput,
+    L: FnMut() -> ConfigSnapshot,
+    F: FnMut(ToolCall, &mut CallConfig<'_>) -> ToolOutput,
 {
     match serde_json::from_str::<Value>(line) {
-        Ok(message) => handle_message(message, exec),
+        Ok(message) => handle_message(message, load, exec),
         Err(err) => Some(parse_error(&err.to_string())),
     }
 }
@@ -60,9 +61,10 @@ pub fn parse_error(detail: &str) -> Value {
     )
 }
 
-fn handle_message<F>(message: Value, exec: &mut F) -> Option<Value>
+fn handle_message<L, F>(message: Value, load: &mut L, exec: &mut F) -> Option<Value>
 where
-    F: FnMut(ToolCall) -> ToolOutput,
+    L: FnMut() -> ConfigSnapshot,
+    F: FnMut(ToolCall, &mut CallConfig<'_>) -> ToolOutput,
 {
     let Value::Object(mut object) = message else {
         // Batches were removed from MCP: an array is as invalid as any other non-object.
@@ -98,7 +100,7 @@ where
         ));
     }
     let params = object.remove("params").unwrap_or(Value::Null);
-    Some(match dispatch(&method, params, exec) {
+    Some(match dispatch(&method, params, load, exec) {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(error) => error_response(id, &error),
     })
@@ -118,15 +120,32 @@ fn echoable(id: Option<Value>) -> Value {
     id.filter(is_valid_id).unwrap_or(Value::Null)
 }
 
-fn dispatch<F>(method: &str, params: Value, exec: &mut F) -> Result<Value, RpcError>
+/// The policy that shapes `initialize` and `tools/list`. A config that cannot be read gives the
+/// default: those answers are advice, and every tool call reports the config error itself.
+fn advertised_run_by(snapshot: &ConfigSnapshot) -> GateRunBy {
+    snapshot
+        .as_ref()
+        .map(ProjectConfig::gate_run_by)
+        .unwrap_or_default()
+}
+
+/// `.delivery.toml` is read by `initialize` and `tools/list` (once each) and, in a `tools/call`,
+/// by the gate policy check and the tools that consume the config: one snapshot per call.
+fn dispatch<L, F>(
+    method: &str,
+    params: Value,
+    load: &mut L,
+    exec: &mut F,
+) -> Result<Value, RpcError>
 where
-    F: FnMut(ToolCall) -> ToolOutput,
+    L: FnMut() -> ConfigSnapshot,
+    F: FnMut(ToolCall, &mut CallConfig<'_>) -> ToolOutput,
 {
     match method {
-        "initialize" => initialize(&params),
+        "initialize" => initialize(&params, advertised_run_by(&load())),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": definitions() })),
-        "tools/call" => call_tool(params, exec),
+        "tools/list" => Ok(json!({ "tools": listed_tools(advertised_run_by(&load())) })),
+        "tools/call" => call_tool(params, load, exec),
         other => Err(RpcError::new(
             METHOD_NOT_FOUND,
             format!("method not found: {other}"),
@@ -135,7 +154,7 @@ where
 }
 
 /// Answer with the client's version when supported, else with the latest one.
-fn initialize(params: &Value) -> Result<Value, RpcError> {
+fn initialize(params: &Value, run_by: GateRunBy) -> Result<Value, RpcError> {
     let Some(requested) = params.get("protocolVersion").and_then(Value::as_str) else {
         return Err(RpcError::new(
             INVALID_PARAMS,
@@ -151,13 +170,14 @@ fn initialize(params: &Value) -> Result<Value, RpcError> {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "kalibr", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": WORKFLOW_TEXT,
+        "instructions": workflow_text(run_by),
     }))
 }
 
-fn call_tool<F>(params: Value, exec: &mut F) -> Result<Value, RpcError>
+fn call_tool<L, F>(params: Value, load: &mut L, exec: &mut F) -> Result<Value, RpcError>
 where
-    F: FnMut(ToolCall) -> ToolOutput,
+    L: FnMut() -> ConfigSnapshot,
+    F: FnMut(ToolCall, &mut CallConfig<'_>) -> ToolOutput,
 {
     let Value::Object(mut params) = params else {
         return Err(RpcError::new(
@@ -181,8 +201,26 @@ where
             ));
         }
     };
+    // The policy checked below and the config `run_gate` executes with are one snapshot; the
+    // tools that ignore the config never read it.
+    let mut config = CallConfig::new(load);
+    if name == RUN_GATE {
+        // `[gate] run_by = "host"` withdraws the tool: it is not listed and a call is refused. A
+        // config that cannot be read is never permission to run the gate.
+        match config.get() {
+            Err(message) => return Ok(tool_result(ToolOutput::error(message))),
+            Ok(config) if config.gate_run_by() == GateRunBy::Host => {
+                return Ok(tool_result(ToolOutput::error(
+                    "`run_gate` is disabled: `.delivery.toml` sets `[gate] run_by = \"host\"`, \
+                     so the host runs the gate once, in `kalibr finish`; run the checks your \
+                     repository's instructions name instead",
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
     let output = match parse_call(&name, arguments) {
-        Ok(call) => exec(call),
+        Ok(call) => exec(call, &mut config),
         Err(CallError::UnknownTool(name)) => {
             return Err(RpcError::new(
                 INVALID_PARAMS,
@@ -209,20 +247,69 @@ fn tool_result(output: ToolOutput) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use kalibr_core::config::GateConfig;
+
+    use super::super::tools::definitions;
     use super::*;
 
-    /// Run a line through the dispatcher, recording every executed call.
-    fn run(line: &str) -> (Option<Value>, Vec<ToolCall>) {
+    /// What one line did: the response, each executed call with the snapshot it ran with, and
+    /// how many times `.delivery.toml` was read.
+    struct Outcome {
+        response: Option<Value>,
+        calls: Vec<ToolCall>,
+        snapshots: Vec<ConfigSnapshot>,
+        loads: usize,
+    }
+
+    fn config(run_by: GateRunBy) -> ConfigSnapshot {
+        Ok(ProjectConfig {
+            gate: Some(GateConfig {
+                command: "true".to_string(),
+                run_by,
+            }),
+            ..ProjectConfig::default()
+        })
+    }
+
+    /// Run a line through the dispatcher; the n-th read of the config returns `snapshots[n]`
+    /// (the last one repeats).
+    fn run_with(line: &str, snapshots: &[ConfigSnapshot]) -> Outcome {
+        let mut outcome = Outcome {
+            response: None,
+            calls: Vec::new(),
+            snapshots: Vec::new(),
+            loads: 0,
+        };
         let mut calls = Vec::new();
-        let mut exec = |call: ToolCall| {
+        let mut seen = Vec::new();
+        let mut loads = 0;
+        let mut load = || {
+            let snapshot = snapshots[loads.min(snapshots.len() - 1)].clone();
+            loads += 1;
+            snapshot
+        };
+        let mut exec = |call: ToolCall, config: &mut CallConfig<'_>| {
+            // Like the real executor, only `run_gate` consumes the config among these calls.
+            if matches!(call, ToolCall::RunGate(_)) {
+                seen.push(config.get().clone());
+            }
             calls.push(call);
             ToolOutput {
                 payload: json!({ "stub": true }),
                 is_error: false,
             }
         };
-        let response = handle_line(line, &mut exec);
-        (response, calls)
+        outcome.response = handle_line(line, &mut load, &mut exec);
+        outcome.calls = calls;
+        outcome.snapshots = seen;
+        outcome.loads = loads;
+        outcome
+    }
+
+    /// Run a line under a repository with the default `run_by`, recording every executed call.
+    fn run(line: &str) -> (Option<Value>, Vec<ToolCall>) {
+        let outcome = run_with(line, &[config(GateRunBy::Agent)]);
+        (outcome.response, outcome.calls)
     }
 
     fn reply(line: &str) -> Value {
@@ -271,7 +358,7 @@ mod tests {
         assert_eq!(result["capabilities"], json!({ "tools": {} }));
         assert_eq!(result["serverInfo"]["name"], "kalibr");
         assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(result["instructions"], WORKFLOW_TEXT);
+        assert_eq!(result["instructions"], workflow_text(GateRunBy::Agent));
     }
 
     #[test]
@@ -306,6 +393,111 @@ mod tests {
         let paged =
             reply(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"x"}}"#);
         assert_eq!(paged["result"]["tools"], response["result"]["tools"]);
+    }
+
+    const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+    const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+    const RUN_GATE_CALL: &str =
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_gate"}}"#;
+
+    #[test]
+    fn run_by_shapes_the_instructions_and_the_list_and_an_unreadable_config_gives_the_default() {
+        let broken: ConfigSnapshot = Err("invalid .delivery.toml".to_string());
+        for (snapshot, run_by) in [
+            (config(GateRunBy::Host), GateRunBy::Host),
+            (config(GateRunBy::Agent), GateRunBy::Agent),
+            (broken, GateRunBy::Agent),
+        ] {
+            let list = run_with(TOOLS_LIST, std::slice::from_ref(&snapshot));
+            let mut expected = definitions();
+            expected.retain(|tool| run_by == GateRunBy::Agent || tool["name"] != "run_gate");
+            assert_eq!(
+                list.response.unwrap_or_default()["result"]["tools"],
+                Value::Array(expected)
+            );
+            let init = run_with(INITIALIZE, std::slice::from_ref(&snapshot));
+            assert_eq!(
+                init.response.unwrap_or_default()["result"]["instructions"],
+                workflow_text(run_by)
+            );
+        }
+    }
+
+    #[test]
+    fn the_config_is_read_by_initialize_tools_list_and_the_gate_call_and_by_no_delegated_tool() {
+        let agent = [config(GateRunBy::Agent)];
+        let call = |name: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"{name}"}}}}"#
+            )
+        };
+        for name in ["board", "list_ready_items", "check"] {
+            let outcome = run_with(&call(name), &agent);
+            assert_eq!((outcome.calls.len(), outcome.loads), (1, 0), "{name}");
+        }
+        let shown = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"show_item","arguments":{"id":"A"}}}"#;
+        assert_eq!(run_with(shown, &agent).loads, 0);
+        for (line, loads) in [
+            (INITIALIZE, 1),
+            (TOOLS_LIST, 1),
+            // The policy check and the execution share the one read.
+            (RUN_GATE_CALL, 1),
+            (r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#, 0),
+            (
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                0,
+            ),
+            (r#"{"jsonrpc":"2.0","id":5,"method":"nope"}"#, 0),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{}}"#,
+                0,
+            ),
+        ] {
+            assert_eq!(run_with(line, &agent).loads, loads, "{line}");
+        }
+    }
+
+    #[test]
+    fn run_by_host_refuses_a_run_gate_call_naming_the_key_without_executing_it() {
+        for params in [
+            r#"{"name":"run_gate"}"#,
+            r#"{"name":"run_gate","arguments":{"bse":"main"}}"#,
+        ] {
+            let line =
+                format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{params}}}"#);
+            let outcome = run_with(&line, &[config(GateRunBy::Host)]);
+            assert!(outcome.calls.is_empty(), "{params}");
+            let response = outcome.response.unwrap_or_default();
+            assert!(response.get("error").is_none(), "{response}");
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            let message = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(message.contains("[gate] run_by"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_config_never_lets_run_gate_run() {
+        let broken: ConfigSnapshot = Err("invalid `.delivery.toml`: bad run_by".to_string());
+        let outcome = run_with(RUN_GATE_CALL, &[broken]);
+        assert!(outcome.calls.is_empty());
+        let response = outcome.response.unwrap_or_default();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["error"],
+            "invalid `.delivery.toml`: bad run_by"
+        );
+    }
+
+    /// The policy checked is the config the call executes with: a config that changes between
+    /// two reads cannot make a call run under a policy it was not checked against.
+    #[test]
+    fn the_call_executes_with_the_snapshot_its_policy_was_checked_against() {
+        let flipping = [config(GateRunBy::Agent), config(GateRunBy::Host)];
+        let outcome = run_with(RUN_GATE_CALL, &flipping);
+        assert_eq!(outcome.loads, 1);
+        assert_eq!(outcome.snapshots, [config(GateRunBy::Agent)]);
     }
 
     #[test]
@@ -504,12 +696,13 @@ mod tests {
 
     #[test]
     fn a_failed_report_is_a_result_with_is_error_not_a_protocol_error() {
-        let mut exec = |_: ToolCall| ToolOutput {
+        let mut load = || config(GateRunBy::Agent);
+        let mut exec = |_: ToolCall, _: &mut CallConfig<'_>| ToolOutput {
             payload: json!({ "passed": false }),
             is_error: true,
         };
         let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_gate"}}"#;
-        let response = handle_line(line, &mut exec).unwrap_or_default();
+        let response = handle_line(line, &mut load, &mut exec).unwrap_or_default();
         assert!(response.get("error").is_none());
         assert_eq!(response["result"]["isError"], true);
         assert_eq!(

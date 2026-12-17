@@ -3,6 +3,7 @@
 //! Everything here is pure. Arguments are parsed into a typed [`ToolCall`] before anything
 //! touches the repository, so an invalid call can never reach `kalibr-core`.
 
+use kalibr_core::config::GateRunBy;
 use kalibr_core::review::{ReviewIssue, ReviewVerdict};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,7 +124,7 @@ pub fn parse_call(name: &str, arguments: Value) -> Result<ToolCall, CallError> {
         "board" => args::<NoArgs>(arguments).map(|_| ToolCall::Board),
         "show_item" => args(arguments).map(ToolCall::ShowItem),
         "check" => args::<NoArgs>(arguments).map(|_| ToolCall::Check),
-        "run_gate" => args(arguments).map(ToolCall::RunGate),
+        RUN_GATE => args(arguments).map(ToolCall::RunGate),
         "review_status" => args(arguments).map(ToolCall::ReviewStatus),
         "review_record" => args(arguments).map(ToolCall::ReviewRecord),
         "finish_item" => args(arguments).map(ToolCall::FinishItem),
@@ -164,7 +165,20 @@ fn tool(name: &str, description: &str, input_schema: Value, read_only: bool) -> 
     })
 }
 
-/// The `tools/list` payload, in a fixed order.
+/// The tool that runs the gate: withdrawn when `[gate] run_by = "host"`.
+pub const RUN_GATE: &str = "run_gate";
+
+/// The `tools/list` payload under `run_by`: every tool, minus [`RUN_GATE`] when the host runs
+/// the gate.
+pub fn listed_tools(run_by: GateRunBy) -> Vec<Value> {
+    let mut tools = definitions();
+    if run_by == GateRunBy::Host {
+        tools.retain(|tool| tool["name"] != RUN_GATE);
+    }
+    tools
+}
+
+/// The full registry, in a fixed order.
 pub fn definitions() -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let base = json!({

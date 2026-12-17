@@ -2,6 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::{GateRunBy, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::git::refuse_symlink_file;
 use crate::markdown::{is_closing_fence, parse_opening_fence};
@@ -10,23 +11,40 @@ pub const AGENTS_FILE_NAME: &str = "AGENTS.md";
 pub const AGENTS_START_MARKER: &str = "<!-- kalibr:start -->";
 pub const AGENTS_END_MARKER: &str = "<!-- kalibr:end -->";
 
-/// The one normative agent workflow text. The binary serves it everywhere: `config --json`
-/// (`data.workflow`), MCP `initialize` `instructions` and the `init --agents` section; adapters
-/// read it from there and keep no copy.
-pub const WORKFLOW_TEXT: &str = concat!(
+const WORKFLOW_HEAD: &str = concat!(
     "## Delivery workflow (kalibr)\n",
     "\n",
     "- Pick work with `kalibr ready`; read its spec with `kalibr show <ID>`.\n",
     "- Implement on a branch and do NOT commit.\n",
-    "- Run `kalibr gate` until it passes.\n",
+);
+
+/// The gate rule when `[gate] run_by = "agent"` (the default).
+const GATE_LINE_AGENT: &str = "- Run `kalibr gate` until it passes.\n";
+
+/// The gate rule when `[gate] run_by = "host"`.
+const GATE_LINE_HOST: &str = "- Do NOT run `kalibr gate`: the host runs the gate once, in `kalibr finish`. Run only the checks your repository's instructions name for your change.\n";
+
+const WORKFLOW_TAIL: &str = concat!(
     "- Review: ask `kalibr review status`; only `not_required` and `approved` let `finish` proceed. Waiving a required review (`finish --waive-review`) is the host's decision, never the agent's.\n",
     "- Any other status: `required` / `stale`: get the review the policy asks for and record it with `kalibr review record`. `blocked`: a `fix_before_merge` verdict means fix, then the changed diff needs a new review; a `block` verdict means stop and hand back to the host. `same_family_violation` / `unknown_family` / `ambiguous_family`: the implementer, the reviewer or the `[review.families]` table may be at fault; follow the status message or hand back to the host.\n",
     "- Delivery is done by the host with `kalibr finish <ID> -m \"<conventional commit>\"` (one commit; never commit or merge by hand).",
 );
 
+/// The one normative agent workflow text; only its gate rule depends on `[gate] run_by`. The
+/// binary serves it everywhere: `config --json` (`data.workflow`), MCP `initialize`
+/// `instructions` and the `init --agents` section; adapters read it from there and keep no copy.
+pub fn workflow_text(run_by: GateRunBy) -> String {
+    let gate_line = match run_by {
+        GateRunBy::Agent => GATE_LINE_AGENT,
+        GateRunBy::Host => GATE_LINE_HOST,
+    };
+    format!("{WORKFLOW_HEAD}{gate_line}{WORKFLOW_TAIL}")
+}
+
 /// Marker-delimited agent workflow block written by `kalibr init --agents`.
-pub fn kalibr_agents_section() -> String {
-    format!("{AGENTS_START_MARKER}\n{WORKFLOW_TEXT}\n{AGENTS_END_MARKER}")
+pub fn kalibr_agents_section(run_by: GateRunBy) -> String {
+    let workflow = workflow_text(run_by);
+    format!("{AGENTS_START_MARKER}\n{workflow}\n{AGENTS_END_MARKER}")
 }
 
 struct MarkerSpan {
@@ -86,8 +104,8 @@ fn find_standalone_markers(path: &Path, text: &str) -> Result<(Vec<MarkerSpan>, 
 /// Pure transformation for `AGENTS.md`: inserts or replaces the standalone marker-delimited
 /// kalibr section outside fenced code blocks without touching any bytes outside the markers,
 /// preserving CRLF line endings when present.
-pub fn render_agents_md(path: &Path, existing: Option<&str>) -> Result<String> {
-    let base_section = kalibr_agents_section();
+pub fn render_agents_md(path: &Path, existing: Option<&str>, run_by: GateRunBy) -> Result<String> {
+    let base_section = kalibr_agents_section(run_by);
     let base_section = base_section.as_str();
     let Some(text) = existing else {
         return Ok(format!("{base_section}\n"));
@@ -129,16 +147,23 @@ pub fn render_agents_md(path: &Path, existing: Option<&str>) -> Result<String> {
     }
 }
 
-/// Create or idempotently update `AGENTS.md` in `repo_root` with the kalibr workflow section.
+/// Create or idempotently update `AGENTS.md` in `repo_root` with the kalibr workflow section for
+/// the repository's `[gate] run_by` (the default when it has no `.delivery.toml` yet; an invalid
+/// one is an error).
 pub fn upsert_agents_md(repo_root: &Path) -> Result<PathBuf> {
     let path = repo_root.join(AGENTS_FILE_NAME);
     refuse_symlink_file(&path)?;
+    let run_by = match ProjectConfig::load(repo_root) {
+        Ok(config) => config.gate_run_by(),
+        Err(Error::ConfigNotFound { .. }) => GateRunBy::default(),
+        Err(err) => return Err(err),
+    };
     let existing = match fs::read_to_string(&path) {
         Ok(content) => Some(content),
         Err(err) if err.kind() == ErrorKind::NotFound => None,
         Err(source) => return Err(Error::ReadFile { path, source }),
     };
-    let rendered = render_agents_md(&path, existing.as_deref())?;
+    let rendered = render_agents_md(&path, existing.as_deref(), run_by)?;
     fs::write(&path, rendered).map_err(|source| Error::WriteFile {
         path: path.clone(),
         source,

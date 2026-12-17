@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use serde_json::{Value, json};
 
 use crate::common::{
-    TempRepo, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout, kalibr, kalibr_command, parse_json,
-    toml_quote,
+    TempRepo, gate_cmd_exit, gate_cmd_seq, gate_cmd_stderr, gate_cmd_stdout, kalibr,
+    kalibr_command, parse_json, toml_quote,
 };
 
 const ID: &str = "FEAT-1";
@@ -225,6 +225,62 @@ fn workflow_text_is_identical_in_config_json_mcp_instructions_and_init_agents() 
         agents,
         format!("<!-- kalibr:start -->\n{workflow}\n<!-- kalibr:end -->\n")
     );
+}
+
+/// `.delivery.toml` with a passing gate and the given `[gate] run_by` line.
+fn run_by_config(run_by_line: &str) -> String {
+    format!(
+        "[gate]\ncommand = {}\n{run_by_line}\n",
+        toml_quote(&gate_cmd_exit(0))
+    )
+}
+
+fn lists_run_gate(session: &mut Session) -> bool {
+    let list = session.request("tools/list", json!({}));
+    list["result"]["tools"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .any(|tool| tool["name"] == "run_gate")
+}
+
+/// One running server follows `.delivery.toml`: when `[gate] run_by` switches from the default to
+/// `"host"`, `tools/list` stops offering `run_gate`, a call is refused naming the key, and the
+/// instructions are the host workflow text `config --json` serves.
+#[test]
+fn a_running_server_follows_gate_run_by_in_delivery_toml() {
+    let repo = TempRepo::new();
+    repo.write_config(&run_by_config(""));
+    let mut session = Session::start(&repo);
+
+    let init = session.initialize();
+    let agent_workflow =
+        parse_json(&kalibr(&repo, &["--json", "config"]))["data"]["workflow"].clone();
+    assert_eq!(init["result"]["instructions"], agent_workflow, "{init}");
+    assert!(lists_run_gate(&mut session));
+    let gate = session.call("run_gate", json!({}));
+    assert_eq!(payload(&gate)["passed"], true, "{gate}");
+
+    repo.write_config(&run_by_config("run_by = \"host\""));
+    let config = parse_json(&kalibr(&repo, &["--json", "config"]));
+    assert_eq!(config["data"]["gate"]["run_by"], "host", "{config}");
+    assert_ne!(config["data"]["workflow"], agent_workflow);
+
+    assert!(!lists_run_gate(&mut session));
+    let refused = session.call("run_gate", json!({}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        payload(&refused)["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("[gate] run_by")),
+        "{refused}"
+    );
+    let init = session.initialize();
+    assert_eq!(
+        init["result"]["instructions"], config["data"]["workflow"],
+        "{init}"
+    );
+    session.finish();
 }
 
 #[test]

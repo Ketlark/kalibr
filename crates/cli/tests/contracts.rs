@@ -345,8 +345,9 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
     let Some(gate_val) = obj.get("gate") else {
         return Err(breaking_change("missing `config.data.gate`"));
     };
-    let gate = check_exact_keys("config.data.gate", gate_val, &["command"])?;
+    let gate = check_exact_keys("config.data.gate", gate_val, &["command", "run_by"])?;
     require_str("config.data.gate", gate, "command")?;
+    require_str("config.data.gate", gate, "run_by")?;
 
     let Some(commit_val) = obj.get("commit") else {
         return Err(breaking_change("missing `config.data.commit`"));
@@ -1765,7 +1766,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "finish_mode": "merge",
             "metrics_file": ".kalibr/deliveries.jsonl",
             "workflow": "text",
-            "gate": { "command": "exit 0" },
+            "gate": { "command": "exit 0", "run_by": "agent" },
             "commit": { "message_check": null },
             "review": { "cross_family": true }
         }

@@ -366,7 +366,7 @@ fn help_documents_json_refusal_semantics_and_where_model_families_are_declared()
 }
 
 /// The instruction-bearing surfaces point at the workflow text the binary serves; none restates
-/// a review rule (it lives once, in `kalibr_core::config::WORKFLOW_TEXT`). Each listed file must
+/// a review rule (it lives once, in `kalibr_core::config::workflow_text`). Each listed file must
 /// exist and be readable: a moved file fails here instead of silently leaving the guard empty.
 #[test]
 fn instruction_surfaces_restate_no_review_rule() {

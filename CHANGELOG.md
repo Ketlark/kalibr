@@ -9,6 +9,9 @@ does starts with **BREAKING**.
 
 ## [Unreleased]
 
+### Added
+- **A repository can declare that the host runs the gate (`[gate] run_by = "host"`)**: `run_by` is `"agent"` (the default, today's behaviour) or `"host"`; any other value makes `.delivery.toml` invalid with the key named. With `"host"`, the workflow text the binary serves (`config --json` `data.workflow`, MCP `initialize` `instructions`) replaces "Run `kalibr gate` until it passes" with a rule telling agents not to run the gate, to run the checks their repository's instructions name, and that the host runs the gate in `kalibr finish`; MCP `tools/list` omits `run_gate` and a `tools/call run_gate` is refused with an error naming `[gate] run_by`. `kalibr gate` and `kalibr finish` are unchanged. `config --json` gains `gate.run_by`; `schema_version` stays 2 (an added key). `init --agents` (and `upsert_agents_md`) write the text for the repository's value. The MCP server reads `.delivery.toml` for `initialize` and `tools/list`, and `run_gate`'s policy check and execution use one snapshot of it; an unreadable config never lets `run_gate` run.
+
 ## [0.3.0] - 2026-12-16
 
 ### Changed

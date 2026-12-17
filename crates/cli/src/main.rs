@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use kalibr_core::config::{ProjectConfig, WORKFLOW_TEXT, upsert_agents_md};
+use kalibr_core::config::{ProjectConfig, upsert_agents_md, workflow_text};
 use kalibr_core::error::Error;
 use kalibr_core::finish::FinishRequest;
 use kalibr_core::metrics::{DEFAULT_RETRO_DAYS, DEFAULT_STATS_DAYS};
@@ -155,7 +155,7 @@ configuration, not a repository)."
 struct ConfigData<'a> {
     #[serde(flatten)]
     config: &'a ProjectConfig,
-    workflow: &'static str,
+    workflow: String,
 }
 
 #[derive(Debug)]
@@ -325,7 +325,7 @@ fn run(cli: &Cli) -> std::result::Result<ExitCode, CliError> {
             if cli.json {
                 write_json(&Envelope::ok(&ConfigData {
                     config: &cfg,
-                    workflow: WORKFLOW_TEXT,
+                    workflow: workflow_text(cfg.gate_run_by()),
                 }));
             } else {
                 write_line(&format!(

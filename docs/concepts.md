@@ -48,6 +48,7 @@ finish_mode    = "merge"                # "merge" (solo, local) | "pr" (team, re
 
 [gate]
 command = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -- --include-ignored"
+run_by = "agent"                        # optional; "host": agents are told not to run the gate, `finish` runs it
 
 [commit]                                # optional
 message_check = "npx commitlint"        # reads the exact delivery message on stdin; non-zero refuses

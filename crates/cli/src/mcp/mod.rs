@@ -13,23 +13,29 @@ mod tools;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use self::exec::{ToolOutput, execute};
+use self::exec::{CallConfig, ConfigSnapshot, ToolOutput, execute, load_config};
 use self::tools::ToolCall;
 
 /// Serve the repository at `repo` on the process's stdin/stdout until stdin closes.
 pub fn serve(repo: &Path) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    run(stdin.lock(), stdout.lock(), |call| execute(repo, call))
+    run(
+        stdin.lock(),
+        stdout.lock(),
+        || load_config(repo),
+        |call, config| execute(repo, call, config),
+    )
 }
 
 /// The loop, over any reader and writer. A message is never able to end the session: only
 /// EOF or an I/O failure does.
-fn run<R, W, F>(mut input: R, mut output: W, mut exec: F) -> io::Result<()>
+fn run<R, W, L, F>(mut input: R, mut output: W, mut load: L, mut exec: F) -> io::Result<()>
 where
     R: BufRead,
     W: Write,
-    F: FnMut(ToolCall) -> ToolOutput,
+    L: FnMut() -> ConfigSnapshot,
+    F: FnMut(ToolCall, &mut CallConfig<'_>) -> ToolOutput,
 {
     let mut raw = Vec::new();
     loop {
@@ -39,7 +45,7 @@ where
         }
         let response = match std::str::from_utf8(&raw) {
             Ok(line) if line.trim().is_empty() => continue,
-            Ok(line) => rpc::handle_line(line.trim(), &mut exec),
+            Ok(line) => rpc::handle_line(line.trim(), &mut load, &mut exec),
             // Not UTF-8, so not JSON: the same parse error as any other malformed line.
             Err(err) => Some(rpc::parse_error(&err.to_string())),
         };
@@ -55,17 +61,19 @@ where
 mod tests {
     use std::io::Cursor;
 
+    use kalibr_core::config::ProjectConfig;
     use serde_json::{Value, json};
 
     use super::*;
 
     fn session(input: &[u8]) -> Vec<Value> {
         let mut out = Vec::new();
-        let exec = |_: ToolCall| ToolOutput {
+        let exec = |_: ToolCall, _: &mut CallConfig<'_>| ToolOutput {
             payload: json!({}),
             is_error: false,
         };
-        assert!(run(Cursor::new(input.to_vec()), &mut out, exec).is_ok());
+        let load = || Ok(ProjectConfig::default());
+        assert!(run(Cursor::new(input.to_vec()), &mut out, load, exec).is_ok());
         String::from_utf8_lossy(&out)
             .lines()
             .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}")))
@@ -111,9 +119,10 @@ mod tests {
                 Ok(())
             }
         }
-        let exec = |_: ToolCall| ToolOutput::error("unused");
+        let exec = |_: ToolCall, _: &mut CallConfig<'_>| ToolOutput::error("unused");
+        let load = || Ok(ProjectConfig::default());
         let input = Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec());
-        let result = run(input, Broken, exec);
+        let result = run(input, Broken, load, exec);
         assert_eq!(
             result.err().map(|e| e.kind()),
             Some(io::ErrorKind::BrokenPipe)
