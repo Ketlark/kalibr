@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::config::FinishMode;
+use crate::config::{BehindBase, FinishMode};
 use crate::gate::run_shell_with_stdin;
 use crate::git::read_git_blobs;
 use crate::review::{ReviewReport, ReviewStatus, WorkTreeSnapshot, check_impl_attribution};
@@ -84,8 +84,10 @@ impl Run {
         self.item_path = portable_path(&item.path);
         self.board = Some(board);
         self.check_item_file()?;
+        let mut behind = false;
 
-        // finish never rewrites history: the base must already be part of this branch.
+        // finish never rewrites history: the base must already be part of this branch, except
+        // for `catch_up`, which fast-forwards a branch that has no commit of its own.
         let ancestry = self.git(&[
             "merge-base",
             "--is-ancestor",
@@ -95,13 +97,16 @@ impl Run {
         match ancestry.code {
             Some(0) => {}
             Some(1) => {
-                let why = format!(
-                    "`{}` does not contain `{}` ({}): the base moved ahead of this branch",
-                    short(&self.head_ref),
-                    short(&self.base_ref),
-                    self.base_oid
-                );
-                return Err(Failure::new(R::BehindBase, why));
+                if !self.fast_forwardable()? {
+                    let why = format!(
+                        "`{}` does not contain `{}` ({}): the base moved ahead of this branch",
+                        short(&self.head_ref),
+                        short(&self.base_ref),
+                        self.base_oid
+                    );
+                    return Err(Failure::new(R::BehindBase, why));
+                }
+                behind = true;
             }
             _ => return Err(Failure::new(R::GitError, ancestry.diagnostic())),
         }
@@ -111,16 +116,54 @@ impl Run {
             self.check_base_worktree()?;
         }
         self.capture_candidate()?;
+        if behind {
+            self.catch_up()?;
+            if let Some(catch_up) = self.catch_up.as_ref().filter(|_| self.dry_run) {
+                return Ok(self.catch_up_dry_detail(catch_up));
+            }
+        }
         self.check_item_paths()?;
         let review = self.review_for_message_and_waiver()?;
+        // A receipt that no longer matches a caught-up lot is refused before the gate is spent.
+        if self.catch_up.is_some()
+            && self.waiver.is_none()
+            && let Some(report) = review.as_ref()
+        {
+            self.review_status = Some(report.status);
+            if let Some(failure) = self.unsatisfied_review(report) {
+                return Err(failure);
+            }
+        }
         self.check_message(review.as_ref())?;
-        Ok(format!(
+        let mut detail = format!(
             "branch `{}` at {} contains `{}`; the delivery commit changes {} path(s)",
             short(&self.head_ref),
             self.head_oid,
             short(&self.base_ref),
             self.commit_paths.len()
-        ))
+        );
+        if let Some(catch_up) = &self.catch_up {
+            detail.push_str(&format!(" (caught up from {})", catch_up.from));
+        }
+        Ok(detail)
+    }
+
+    /// `catch_up` only: the branch is strictly behind the base, i.e. it has no commit of its own.
+    fn fast_forwardable(&self) -> Result<bool, Failure> {
+        if self.config.finish.behind_base != BehindBase::CatchUp {
+            return Ok(false);
+        }
+        let run = self.git(&[
+            "merge-base",
+            "--is-ancestor",
+            &self.head_oid,
+            &self.base_oid,
+        ])?;
+        match run.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(Failure::new(R::GitError, run.diagnostic())),
+        }
     }
 
     /// `merge`, base checked out in another worktree: that worktree must already be clean, so
@@ -196,7 +239,10 @@ impl Run {
     /// message check (the trailers come from the review) or a waiver, which must find a
     /// required review without a receipt.
     fn review_for_message_and_waiver(&self) -> Result<Option<ReviewReport>, Failure> {
-        if self.waiver.is_none() && self.config.commit.message_check.is_none() {
+        if self.waiver.is_none()
+            && self.config.commit.message_check.is_none()
+            && self.catch_up.is_none()
+        {
             return Ok(None);
         }
         let Some(candidate) = self.candidate.as_ref() else {
@@ -374,7 +420,7 @@ impl Run {
     /// Snapshot the working tree: the candidate the gate, the review and the commit must agree
     /// on. Refuses what `git add -A` would not commit faithfully, and pins the tree and the
     /// paths of the delivery commit.
-    fn capture_candidate(&mut self) -> Result<(), Failure> {
+    pub(super) fn capture_candidate(&mut self) -> Result<(), Failure> {
         let git = |e: crate::error::Error| Failure::git(&e);
         let candidate = WorkTreeSnapshot::capture(&self.top, &self.paths).map_err(git)?;
 

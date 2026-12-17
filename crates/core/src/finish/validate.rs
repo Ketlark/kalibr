@@ -358,6 +358,15 @@ pub(super) const fn default_hint(reason: FailureReason) -> &'static str {
         R::BehindBase => {
             "git rebase <base>, re-run the gate and the review, then finish again; finish never rewrites history. Before rebasing, move aside an ignored local file (such as `.env`) that the base now tracks: the rebase overwrites it"
         }
+        R::CatchUpConflict => {
+            "the lot and the base touch the same path: update the lot by hand (commit it and rebase onto the base, or move your change aside), re-run the gate and the review, then finish again; nothing was changed"
+        }
+        R::CatchUpRefused => {
+            "the base changed `.delivery.toml` or the open work item: update the lot against it by hand (commit and rebase, or recreate the lot on the new base), then finish again; nothing was changed"
+        }
+        R::CatchUpFailed => {
+            "see the state named in the message: nothing was committed; look at `git status` and `git log -1`, then finish again"
+        }
         R::RemoteUnavailable => {
             "add the remote (git remote add <name> <url>) or set `branch.<name>.remote`, then finish again"
         }

@@ -18,8 +18,10 @@
 //! - finish never rewrites history: the base must already be an ancestor of `HEAD`. States it
 //!   does not handle are refused in `PreFlight`, never emulated.
 
+mod catchup;
 mod integrate;
 mod preflight;
+mod queue;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -29,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::config::{CONFIG_FILE_NAME, FinishMode, ProjectConfig};
+use crate::config::{BehindBase, CONFIG_FILE_NAME, FinishMode, ProjectConfig};
 use crate::error::{Error, Result};
 use crate::gate::{CommandReport, GateOutput, GateReport};
 use crate::git::{GitPaths, REVIEW_WAIVED_TRAILER, check_trailer_config, open_worktree};
@@ -139,6 +141,16 @@ pub enum FailureReason {
     /// The work item declares `paths` and a changed path matches none of them.
     PathOutsideItem,
     BehindBase,
+    /// `behind_base = "catch_up"`: the lot and the base touch the same path (or Git refuses the
+    /// fast-forward); nothing was changed.
+    CatchUpConflict,
+    /// `behind_base = "catch_up"`: the base changed `.delivery.toml` or the open work item's
+    /// file, which this finish already loaded, or a path cannot be inspected; nothing was
+    /// changed.
+    CatchUpRefused,
+    /// The fast-forward did not end as proved: `HEAD` is not the pinned base, Git changed the
+    /// index without moving it, or the lot's effective delta drifted; the report names the state.
+    CatchUpFailed,
     RemoteUnavailable,
     /// `[commit].message_check` exited non-zero (or could not run) on the delivery message.
     MessageRejected,
@@ -230,6 +242,24 @@ pub struct FinishReport {
     /// Sorted, `/`-separated paths the delivery commit changes relative to the old `HEAD`
     /// (the work-item file included); empty until `pre_flight` computed them.
     pub commit_paths: Vec<String>,
+    /// Milliseconds spent waiting for the per-repository finish lock; `null` unless
+    /// `[finish] behind_base = "catch_up"` and the run is a real one.
+    pub queue_wait_ms: Option<u64>,
+    /// Dry run with `catch_up` only: whether another finish held the lock when probed.
+    pub queue_busy: Option<bool>,
+    /// The catch-up the run needed, `null` when the base was already contained.
+    pub catch_up: Option<CatchUpReport>,
+}
+
+/// A fast-forward of the lot to the base: planned (dry run) or done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CatchUpReport {
+    /// The branch tip before the catch-up.
+    pub from: String,
+    /// The pinned base oid the branch moves to.
+    pub to: String,
+    /// `true` once the fast-forward was applied and verified; `false` in a dry run or refusal.
+    pub applied: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -267,7 +297,25 @@ pub fn finish(
         });
     }
     let (top, paths) = open_worktree(repo_root)?;
-    Ok(Run::new(top, paths, config, request, gate_output).run())
+    // `catch_up` serializes the finishes of the repository: the lock is held until the run is
+    // over. The default `refuse` never touches the filesystem for it.
+    let queue = match config.finish.behind_base {
+        BehindBase::CatchUp => Some(queue::acquire(&paths.common_dir, request.dry_run)?),
+        BehindBase::Refuse => None,
+    };
+    let mut run = Run::new(top, paths, config, request, gate_output);
+    if let Some(queue) = &queue {
+        (run.queue_wait_ms, run.queue_busy) = (queue.wait_ms, queue.busy);
+    }
+    Ok(run.run())
+}
+
+/// The hint of a refusal after an applied catch-up and before any delivery commit: it is built
+/// from the state, which no reason-specific hint knows ("nothing was changed" would be false).
+fn after_catch_up_hint(base_oid: &str) -> String {
+    format!(
+        "the branch was fast-forwarded to {base_oid}; the lot is uncommitted in the working tree; nothing was committed. Fix the cause named in the message, then finish again: the next run starts from this state."
+    )
 }
 
 /// The detail of a step that succeeded.
@@ -313,6 +361,9 @@ struct Run {
     gate: Option<GateReport>,
     commit: Option<String>,
     integration: Option<Integration>,
+    queue_wait_ms: Option<u64>,
+    queue_busy: Option<bool>,
+    catch_up: Option<CatchUpReport>,
     steps: Vec<StepReport>,
 }
 
@@ -356,6 +407,9 @@ impl Run {
             gate: None,
             commit: None,
             integration: None,
+            queue_wait_ms: None,
+            queue_busy: None,
+            catch_up: None,
             steps: Vec::new(),
         }
     }
@@ -366,7 +420,7 @@ impl Run {
         for step in FinishStep::ALL {
             let (status, detail) = if failure.is_some() {
                 (StepStatus::NotRun, None)
-            } else if self.dry_run && !step.runs_in_dry_run() {
+            } else if self.dry_run && (!step.runs_in_dry_run() || self.review_is_planned(step)) {
                 (StepStatus::Planned, Some(self.plan(step)))
             } else {
                 match self.execute(step) {
@@ -397,6 +451,12 @@ impl Run {
         }
     }
 
+    /// A dry run that plans a catch-up cannot judge the review: the old snapshot against the
+    /// advanced base is not the lot a real run reviews.
+    fn review_is_planned(&self, step: FinishStep) -> bool {
+        step == FinishStep::ReviewCheck && self.catch_up.is_some()
+    }
+
     /// What a dry run reports for a step it does not execute.
     fn plan(&self, step: FinishStep) -> String {
         let mut trailer = format!("{}: {}", self.config.trailer, self.work_item);
@@ -413,6 +473,10 @@ impl Run {
                 "`git add -A`, `git rm` the item, then `git commit` {} path(s) with `{trailer}`",
                 self.commit_paths.len()
             ),
+            (FinishStep::ReviewCheck, _) => {
+                "the review of the caught-up lot is judged in a real run, after the fast-forward"
+                    .to_string()
+            }
             (FinishStep::Integrate, FinishMode::Merge) => {
                 format!(
                     "fast-forward `{}` to the delivery commit",
@@ -432,6 +496,13 @@ impl Run {
     fn into_report(self, failure: Option<(FinishStep, Failure)>) -> FinishReport {
         let mode = self.config.finish_mode.clone();
         let commit = self.commit.clone().unwrap_or_default();
+        // The base the branch was fast-forwarded to, while no delivery commit exists: from then
+        // on the integration hints say the true state.
+        let fast_forwarded = self
+            .catch_up
+            .as_ref()
+            .filter(|catch_up| catch_up.applied && self.commit.is_none())
+            .map(|catch_up| catch_up.to.as_str());
         let message = match (&failure, self.dry_run, &mode) {
             (Some((_, f)), _, _) => f.message.clone(),
             (None, true, _) => format!(
@@ -470,13 +541,18 @@ impl Run {
             review_status: self.review_status,
             review_waived: self.review_waived,
             message,
-            recovery_hint: failure
-                .map(|(_, f)| f.hint.unwrap_or_else(|| default_hint(f.reason).to_string())),
+            recovery_hint: failure.map(|(_, f)| match fast_forwarded {
+                Some(to) => after_catch_up_hint(to),
+                None => f.hint.unwrap_or_else(|| default_hint(f.reason).to_string()),
+            }),
             gate: self.gate,
             message_check: self.message_check,
             commit: if self.dry_run { None } else { self.commit },
             integration: self.integration,
             commit_paths: self.commit_paths,
+            queue_wait_ms: self.queue_wait_ms,
+            queue_busy: self.queue_busy,
+            catch_up: self.catch_up,
         }
     }
 }

@@ -265,6 +265,11 @@ impl WorkTreeSnapshot {
         self.diff_raw(&self.alternates, commit, &self.tree)
     }
 
+    /// The same raw listing between two commits or trees of the repository.
+    pub fn diff_raw_between(&self, from: &str, to: &str) -> Result<Vec<u8>> {
+        self.diff_raw(&self.alternates, from, to)
+    }
+
     fn diff_raw(&self, alternates: &str, from: &str, to: &str) -> Result<Vec<u8>> {
         let args = [
             "diff-tree",

@@ -9,7 +9,7 @@ One small synchronous Rust binary, with a versioned JSON contract that any agent
 
 [![CI](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml/badge.svg)](https://github.com/Ketlark/kalibr/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#license)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [![Release v0.3.0](https://img.shields.io/badge/release-v0.3.0-blue.svg)](CHANGELOG.md)
 [![JSON schema v2](https://img.shields.io/badge/json-schema__version%202-green.svg)](docs/architecture.md#4-json-wire-contract---json)
 
@@ -68,7 +68,7 @@ Installs `kalibr` and `kalibr-update` into `$CARGO_HOME/bin` (default `~/.cargo/
 
 ### From source (`cargo install`)
 
-Requires Rust **1.88+** and Git on `PATH`:
+Requires Rust **1.89+** and Git on `PATH`:
 
 ```sh
 cargo install --git https://github.com/Ketlark/kalibr kalibr

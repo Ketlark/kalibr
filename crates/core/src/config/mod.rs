@@ -52,6 +52,26 @@ pub struct CommitConfig {
     pub message_check: Option<String>,
 }
 
+/// `[finish] behind_base`: what `finish` does when the base moved ahead of the branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BehindBase {
+    /// Refuse with `behind_base` (default): finish never moves the branch.
+    #[default]
+    Refuse,
+    /// Serialize finishes per repository and fast-forward a lot that has no commit of its own
+    /// to the base before the gate.
+    CatchUp,
+}
+
+/// `[finish]`: how finish treats a base that moved ahead of the branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishConfig {
+    #[serde(default)]
+    pub behind_base: BehindBase,
+}
+
 /// `[review.families]`: family name -> lowercase token prefixes. kalibr ships no model names;
 /// the repository names its families.
 pub type FamilyTable = BTreeMap<String, Vec<String>>;
@@ -219,6 +239,8 @@ pub struct ProjectConfig {
     #[serde(default)]
     pub commit: CommitConfig,
     #[serde(default)]
+    pub finish: FinishConfig,
+    #[serde(default)]
     pub review: ReviewConfig,
 }
 
@@ -232,6 +254,7 @@ impl Default for ProjectConfig {
             metrics_file: default_metrics_file(),
             gate: None,
             commit: CommitConfig::default(),
+            finish: FinishConfig::default(),
             review: ReviewConfig::default(),
         }
     }

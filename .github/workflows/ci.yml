@@ -103,15 +103,15 @@ jobs:
           "$RUNNER_TEMP/kalibr" check --since "$AUDIT_BASE"
 
   msrv:
-    name: msrv (1.88)
+    name: msrv (1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       # Overrides rust-toolchain.toml so this job really builds with the MSRV.
-      RUSTUP_TOOLCHAIN: "1.88"
+      RUSTUP_TOOLCHAIN: "1.89"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

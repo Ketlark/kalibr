@@ -707,6 +707,36 @@ fn message_check_of(toml: &str) -> Option<String> {
 }
 
 #[test]
+fn finish_behind_base_defaults_to_refuse_and_only_knows_its_two_values() {
+    let behind = |toml: &str| {
+        let toml = format!("[review]\ncross_family = false\n{toml}");
+        load_toml("behind-base", &toml).map(|c| c.finish.behind_base)
+    };
+    assert!(matches!(behind(""), Ok(BehindBase::Refuse)));
+    assert!(matches!(behind("[finish]\n"), Ok(BehindBase::Refuse)));
+    assert!(matches!(
+        behind("[finish]\nbehind_base = \"refuse\"\n"),
+        Ok(BehindBase::Refuse)
+    ));
+    assert!(matches!(
+        behind("[finish]\nbehind_base = \"catch_up\"\n"),
+        Ok(BehindBase::CatchUp)
+    ));
+    // An unknown strategy or key makes the file invalid: it never silently means `refuse`.
+    for bad in [
+        "[finish]\nbehind_base = \"rebase\"\n",
+        "[finish]\nbehind_base = true\n",
+        "[finish]\nbehindbase = \"catch_up\"\n",
+    ] {
+        let result = behind(bad);
+        assert!(
+            matches!(&result, Err(Error::InvalidToml { .. })),
+            "{bad:?} -> {result:?}"
+        );
+    }
+}
+
+#[test]
 fn commit_message_check_is_optional_and_parsed() {
     assert_eq!(message_check_of("base_branch = \"main\"\n"), None);
     assert_eq!(message_check_of("[commit]\n"), None);

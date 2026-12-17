@@ -5,6 +5,8 @@ mod common;
 
 mod check;
 mod finish;
+#[cfg(unix)]
+mod finish_catch_up;
 mod gate;
 mod git_timeout;
 mod invariants;

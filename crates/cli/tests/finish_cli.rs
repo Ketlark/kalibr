@@ -450,3 +450,161 @@ fn a_waiver_that_does_not_apply_or_is_malformed_is_a_computed_pre_flight_refusal
         }
     }
 }
+
+/// `feature_repo` turned into a lot for `behind_base = "catch_up"`: `feature` has no commit of
+/// its own, `main` moved (it changed `docs/shared.md`, and `.delivery.toml` when
+/// `base_edits_config`), and the lot's work is uncommitted.
+#[cfg(unix)]
+fn catch_up_lot(gate: &str, base_edits_config: bool) -> TempRepo {
+    let repo = feature_repo("merge", gate);
+    let config = std::fs::read_to_string(repo.root().join(".delivery.toml")).unwrap_or_default();
+    let config = format!("{config}\n[finish]\nbehind_base = \"catch_up\"\n");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write_config(&config);
+    repo.write("docs/shared.md", "v0\n");
+    repo.commit_all("chore: enable catch_up");
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("docs/shared.md", "the base's\n");
+    if base_edits_config {
+        repo.write(".delivery.toml", &format!("{config}# the base's edit\n"));
+    }
+    repo.commit_all("chore: the base moves");
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.write("docs/f.md", "uncommitted\n");
+    repo
+}
+
+#[cfg(unix)]
+fn pid_is_gone(pid: &str) -> bool {
+    !std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Ends the spawned finish and releases its gate (a polling shell) however the test ends.
+#[cfg(unix)]
+struct Reap {
+    child: std::process::Child,
+    release: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::write(&self.release, "");
+    }
+}
+
+/// Wait (bounded) for `done` to hold.
+#[cfg(unix)]
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 20, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The finish lock is an OS advisory lock: a finish killed while holding it leaves a file that
+/// is not a lock, and the next real finish proceeds. Only a real separate process proves that,
+/// hence this test lives in the CLI tier. The gate polls for a release file, so no `sleep`
+/// outlives the test.
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn a_killed_finish_does_not_block_the_next_real_finish() {
+    let dir = TempDir::new("catch-up-killed");
+    let (started, release, pid) = (
+        dir.path().join("started"),
+        dir.path().join("release"),
+        dir.path().join("pid"),
+    );
+    let gate = format!(
+        "echo $$ > {pid}; touch {started}; while [ ! -e {release} ]; do sleep 0.05; done",
+        pid = pid.display(),
+        started = started.display(),
+        release = release.display()
+    );
+    let repo = catch_up_lot(&gate, false);
+    let dry = ["--json", "finish", "FEAT-1", "-m", MESSAGE, "--dry-run"];
+    // Installed before the first assertion: a panic must not strand the polling gate shell.
+    let mut first = Reap {
+        child: crate::common::kalibr_command(&repo)
+            .args(["--json", "finish", "FEAT-1", "-m", MESSAGE])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}")),
+        release: release.clone(),
+    };
+    wait_until("the finish reached its gate", || started.exists());
+    assert_eq!(envelope(&kalibr(&repo, &dry))["data"]["queue_busy"], true);
+
+    let _ = first.child.kill();
+    let _ = first.child.wait();
+    // The orphaned gate shell ends once released; none is left behind.
+    assert!(std::fs::write(&release, "").is_ok());
+    let gate_pid = std::fs::read_to_string(&pid).unwrap_or_default();
+    wait_until("the orphaned gate ended", || pid_is_gone(gate_pid.trim()));
+
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    let value = envelope(&out);
+    assert_eq!(out.status.code(), Some(0), "{value}");
+    assert_eq!(value["data"]["success"], true, "{value}");
+    assert!(value["data"]["queue_wait_ms"].is_u64(), "{value}");
+}
+
+/// The key of `config --json`, the additive `finish` fields, and the reasons a catch-up can
+/// refuse with: `catch_up_conflict`, `catch_up_refused`, and `catch_up_failed` (a ref lock:
+/// Git writes the index and the files, then cannot move `HEAD`).
+#[cfg(unix)]
+#[test]
+#[ignore = "slow"]
+fn catch_up_key_fields_and_reasons_reach_the_wire() {
+    let repo = catch_up_lot("exit 0", false);
+    let config = kalibr(&repo, &["--json", "config"]);
+    assert_eq!(
+        envelope(&config)["data"]["finish"]["behind_base"],
+        "catch_up"
+    );
+    // A path both touch: a computed refusal with its own reason, exit 1.
+    std::fs::write(repo.root().join("docs/shared.md"), "the lot's\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    if let Err(msg) = check_finish_refusal(&value, "pre_flight", "catch_up_conflict") {
+        panic!("{msg}: {value}");
+    }
+    assert_eq!(value["data"]["catch_up"]["applied"], false);
+
+    std::fs::write(repo.root().join("docs/shared.md"), "v0\n").unwrap_or_else(|e| panic!("{e}"));
+    let out = kalibr(&repo, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    let value = envelope(&out);
+    assert_contract(&value, true, true);
+    assert_eq!(value["data"]["catch_up"]["applied"], true);
+    assert!(value["data"]["queue_wait_ms"].is_u64(), "{value}");
+
+    let refused = catch_up_lot("exit 0", true);
+    let out = kalibr(&refused, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    if let Err(msg) = check_finish_refusal(&value, "pre_flight", "catch_up_refused") {
+        panic!("{msg}: {value}");
+    }
+
+    let locked = catch_up_lot("exit 0", false);
+    std::fs::write(locked.root().join(".git/refs/heads/feature.lock"), "")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let out = kalibr(&locked, &["--json", "finish", "FEAT-1", "-m", MESSAGE]);
+    assert_eq!(out.status.code(), Some(1));
+    let value = envelope(&out);
+    if let Err(msg) = check_finish_refusal(&value, "pre_flight", "catch_up_failed") {
+        panic!("{msg}: {value}");
+    }
+}

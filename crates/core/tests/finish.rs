@@ -19,11 +19,11 @@ use kalibr_core::work_item::{Board, delivered_ids};
 
 use crate::common::{TempDir, TempRepo, gate_cmd_dump_env, git_command, normalize_newlines};
 
-const ID: &str = "FEAT-1";
-const MESSAGE: &str = "feat(core): deliver the feature";
-const ITEM: &str = "docs/work-items/FEAT-1.md";
+pub(crate) const ID: &str = "FEAT-1";
+pub(crate) const MESSAGE: &str = "feat(core): deliver the feature";
+pub(crate) const ITEM: &str = "docs/work-items/FEAT-1.md";
 
-fn config_toml(mode: &str, gate: &str, required_on: &str) -> String {
+pub(crate) fn config_toml(mode: &str, gate: &str, required_on: &str) -> String {
     format!(
         "work_items_dir = \"docs/work-items\"\ntrailer = \"Work-Item\"\nbase_branch = \"main\"\n\
          finish_mode = \"{mode}\"\n\n[gate]\ncommand = \"{gate}\"\n\n\
@@ -32,7 +32,7 @@ fn config_toml(mode: &str, gate: &str, required_on: &str) -> String {
 }
 
 /// `main` with the config, the open item `FEAT-1`, `crates/core/a.rs` and `docs/x.md`.
-fn base_repo(config: &str) -> TempRepo {
+pub(crate) fn base_repo(config: &str) -> TempRepo {
     let repo = TempRepo::new();
     repo.write_config(config);
     repo.write_item(ID, "", "Body\n");
@@ -52,32 +52,36 @@ fn feature_repo(config: &str) -> TempRepo {
     repo
 }
 
-/// `base_repo` (on `main`, in the repository root) plus a linked worktree on `feature`, one
-/// commit ahead. Returns the repository and the feature worktree.
+/// `base_repo` (on `main`, in the repository root) plus a linked worktree on a new branch at
+/// the same commit. Returns the repository and the worktree.
+pub(crate) fn lot_repo(config: &str, branch: &str) -> (TempRepo, PathBuf) {
+    let repo = base_repo(config);
+    let wt = add_lot(&repo, branch);
+    (repo, wt)
+}
+
+pub(crate) fn add_lot(repo: &TempRepo, branch: &str) -> PathBuf {
+    let wt = repo.base().join(format!("{branch}-wt"));
+    repo.git(&["worktree", "add", "-q", "-b", branch, &wt.to_string_lossy()]);
+    wt
+}
+
+/// `lot_repo` with the branch `feature` one commit ahead; `main` is checked out in the root.
 fn linked_repo(gate: &str) -> (TempRepo, PathBuf) {
-    let repo = base_repo(&config_toml("merge", gate, ""));
-    let wt = repo.base().join("feature-wt");
-    repo.git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "feature",
-        &wt.to_string_lossy(),
-    ]);
+    let (repo, wt) = lot_repo(&config_toml("merge", gate, ""), "feature");
     assert!(fs::write(wt.join("docs/f.md"), "feature\n").is_ok());
     repo.commit_all_in(&wt, "feat(core): work on the feature");
     (repo, wt)
 }
 
-fn load_config(root: &Path) -> ProjectConfig {
+pub(crate) fn load_config(root: &Path) -> ProjectConfig {
     match ProjectConfig::load(root) {
         Ok(config) => config,
         Err(err) => panic!("config: {err}"),
     }
 }
 
-fn run_with(
+pub(crate) fn run_with(
     root: &Path,
     config: &ProjectConfig,
     id: &str,
@@ -113,7 +117,7 @@ fn run_attributed(
     }
 }
 
-fn run_in(root: &Path, dry: bool) -> FinishReport {
+pub(crate) fn run_in(root: &Path, dry: bool) -> FinishReport {
     run_with(root, &load_config(root), ID, MESSAGE, dry)
 }
 
@@ -132,11 +136,79 @@ fn statuses(report: &FinishReport) -> Vec<StepStatus> {
     report.steps.iter().map(|s| s.status).collect()
 }
 
-/// What a refused finish must leave alone: every ref, HEAD, the index and the working tree.
-fn state(repo: &TempRepo, dir: &Path) -> String {
+/// What a refused finish must leave alone: every ref, HEAD, the stash, the index and the
+/// working tree. The index is its raw bytes, read before any Git command that could refresh it
+/// (none runs here afterwards either); the working tree is every file read raw, untracked and
+/// ignored ones included, with its type and mode; `.git` is the one thing left out.
+pub(crate) fn state(repo: &TempRepo, dir: &Path) -> String {
+    let index = repo.git_in(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    let index = digest(&fs::read(&index).unwrap_or_else(|e| panic!("index {index}: {e}")));
+    let mut tree = Vec::new();
+    walk(dir, Path::new(""), &mut tree);
+    tree.sort();
     let refs = repo.git_in(dir, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    let status = repo.git_in(dir, &["status", "--porcelain=v2", "--branch", "-uall"]);
-    format!("{refs}\n{status}")
+    let head = repo.git_in(dir, &["rev-parse", "HEAD"]);
+    let stash = repo.git_in(dir, &["stash", "list"]);
+    format!(
+        "{refs}\nHEAD {head}\nstash [{stash}]\nindex {index}\n{}",
+        tree.join("\n")
+    )
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    format!("{} bytes #{:016x}", bytes.len(), hasher.finish())
+}
+
+/// A read error is a failure of the helper, never a missing or empty file.
+fn walk(root: &Path, rel: &Path, out: &mut Vec<String>) {
+    let dir = root.join(rel);
+    let entries = fs::read_dir(&dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("entry of {}: {e}", dir.display()));
+        let rel = rel.join(entry.file_name());
+        if rel == Path::new(".git") {
+            continue;
+        }
+        let full = root.join(&rel);
+        let meta =
+            fs::symlink_metadata(&full).unwrap_or_else(|e| panic!("lstat {}: {e}", full.display()));
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o7777
+        };
+        #[cfg(not(unix))]
+        let mode = 0;
+        let kind = if meta.is_dir() {
+            walk(root, &rel, out);
+            "dir".to_string()
+        } else if meta.is_symlink() {
+            let target =
+                fs::read_link(&full).unwrap_or_else(|e| panic!("readlink {}: {e}", full.display()));
+            format!("link {}", digest(&os_bytes(&target)))
+        } else {
+            let bytes = fs::read(&full).unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
+            digest(&bytes)
+        };
+        out.push(format!("{} {mode:o} {kind}", rel.display()));
+    }
+}
+
+#[cfg(unix)]
+fn os_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
 }
 
 /// The base worktree: its branch, tip and local changes.
@@ -144,7 +216,7 @@ fn base_state(repo: &TempRepo) -> String {
     repo.git(&["status", "--porcelain=v2", "--branch", "-uall"])
 }
 
-fn assert_failed(report: &FinishReport, step: FinishStep, reason: FailureReason) {
+pub(crate) fn assert_failed(report: &FinishReport, step: FinishStep, reason: FailureReason) {
     assert!(!report.success, "{report:?}");
     assert_eq!(report.failed_step, Some(step), "{report:?}");
     assert_eq!(report.reason, Some(reason), "{report:?}");
@@ -312,7 +384,27 @@ fn approve_full(
         summary: String::new(),
         issues: issues.to_vec(),
     };
-    match record_review(repo.root(), &load_config(repo.root()), ID, input, None) {
+    record_in(repo.root(), input)
+}
+
+/// Record a receipt for the lot in worktree `dir`: accepted, one round, cross-family models.
+#[cfg(unix)]
+pub(crate) fn approve_in(dir: &Path) -> ReviewStatus {
+    let input = ReviewInput {
+        impl_model: "claude-opus".to_string(),
+        impl_thinking: None,
+        reviewer_model: "gpt-5".to_string(),
+        reviewer_thinking: None,
+        verdict: ReviewVerdict::Accept,
+        rounds: 1,
+        summary: String::new(),
+        issues: Vec::new(),
+    };
+    record_in(dir, input)
+}
+
+fn record_in(dir: &Path, input: ReviewInput) -> ReviewStatus {
+    match record_review(dir, &load_config(dir), ID, input, None) {
         Ok(report) => report.status,
         Err(err) => panic!("record: {err}"),
     }
@@ -971,14 +1063,24 @@ fn an_operation_in_progress_and_a_stale_branch_are_refused() {
 
 /// A refusal of an uncommitted tree: exact reason, and refs, index and files untouched.
 fn assert_refused_unchanged(repo: &TempRepo, id: &str, reason: FailureReason) -> FinishReport {
-    let before = state(repo, repo.root());
-    let report = run_with(repo.root(), &load_config(repo.root()), id, MESSAGE, false);
+    assert_refused_unchanged_in(repo, repo.root(), id, reason)
+}
+
+/// As `assert_refused_unchanged`, for the worktree `dir` of `repo`.
+pub(crate) fn assert_refused_unchanged_in(
+    repo: &TempRepo,
+    dir: &Path,
+    id: &str,
+    reason: FailureReason,
+) -> FinishReport {
+    let before = state(repo, dir);
+    let report = run_with(dir, &load_config(dir), id, MESSAGE, false);
     assert_failed(&report, FinishStep::PreFlight, reason);
     assert!(
         report.gate.is_none() && report.commit.is_none(),
         "{report:?}"
     );
-    assert_eq!(state(repo, repo.root()), before);
+    assert_eq!(state(repo, dir), before);
     // Following a refusal hint literally must never discard uncommitted content.
     let hint = report.recovery_hint.clone().unwrap_or_default();
     for destructive in [
@@ -987,6 +1089,7 @@ fn assert_refused_unchanged(repo: &TempRepo, id: &str, reason: FailureReason) ->
         "git restore",
         "git clean",
         "--hard",
+        "git stash",
     ] {
         assert!(!hint.contains(destructive), "{reason:?}: {hint}");
     }
@@ -1101,9 +1204,15 @@ fn a_work_item_with_a_clean_filter_is_refused() {
 /// `base_repo` with a submodule `sub` (`ignore = all`) on branch `feature`, plus the first
 /// commit of the submodule.
 fn submodule_repo(required_on: &str) -> (TempRepo, String) {
+    submodule_repo_with(&config_toml("merge", "exit 0", required_on))
+}
+
+/// `submodule_repo` with the given config. The submodule's own repository is kept alive by the
+/// parent's `.git/modules`, not by the returned value.
+pub(crate) fn submodule_repo_with(config: &str) -> (TempRepo, String) {
     let sub = TempRepo::new();
     let first = sub.commit_empty("sub: first");
-    let repo = base_repo(&config_toml("merge", "exit 0", required_on));
+    let repo = base_repo(config);
     let url = sub.root().to_string_lossy().into_owned();
     repo.git(&[
         "-c",

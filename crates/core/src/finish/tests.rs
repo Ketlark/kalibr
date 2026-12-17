@@ -59,6 +59,9 @@ fn reasons_and_methods_serialize_in_snake_case() {
         (R::DirtyWorkingTree, "dirty_working_tree"),
         (R::PathOutsideItem, "path_outside_item"),
         (R::BehindBase, "behind_base"),
+        (R::CatchUpConflict, "catch_up_conflict"),
+        (R::CatchUpRefused, "catch_up_refused"),
+        (R::CatchUpFailed, "catch_up_failed"),
         (R::RemoteUnavailable, "remote_unavailable"),
         (R::MessageRejected, "message_rejected"),
         (R::GateFailed, "gate_failed"),
@@ -511,5 +514,60 @@ fn a_waived_delivery_commit_carries_exactly_the_requested_waiver() {
             ),
             Ok(()) => panic!("{log:?} / {waived:?} must be rejected"),
         }
+    }
+}
+
+#[test]
+fn a_fast_forward_is_a_plain_refusal_only_when_head_and_the_index_are_as_before() {
+    use super::catchup::{Outcome, outcome};
+    // (git succeeded, HEAD, index unchanged) with from `a` and the pinned base `b`.
+    let cases = [
+        (true, "b", true, Outcome::Applied),
+        (true, "b", false, Outcome::Applied),
+        (false, "a", true, Outcome::Refused),
+        // Git wrote the index and the files, then could not move HEAD (a ref lock).
+        (false, "a", false, Outcome::Failed),
+        // Exit 0 without the pinned base: nothing proves it.
+        (true, "a", true, Outcome::Failed),
+        (true, "c", true, Outcome::Failed),
+        (false, "b", true, Outcome::Failed),
+        (false, "c", true, Outcome::Failed),
+    ];
+    for (success, head, index_unchanged, expected) in cases {
+        assert_eq!(
+            outcome(success, head, "a", "b", index_unchanged),
+            expected,
+            "success {success}, HEAD {head}, index unchanged {index_unchanged}"
+        );
+    }
+}
+
+#[test]
+fn a_raw_listing_is_decoded_strictly_and_malformed_entries_are_git_errors() {
+    use super::catchup::raw_entries;
+    let meta = ":100644 100644 aaaa bbbb M";
+    let good = format!("{meta}\0a b.rs\0{meta}\0dir/z.rs\0");
+    assert_eq!(raw_entries(good.as_bytes()).map(|e| e.len()).ok(), Some(2));
+    assert_eq!(raw_entries(b"").map(|e| e.len()).ok(), Some(0));
+
+    // A path that is not UTF-8 is refused, never inspected under a substituted name.
+    let mut bad = format!("{meta}\0").into_bytes();
+    bad.extend_from_slice(b"bad\xff.rs\0");
+    let refused = raw_entries(&bad).err();
+    assert_eq!(
+        refused.as_ref().map(|f| f.reason),
+        Some(FailureReason::CatchUpRefused)
+    );
+    assert!(
+        refused.is_some_and(|f| f.message.contains("bad")),
+        "the path is named"
+    );
+
+    // A truncated listing is a Git error, never silently accepted.
+    for truncated in [&b":100644 100644 aaaa bbbb M\0"[..], b":100644 M\0x\0"] {
+        assert_eq!(
+            raw_entries(truncated).err().map(|f| f.reason),
+            Some(FailureReason::GitError)
+        );
     }
 }

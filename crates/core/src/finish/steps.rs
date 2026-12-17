@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::config::BehindBase;
 use crate::gate::{GateItem, run_gate_for_item};
 use crate::git::{GitRun, REVIEW_WAIVED_TRAILER, ScratchDir, git_paths, git_run, shell_quote};
 use crate::review::{
@@ -216,6 +217,33 @@ impl Run {
         )
     }
 
+    /// The refusal for a review that does not let the delivery proceed, `None` when it does.
+    /// Shared by `review_check` (after the gate) and the pre-gate check of a catch-up.
+    pub(super) fn unsatisfied_review(&self, report: &ReviewReport) -> Option<Failure> {
+        if report.status.is_satisfied() {
+            return None;
+        }
+        let item = &self.work_item;
+        let status = report.status.as_str();
+        let why = match report.required_by {
+            Some(ReviewRequirement::Receipt) => {
+                "a receipt exists for this work item and base".to_string()
+            }
+            _ => format!(
+                "{} changed path(s) match `[review].required_on`",
+                report.matched_paths.len()
+            ),
+        };
+        let failure = Failure::new(
+            R::ReviewNotSatisfied,
+            format!("review of `{item}` is `{status}` ({why})"),
+        );
+        Some(match report.status {
+            ReviewStatus::Stale => failure.with_hint(stale_review_hint(item)),
+            _ => failure,
+        })
+    }
+
     pub(super) fn review_check(&mut self) -> StepResult {
         // Judged as it is after the gate: `gate_changes` replaced the snapshot.
         let Some(candidate) = self.candidate.as_ref() else {
@@ -255,25 +283,8 @@ impl Run {
             self.review_waived = Some(reason.clone());
             return Ok(format!("review {status}, waived: {reason}"));
         }
-        if !report.status.is_satisfied() {
-            let item = &self.work_item;
-            let why = match report.required_by {
-                Some(ReviewRequirement::Receipt) => {
-                    "a receipt exists for this work item and base".to_string()
-                }
-                _ => format!(
-                    "{} changed path(s) match `[review].required_on`",
-                    report.matched_paths.len()
-                ),
-            };
-            let failure = Failure::new(
-                R::ReviewNotSatisfied,
-                format!("review of `{item}` is `{status}` ({why})"),
-            );
-            return Err(match report.status {
-                ReviewStatus::Stale => failure.with_hint(stale_review_hint(item)),
-                _ => failure,
-            });
+        if let Some(failure) = self.unsatisfied_review(&report) {
+            return Err(failure);
         }
         Ok(format!("review {status}"))
     }
@@ -284,6 +295,27 @@ impl Run {
     /// then `git commit` with the delivery trailer, with no hook running. Commit settings still
     /// apply, so the new commit (parent, tree, trailer) is verified afterwards.
     pub(super) fn commit_step(&mut self) -> StepResult {
+        // `catch_up` caught the lot up to the pinned base: a base that moved during the gate
+        // (a direct commit) would make the delivery commit's parent stale, so refuse now,
+        // while nothing is committed.
+        if self.config.finish.behind_base == BehindBase::CatchUp {
+            let now = self.git(&["show-ref", "--verify", "--hash", &self.base_ref])?;
+            let now = now.success().then(|| now.stdout.trim().to_string());
+            if now.as_deref() != Some(self.base_oid.as_str()) {
+                let now = now.map_or_else(|| "deleted".to_string(), |oid| format!("now {oid}"));
+                return Err(Failure::new(
+                    R::RefMoved,
+                    format!(
+                        "`{}` moved while the gate ran (pinned {}, {now})",
+                        short(&self.base_ref),
+                        self.base_oid
+                    ),
+                )
+                .with_hint(
+                    "nothing was committed and the writer's own change is preserved: finish again, the catch-up takes the new base",
+                ));
+            }
+        }
         // No hook runs for the delivery commit (an empty private directory is its hooks path):
         // a `pre-commit`, `post-commit` or `post-index-change` hook could otherwise rewrite
         // what was reviewed, and on the base branch the commit *is* the integration.

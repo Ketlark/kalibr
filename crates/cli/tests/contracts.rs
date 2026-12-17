@@ -326,6 +326,7 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
         &[
             "base_branch",
             "commit",
+            "finish",
             "finish_mode",
             "gate",
             "metrics_file",
@@ -354,6 +355,18 @@ fn check_config_contract(envelope: &Value) -> Result<(), String> {
     };
     let commit = check_exact_keys("config.data.commit", commit_val, &["message_check"])?;
     require_nullable_str("config.data.commit", commit, "message_check")?;
+
+    // Additive key: how finish treats a base that moved ahead of the branch.
+    let Some(finish_val) = obj.get("finish") else {
+        return Err(breaking_change("missing `config.data.finish`"));
+    };
+    let finish = check_exact_keys("config.data.finish", finish_val, &["behind_base"])?;
+    let behind_base = require_str("config.data.finish", finish, "behind_base")?;
+    if !matches!(behind_base, "refuse" | "catch_up") {
+        return Err(breaking_change(format!(
+            "`config.data.finish.behind_base` must be `refuse` or `catch_up`, got `{behind_base}`"
+        )));
+    }
 
     let Some(review_val) = obj.get("review") else {
         return Err(breaking_change("missing `config.data.review`"));
@@ -887,7 +900,8 @@ fn check_gate_contract(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const FINISH_DATA_KEYS: [&str; 16] = [
+const FINISH_DATA_KEYS: [&str; 19] = [
+    "catch_up",
     "commit",
     "commit_paths",
     "dry_run",
@@ -897,6 +911,8 @@ const FINISH_DATA_KEYS: [&str; 16] = [
     "message",
     "message_check",
     "mode",
+    "queue_busy",
+    "queue_wait_ms",
     "reason",
     "recovery_hint",
     "review_status",
@@ -973,6 +989,22 @@ pub(crate) fn check_finish_contract(
         return Err(breaking_change(
             "`finish.data.commit_paths` must be an array of `/`-separated strings (non-empty unless `pre_flight` failed)",
         ));
+    }
+    // Additive keys of `behind_base = "catch_up"`, `null` otherwise: the wait for the finish
+    // lock, whether a dry run found it held, and the catch-up (planned or applied).
+    require_nullable_number("finish.data", obj, "queue_wait_ms")?;
+    if !matches!(obj.get("queue_busy"), Some(Value::Null | Value::Bool(_))) {
+        return Err(breaking_change(
+            "`finish.data.queue_busy` must be a boolean or null",
+        ));
+    }
+    if let Some(catch_up) = obj.get("catch_up").filter(|c| !c.is_null()) {
+        let ctx = "finish.data.catch_up";
+        let keys = ["applied", "from", "to"];
+        let catch_up = check_exact_keys(ctx, catch_up, &keys)?;
+        require_bool(ctx, catch_up, "applied")?;
+        require_str(ctx, catch_up, "from")?;
+        require_str(ctx, catch_up, "to")?;
     }
     if let Some(gate) = obj.get("gate").filter(|g| !g.is_null()) {
         check_gate_report("finish.data.gate", gate)?;
@@ -1072,7 +1104,7 @@ fn guard_3_finish_wire_contract_schema_v2_negative_fixtures() {
     let data = json!({
         "commit": null, "commit_paths": ["docs/work-items/A.md"], "dry_run": false, "failed_step": null, "gate": null,
         "integration": null, "message": "m", "message_check": null, "mode": "merge", "reason": null,
-        "recovery_hint": null, "review_status": null, "review_waived": null, "success": true, "work_item": "A",
+        "catch_up": null, "queue_busy": null, "queue_wait_ms": null, "recovery_hint": null, "review_status": null, "review_waived": null, "success": true, "work_item": "A",
         "steps": []
     });
     let envelope = |data: Value| json!({ "schema_version": 2, "ok": true, "data": data });
@@ -1768,6 +1800,7 @@ fn guard_3_negative_fixtures_catch_contract_breaks() {
             "workflow": "text",
             "gate": { "command": "exit 0", "run_by": "agent" },
             "commit": { "message_check": null },
+            "finish": { "behind_base": "refuse" },
             "review": { "cross_family": true }
         }
     });
