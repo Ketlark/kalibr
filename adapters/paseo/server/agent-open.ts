@@ -38,9 +38,15 @@ export interface KalibrProbe {
 
 /**
  * Adds the kalibr MCP server and the workflow text the binary serves to an agent that is about to open.
- * Returns `undefined` (change nothing) for helpers, history reads, providers that accept neither,
- * repositories the probe rejects, and when the probe misses its deadline. Never throws and never
- * waits longer than the deadline: a failing or hanging probe means "not kalibr".
+ * Returns `undefined` (change nothing) for helpers, history reads, agents the host gives no tools,
+ * providers that accept neither, repositories the probe rejects, and when the probe misses its
+ * deadline. Never throws and never waits longer than the deadline: a failing or hanging probe means
+ * "not kalibr".
+ *
+ * Both injections are host tooling: they tell an agent to run the gate, record reviews and deliver.
+ * Whether an agent gets host tooling is the host's decision, which Paseo states as
+ * `capabilities.tools` (false when the provider's `paseoTools.enabled` is false, as for workers that
+ * only implement), so a tool-less agent gets neither.
  */
 export async function withKalibr(
   request: PluginSessionOpenRequest,
@@ -50,7 +56,7 @@ export async function withKalibr(
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (request.background || request.purpose === "history") return undefined;
+    if (request.background || request.purpose === "history" || !request.capabilities.tools) return undefined;
     const canMcp = request.capabilities.mcpServers && options.injectMcp;
     const canPrompt = request.capabilities.appendSystemPrompt;
     if (!canMcp && !canPrompt) return undefined;

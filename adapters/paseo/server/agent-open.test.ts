@@ -50,7 +50,7 @@ test("KALIBR_PASEO_NO_MCP=1 turns the MCP injection off and leaves the prompt se
   assert.deepEqual(result?.mcpServers, {});
   assert.deepEqual(result?.appendSystemPrompt, [WORKFLOW]);
   const noPromptEither = request({
-    capabilities: { tools: false, disabledTools: [], appendSystemPrompt: false, mcpServers: true },
+    capabilities: { tools: true, disabledTools: [], appendSystemPrompt: false, mcpServers: true },
   });
   assert.equal(await withKalibr(noPromptEither, { bin: "kalibr", injectMcp: false }, yes), undefined);
 });
@@ -91,12 +91,23 @@ test("skips helpers, history reads and providers that accept neither, without pr
   const never = async () => Promise.reject(new Error("must not probe"));
   assert.equal(await withKalibr(request({ background: true }), opts, never), undefined);
   assert.equal(await withKalibr(request({ purpose: "history" }), opts, never), undefined);
-  const none = { tools: false, disabledTools: [], appendSystemPrompt: false, mcpServers: false };
+  const none = { tools: true, disabledTools: [], appendSystemPrompt: false, mcpServers: false };
   assert.equal(await withKalibr(request({ capabilities: none }), opts, never), undefined);
 });
 
+test("injects nothing into an agent the host gives no tools, even when it accepts both", async () => {
+  const probed: string[] = [];
+  const toolless = { tools: false, disabledTools: [], appendSystemPrompt: true, mcpServers: true };
+  const result = await withKalibr(request({ capabilities: toolless }), opts, async (cwd) => {
+    probed.push(cwd);
+    return { workflow: WORKFLOW };
+  });
+  assert.equal(result, undefined);
+  assert.deepEqual(probed, []);
+});
+
 test("respects each capability and keeps what is already there", async () => {
-  const onlyPrompt = request({ capabilities: { tools: false, disabledTools: [], appendSystemPrompt: true, mcpServers: false } });
+  const onlyPrompt = request({ capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false } });
   const a = await withKalibr(onlyPrompt, opts, yes);
   assert.equal(a?.mcpServers && Object.keys(a.mcpServers).length, 0);
   const existing = request({
