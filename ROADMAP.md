@@ -54,6 +54,11 @@ kalibr is the delivery layer next to a tracker: it records facts, the repository
 
 Open work items in [`docs/work-items/`](docs/work-items/):
 
+- **`FINISH-DISJOINT-BASE-DIRT`** (`p1`, `core` — [`FINISH-DISJOINT-BASE-DIRT.md`](docs/work-items/FINISH-DISJOINT-BASE-DIRT.md)): only a change on a path of the lot, in the worktree that holds the base, refuses a finish; unrelated files are left in place.
+- **`BACKLOG-COMMIT-QUEUED`** (`p1`, `core` — [`BACKLOG-COMMIT-QUEUED.md`](docs/work-items/BACKLOG-COMMIT-QUEUED.md)): one command commits work items under the finish lock, so filing one never costs a running lot its gate.
+- **`FINISH-REFUSE-BEFORE-QUEUE`** (`p2`, `core` — [`FINISH-REFUSE-BEFORE-QUEUE.md`](docs/work-items/FINISH-REFUSE-BEFORE-QUEUE.md)): a finish that cannot pass is refused before it waits behind another one.
+- **`REVIEW-RECORD-SAME-FAMILY`** (`p2`, `core` — [`REVIEW-RECORD-SAME-FAMILY.md`](docs/work-items/REVIEW-RECORD-SAME-FAMILY.md)): `review record` refuses a reviewer the family policy will never accept, instead of storing a receipt that blocks the lot.
+- **`GATE-FOR-ITEM`** (`p2`, `core` — [`GATE-FOR-ITEM.md`](docs/work-items/GATE-FOR-ITEM.md)): `kalibr gate <ID>` gives the gate the item variables `finish` gives it.
 - **`TEST-MUTANT-INVENTORY`** (`p1`, `core` — [`TEST-MUTANT-INVENTORY.md`](docs/work-items/TEST-MUTANT-INVENTORY.md)): close the gaps found by the first full mutation run (124 missed of 1,373): unit and boundary tests, CLI renderer tests, dead-guard deletion and documented exclusions for equivalent mutants.
 - **`ADAPTER-PASEO-FOLLOWUPS`** (`p2`, `adapter` — [`ADAPTER-PASEO-FOLLOWUPS.md`](docs/work-items/ADAPTER-PASEO-FOLLOWUPS.md)): Paseo plugin follow-ups from the `ADAPTER-PASEO-POLISH` review — arm stdio drain after normal child exit when descendants hold pipes, unify refused-item selection across refresh and reopen, clear selection after delivery even if refresh throws, bound test fixtures, and complete the live-daemon manual checklist.
 - **`ADAPTER-PASEO-EFFORT`** (`p2`, on hold, `adapter` — [`ADAPTER-PASEO-EFFORT.md`](docs/work-items/ADAPTER-PASEO-EFFORT.md)): join `kalibr stats --json` deliveries to host-side Paseo agent effort, active time, cost, and transcripts locally in the plugin (nothing written to Git); waiting on `@getpaseo/plugin` to expose per-agent usage.
